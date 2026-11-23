@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-selection",
+  "version": "1.3.0",
+  "description": "Core Level 6: Selection mask geometry, inversion, and morphological expand/contract.",
+  "simulation-protocol": {
+    "supported-capabilities": ["selection-mask-check", "selection-morphology"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "hasActiveSelection": "boolean"
+    }
+  }
+}

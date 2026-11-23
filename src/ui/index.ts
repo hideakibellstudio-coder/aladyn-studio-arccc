@@ -1,0 +1,1 @@
+export { AladynStudioApp } from './boundary';

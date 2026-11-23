@@ -1,0 +1,6 @@
+{
+  "name": "Aladyn Studio — ARCcC Digital Painting Engine",
+  "description": "Desktop digital painting and illustration studio built on the ARCcC v1.3.0 5-Pillar Architecture with sparse 128x128 Copy-on-Write Tile Engine, Linear Light ICC Color Engine, Brush & Stroke Engine, and Real-Time UI/Engine Developer Inspector.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

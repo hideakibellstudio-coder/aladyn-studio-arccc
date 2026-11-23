@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-stroke",
+  "version": "1.3.0",
+  "description": "Core Level 4: Pointer sample stabilization, velocity calculation, and distance-walk dab emission.",
+  "simulation-protocol": {
+    "supported-capabilities": ["stabilize-stroke", "emit-spaced-samples"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "emittedSamples": "number"
+    }
+  }
+}

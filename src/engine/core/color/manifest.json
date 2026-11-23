@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-color",
+  "version": "1.3.0",
+  "description": "Core Level 3: Precomputed sRGB <-> Linear Light 12-bit LUTs, HSV conversions, and ICC profile proofing.",
+  "simulation-protocol": {
+    "supported-capabilities": ["srgb-linear-lut-roundtrip", "linear-color-mixing"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "maxRoundtripError": "number"
+    }
+  }
+}

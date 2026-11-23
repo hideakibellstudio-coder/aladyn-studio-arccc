@@ -1,0 +1,13 @@
+{
+  "name": "engine-utils",
+  "version": "1.3.0",
+  "description": "Pure value types, pixel formats, blend mode enums, rectangle algebra, and deterministic integer noise/hashes.",
+  "simulation-protocol": {
+    "supported-capabilities": ["deterministic-noise-hash", "rect-algebra"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "hashHex": "string",
+      "executionMs": "number"
+    }
+  }
+}

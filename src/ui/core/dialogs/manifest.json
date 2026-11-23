@@ -1,0 +1,7 @@
+{
+  "id": "ui-core-dialogs",
+  "pillar": "ui",
+  "level": 2,
+  "responsibility": "Modal dialogs for New Document creation, Save/Export (.lumen & .png), and Dock Layout configuration.",
+  "exports": ["NewDocumentDialog", "ExportDocumentDialog", "DockLayoutManagerDialog"]
+}

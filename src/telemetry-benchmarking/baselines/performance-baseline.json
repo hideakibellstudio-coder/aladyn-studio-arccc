@@ -1,0 +1,14 @@
+{
+  "version": "1.3.0",
+  "establishedAt": "2026-10-26",
+  "referenceDocument": "Manifesto do Software de Pintura v1.0 & ARCcC v1.3.0",
+  "budgets": {
+    "maxStroke120SamplesMs": 60.0,
+    "maxAvgMsPerDab": 0.45,
+    "maxCompositing1024x768Ms": 45.0,
+    "maxSparseMergeDownMs": 20.0,
+    "maxViewportAffineRoundtripErrorPx": 0.01,
+    "tileDimensionPx": 128,
+    "tileBytesRgba8": 65536
+  }
+}

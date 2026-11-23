@@ -1,0 +1,17 @@
+{
+  "name": "engine-core-math",
+  "version": "1.3.1",
+  "description": "Core Level 1: Bezier/Catmull-Rom interpolation, symmetry axes, and invertible 2D affine viewport transformations.",
+  "simulation-protocol": {
+    "supported-capabilities": [
+      "symmetry-projection",
+      "catmull-rom-spline",
+      "viewport-affine-transform"
+    ],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "pointsGenerated": "number",
+      "maxTransformRoundtripErrorPx": "number"
+    }
+  }
+}

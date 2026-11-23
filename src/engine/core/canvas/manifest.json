@@ -1,0 +1,13 @@
+{
+  "name": "engine-core-canvas",
+  "version": "1.3.0",
+  "description": "Core Level 5: 128x128 Sparse Tile Grid with Copy-on-Write buffers, empty tile pruning, and damage tracking.",
+  "simulation-protocol": {
+    "supported-capabilities": ["sparse-tile-allocation", "cow-grid-clone", "prune-empty-tiles"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "activeTileCount": "number",
+      "allocatedBytes": "number"
+    }
+  }
+}

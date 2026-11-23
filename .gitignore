@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Production builds
+dist/
+build/
+server.js
+
+# Tauri / Rust native build artifacts
+target/
+src-tauri/target/
+
+# Test & Automation artifacts
+coverage/
+.playwright-cli/
+*.png
+!public/assets/**/*.png
+
+# Environment & OS files
+.DS_Store
+Thumbs.db
+*.log
+.env*
+!.env.example

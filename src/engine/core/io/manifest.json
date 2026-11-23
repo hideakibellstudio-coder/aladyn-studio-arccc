@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-io",
+  "version": "1.3.0",
+  "description": "Core Level 11: Open .lumen document serialization/deserialization with ICC profile and sparse tile payloads.",
+  "simulation-protocol": {
+    "supported-capabilities": ["lumen-roundtrip-io"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "serializedBytes": "number"
+    }
+  }
+}

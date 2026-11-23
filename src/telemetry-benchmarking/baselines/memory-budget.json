@@ -1,0 +1,7 @@
+{
+  "version": "1.3.0",
+  "tileSizePx": 128,
+  "maxIdleTilesEmptyCanvas": 0,
+  "maxAllocatedKiBForSingleStroke": 1024,
+  "maxHistoryEntriesDefault": 50
+}

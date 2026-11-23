@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-brush-preset",
+  "version": "1.3.0",
+  "description": "Core Level 7: Curated beginner and professional brush presets, dynamics serialization, and parameter management.",
+  "simulation-protocol": {
+    "supported-capabilities": ["preset-catalog", "preset-serialization"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "presetsCount": "number"
+    }
+  }
+}

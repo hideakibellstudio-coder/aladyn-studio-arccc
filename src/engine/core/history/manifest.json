@@ -1,0 +1,13 @@
+{
+  "name": "engine-core-history",
+  "version": "1.3.0",
+  "description": "Core Level 10: Copy-on-Write tile-delta Undo/Redo history stack.",
+  "simulation-protocol": {
+    "supported-capabilities": ["cow-undo-redo"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "undoDepth": "number",
+      "redoDepth": "number"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "ui-core-status-bar",
+  "version": "1.3.0",
+  "arcccPillar": 2,
+  "level": 1,
+  "entryPoint": "index.tsx",
+  "simulation-protocol": {
+    "simulatable": false,
+    "entryPoint": "index.tsx",
+    "capabilities": ["artist-status-bar"]
+  }
+}

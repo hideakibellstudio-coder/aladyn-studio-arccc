@@ -1,0 +1,12 @@
+{
+  "name": "engine-core-texture",
+  "version": "1.3.0",
+  "description": "Core Level 2: Deterministic procedural paper grain, canvas weave, and brush tip modulation.",
+  "simulation-protocol": {
+    "supported-capabilities": ["sample-paper-grain"],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "texturesLoaded": "number"
+    }
+  }
+}

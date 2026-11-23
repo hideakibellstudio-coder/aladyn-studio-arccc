@@ -1,0 +1,19 @@
+{
+  "name": "pillar-4-mcp-practical-vision",
+  "version": "1.3.0",
+  "arcccPillar": 4,
+  "level": 0,
+  "entryPoint": "index.ts",
+  "simulation-protocol": {
+    "simulatable": true,
+    "entryPoint": "index.ts",
+    "capabilities": [
+      "headless-flow-simulation",
+      "user-profile-simulation",
+      "profile-beginner-sketch-and-fill",
+      "profile-illustrator-layers-clipping-wysiwyg",
+      "profile-pro-painter-viewport-icc-io",
+      "profile-desktop-user-edge-cases"
+    ]
+  }
+}

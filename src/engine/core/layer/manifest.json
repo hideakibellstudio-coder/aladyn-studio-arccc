@@ -1,0 +1,19 @@
+{
+  "name": "engine-core-layer",
+  "version": "1.3.1",
+  "description": "Core Level 9: Layer tree with immutable UIDs, integrity validation, 13 blend modes + Erase (including vector Luminosity), WYSIWYG scratch unification, clipping base visibility, and sparse O(active_tiles) merge down.",
+  "simulation-protocol": {
+    "supported-capabilities": [
+      "layer-compositing",
+      "wysiwyg-scratch-parity",
+      "clipping-base-visibility",
+      "sparse-merge-down",
+      "validate-integrity"
+    ],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "compositingMs": "number",
+      "layersComposited": "number"
+    }
+  }
+}

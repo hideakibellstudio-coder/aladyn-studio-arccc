@@ -1,0 +1,18 @@
+{
+  "name": "engine-core-brush",
+  "version": "1.3.1",
+  "description": "Core Level 8: Symmetrical dab generation, premultiplied alpha dab rasterization on sparse 128x128 tiles, true erase, and selection/alpha-locked flood fill.",
+  "simulation-protocol": {
+    "supported-capabilities": [
+      "rasterize-dab",
+      "flood-fill",
+      "selection-confined-flood-fill",
+      "alpha-locked-flood-fill"
+    ],
+    "entrypoint": "./index.ts",
+    "telemetry-schema": {
+      "dabsRasterized": "number",
+      "damageAreaPx": "number"
+    }
+  }
+}

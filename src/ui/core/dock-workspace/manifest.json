@@ -1,0 +1,7 @@
+{
+  "id": "ui-core-dock-workspace",
+  "pillar": "ui",
+  "level": 3,
+  "responsibility": "Dock Workspace Mode with Left/Right Dock Bars, accumulating Drawers, symmetric Pin, smooth bar collapse, top hover pill, Drag & Drop, and outside-click auto-collapse.",
+  "exports": ["DockWorkspaceSystem", "DockPanelRenderItem"]
+}
