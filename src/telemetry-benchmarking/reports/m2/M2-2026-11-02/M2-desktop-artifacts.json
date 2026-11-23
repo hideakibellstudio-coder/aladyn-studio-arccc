@@ -1,0 +1,72 @@
+{
+  "schema": "aladyn.m2.desktop-artifacts.v1",
+  "date": "2026-11-02",
+  "workspaceCommit": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "build": {
+    "command": "npm run desktop:build",
+    "exitCode": 0,
+    "runtimeSeconds": 259.58,
+    "vite": {
+      "version": "8.3.5",
+      "transformedModules": 1720,
+      "buildSeconds": 8.67,
+      "javascriptBundleBytes": 646370,
+      "wasmBundleBytes": 555610,
+      "chunkWarningOver500KiB": true
+    },
+    "rust": {
+      "desktopPackage": "aladyn-studio-desktop v2.2.0",
+      "enginePackage": "aladyn-engine v1.3.0",
+      "profile": "release",
+      "status": "success"
+    }
+  },
+  "outputs": [
+    {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "bytes": 70803968,
+      "sha256": "8EE3FE43FC78D63FBDE11B71808F98873A5EA0A0EAA8EDD7984933AFE6CA885E"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "bytes": 61702144,
+      "sha256": "F21B65A84A0070D05C5097282C4C179AE11939B5EF15A07C5BC1AEA61525FE64"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "bytes": 60709390,
+      "sha256": "CB8F6D61F6BAD0BD69C01ACC0BB5CF59E22C4F0BDBF8EA3AE5B8E5646F200948"
+    }
+  ],
+  "startupSmoke": {
+    "executableLaunched": true,
+    "processRespondingObserved": true,
+    "appStateReadyLogged": true,
+    "tauriReadyLogged": true,
+    "mainWindowCreatedAndFocused": true,
+    "initialWindowSize": "1440x900",
+    "normalCloseEventsLogged": [
+      "CloseRequested",
+      "Destroyed",
+      "ExitRequested",
+      "Exit requested"
+    ],
+    "panicLogged": false,
+    "causeOfClose": "not determined",
+    "webviewRemoteDebugPort": 9222,
+    "webviewRemoteDebugListenerAvailable": false,
+    "webviewJavascriptStateInspected": false,
+    "pointerStrokeUndoRedoSaveLoadParityExecuted": false
+  },
+  "sourceChanges": {
+    "applicationSourceFilesModifiedByM2": 0,
+    "prechangeTargetFilesCompared": 11,
+    "unchangedTargetFiles": 11,
+    "result": "M2 changed evidence and conformance documentation only; no runtime integration was introduced."
+  },
+  "baselineManifests": {
+    "M0EvidenceHashesCsvSha256": "B6458AAF7F9ABB57AECDA516FD205FA90B3D572981A8211DC7AA33642941031A",
+    "M1FinalChecksumsCsvSha256": "47F1C23F14651E0FF897E2B6A77BAE360607900C72BFA93F41831004997889B0",
+    "unchanged": true
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "capturedAtUnixMs": 1793679054686,
+  "recordedBy": "Tauri IPC command invoked after UI bridge singleton construction",
+  "runtimeSelectedByProductionStudioBridgeSingleton": "rust-wasm",
+  "schema": "aladyn.m2.2-webview-bootstrap-runtime/1.0"
+}

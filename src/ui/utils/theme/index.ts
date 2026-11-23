@@ -8,6 +8,8 @@ export type StudioThemeId = 'graphite' | 'obsidian' | 'daylight';
 
 export interface StudioThemeTokens {
   readonly id: StudioThemeId;
+  readonly isDark: boolean;
+  readonly workspaceHex: string;
   readonly workspaceBg: string;
   readonly topBarBg: string;
   readonly panelBg: string;
@@ -25,6 +27,8 @@ export interface StudioThemeTokens {
 export const STUDIO_THEMES: Record<StudioThemeId, StudioThemeTokens> = {
   graphite: {
     id: 'graphite',
+    isDark: true,
+    workspaceHex: '#181A1F',
     workspaceBg: 'bg-[#181A1F]',
     topBarBg: 'bg-[#21242B]',
     panelBg: 'bg-[#21242B]',
@@ -40,6 +44,8 @@ export const STUDIO_THEMES: Record<StudioThemeId, StudioThemeTokens> = {
   },
   obsidian: {
     id: 'obsidian',
+    isDark: true,
+    workspaceHex: '#0D0F12',
     workspaceBg: 'bg-[#0D0F12]',
     topBarBg: 'bg-[#14171C]',
     panelBg: 'bg-[#14171C]',
@@ -55,6 +61,8 @@ export const STUDIO_THEMES: Record<StudioThemeId, StudioThemeTokens> = {
   },
   daylight: {
     id: 'daylight',
+    isDark: false,
+    workspaceHex: '#E2E5EC',
     workspaceBg: 'bg-[#E2E5EC]',
     topBarBg: 'bg-[#F5F6F8]',
     panelBg: 'bg-[#F5F6F8]',

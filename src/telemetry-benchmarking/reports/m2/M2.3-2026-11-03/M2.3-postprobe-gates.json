@@ -1,0 +1,17 @@
+﻿[
+    {
+        "gate":  "npm-test-final-probe",
+        "exitCode":  0,
+        "log":  "npm-test-final-probe.log"
+    },
+    {
+        "gate":  "engine-test-final-probe",
+        "exitCode":  0,
+        "log":  "engine-test-final-probe.log"
+    },
+    {
+        "gate":  "tauri-cargo-check-final-probe",
+        "exitCode":  0,
+        "log":  "tauri-cargo-check-final-probe.log"
+    }
+]

@@ -69,19 +69,23 @@ export class SparseTile {
 
 export class SparseTileGrid {
   public readonly format: PixelFormat;
-  private _tiles: Map<string, SparseTile>;
+  private _tiles: Map<number, SparseTile>;
   private _damageRect: Rect | null = null;
   private _lastTx: number = -999999;
   private _lastTy: number = -999999;
   private _lastTile: SparseTile | undefined = undefined;
 
-  constructor(format: PixelFormat = PixelFormat.RGBA8, tiles?: Map<string, SparseTile>) {
+  constructor(format: PixelFormat = PixelFormat.RGBA8, tiles?: Map<number, SparseTile>) {
     this.format = format;
-    this._tiles = tiles ?? new Map<string, SparseTile>();
+    this._tiles = tiles ?? new Map<number, SparseTile>();
   }
 
-  public static tileKey(tx: number, ty: number): string {
-    return `${tx},${ty}`;
+  /**
+   * Fast integer 32-bit key to eliminate 100% of heap string allocations during lookup/indexing.
+   * Supports coordinates in the range [-32768..32767], which exceeds any digital painting document size.
+   */
+  public static tileKey(tx: number, ty: number): number {
+    return (((tx + 32768) & 0xffff) << 16) | ((ty + 32768) & 0xffff);
   }
 
   public static pixelToTileCoord(px: number, py: number): { tx: number; ty: number; lx: number; ly: number } {
@@ -96,7 +100,7 @@ export class SparseTileGrid {
    * Creates a Copy-on-Write snapshot of the entire sparse tile grid in O(active_tiles) time.
    */
   public cloneCow(): SparseTileGrid {
-    const clonedMap = new Map<string, SparseTile>();
+    const clonedMap = new Map<number, SparseTile>();
     for (const [key, tile] of this._tiles.entries()) {
       clonedMap.set(key, tile.cloneCow());
     }
@@ -104,7 +108,7 @@ export class SparseTileGrid {
   }
 
   public getTile(tx: number, ty: number): SparseTile | undefined {
-    if (tx === this._lastTx && ty === this._lastTy) {
+    if (tx === this._lastTx && ty === this._lastTy && this._lastTile) {
       return this._lastTile;
     }
     const tile = this._tiles.get(SparseTileGrid.tileKey(tx, ty));
@@ -210,11 +214,11 @@ export class SparseTileGrid {
 
   public listTileCoords(): TileCoord[] {
     const coords: TileCoord[] = [];
-    for (const [key, tile] of this._tiles.entries()) {
+    for (const [, tile] of this._tiles.entries()) {
       coords.push({
         tx: tile.tx,
         ty: tile.ty,
-        key,
+        key: `T(${tile.tx},${tile.ty})`,
         bounds: {
           x: tile.tx * TILE_SIZE,
           y: tile.ty * TILE_SIZE,
@@ -227,7 +231,7 @@ export class SparseTileGrid {
     return coords;
   }
 
-  public entries(): IterableIterator<[string, SparseTile]> {
+  public entries(): IterableIterator<[number, SparseTile]> {
     return this._tiles.entries();
   }
 
@@ -235,5 +239,8 @@ export class SparseTileGrid {
     const buf = new CowBuffer(new Uint8Array(rawBytes));
     const tile = new SparseTile(tx, ty, buf);
     this._tiles.set(SparseTileGrid.tileKey(tx, ty), tile);
+    this._lastTx = tx;
+    this._lastTy = ty;
+    this._lastTile = tile;
   }
 }

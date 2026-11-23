@@ -1,0 +1,38 @@
+{
+  "schema": "aladyn.m2.3.postrestore-production-build.v1",
+  "date": "2026-11-03",
+  "workspaceCommit": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "command": "npm run desktop:build",
+  "exitCode": 0,
+  "sourceState": "M2.3 temporary probe source files restored byte-for-byte before this build",
+  "vite": {
+    "version": "8.3.5",
+    "modulesTransformed": 1722,
+    "probeChunkPresent": false,
+    "assets": [
+      "aladyn_engine_bg-CJZsmUfO.wasm",
+      "App-_t8t_8TU.js",
+      "index-BkzHKDBx.js",
+      "index-D1JbA9zd.css"
+    ]
+  },
+  "outputs": [
+    {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "bytes": 70805504,
+      "sha256": "269F1F5D184BACAE20D36C342428002050B97A66BEB3AA8B44EB8E935E6A25AE"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "bytes": 61706240,
+      "sha256": "6347465E841DBE454443FC1C4E75A715CCA0AC5D5D0CD1CC4DBD651F985FD145"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "bytes": 60707330,
+      "sha256": "3E59E119EBF82652EE6012CAB3E14D200192BC6BF23D3A3AA25336BB125E9B03"
+    }
+  ],
+  "applicationProcessRunningAfterBuild": false,
+  "productionBuildContainsM2_3TemporaryCommands": false
+}

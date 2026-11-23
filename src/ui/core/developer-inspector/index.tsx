@@ -440,6 +440,15 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
                 <UserCheck className="w-3 h-3 text-amber-400" />
                 <span>Perfil 3: Pro (Viewport 30° & .lumen)</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => runSimulation('profile-developer-backend-contracts-audit')}
+                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border ${theme.accentBg} text-white border-transparent shadow-sm`}
+              >
+                <UserCheck className="w-3 h-3 text-amber-300" />
+                <span>Perfil Dev: Auditoria de Contratos de Backend</span>
+              </button>
             </div>
 
             {/* Pillar 5 Telemetry Judge Verdict Table */}

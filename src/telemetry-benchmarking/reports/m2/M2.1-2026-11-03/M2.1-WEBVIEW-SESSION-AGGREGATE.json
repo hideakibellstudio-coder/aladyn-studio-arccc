@@ -1,0 +1,317 @@
+{
+  "schema": "aladyn.m2.1-webview-session-aggregate/1.0",
+  "generatedAt": "2026-11-03T03:57:55.895Z",
+  "sessionCount": 2,
+  "measurementsPerRun": 10,
+  "runs": [
+    {
+      "id": "run1",
+      "capturedAt": "2026-11-03T03:52:25.181Z"
+    },
+    {
+      "id": "run2",
+      "capturedAt": "2026-11-03T03:56:30.157Z"
+    }
+  ],
+  "workload": {
+    "canvasHeight": 768,
+    "canvasWidth": 1024,
+    "colorRgba": [
+      217,
+      83,
+      79,
+      255
+    ],
+    "id": "technical-spiral-stroke-120",
+    "measuredIterations": 10,
+    "presetId": "g-pen-ink",
+    "strokeSamples": 120,
+    "warmupIterations": 2
+  },
+  "runtimeComparisons": [
+    {
+      "name": "production-ui-singleton-typescript",
+      "run1": {
+        "n": 10,
+        "min": 18.399999998509884,
+        "median": 20.599999997764826,
+        "p95": 23.80000000111759,
+        "max": 23.80000000447035
+      },
+      "run2": {
+        "n": 10,
+        "min": 17.200000002980232,
+        "median": 18.899999998509884,
+        "p95": 22.385000001639128,
+        "max": 22.700000002980232
+      },
+      "combined": {
+        "n": 20,
+        "min": 17.200000002980232,
+        "median": 19.550000000745058,
+        "p95": 23.799999997392298,
+        "max": 23.80000000447035
+      }
+    },
+    {
+      "name": "fresh-wasm-bridge-in-webview",
+      "run1": {
+        "n": 10,
+        "min": 19.80000000447035,
+        "median": 22.5,
+        "p95": 29.46499999649822,
+        "max": 31.399999998509884
+      },
+      "run2": {
+        "n": 10,
+        "min": 21.100000001490116,
+        "median": 24.900000002235174,
+        "p95": 35.83000000081956,
+        "max": 36.10000000149011
+      },
+      "combined": {
+        "n": 20,
+        "min": 19.80000000447035,
+        "median": 23.949999999254942,
+        "p95": 35.53000000007451,
+        "max": 36.10000000149011
+      }
+    },
+    {
+      "name": "native-host-one-batch-120",
+      "run1": {
+        "n": 10,
+        "min": 17.100000001490116,
+        "median": 18.050000000745058,
+        "p95": 24.99499999806284,
+        "max": 28.099999994039536
+      },
+      "run2": {
+        "n": 10,
+        "min": 15.800000004470348,
+        "median": 17.100000001490116,
+        "p95": 20.219999997690316,
+        "max": 21.299999997019768
+      },
+      "combined": {
+        "n": 20,
+        "min": 15.800000004470348,
+        "median": 17.550000000745058,
+        "p95": 21.63999999687076,
+        "max": 28.099999994039536
+      }
+    },
+    {
+      "name": "native-host-one-ipc-per-sample",
+      "run1": {
+        "n": 10,
+        "min": 165,
+        "median": 209.85000000149012,
+        "p95": 249.73999999985097,
+        "max": 256.3999999985099
+      },
+      "run2": {
+        "n": 10,
+        "min": 122.19999999552964,
+        "median": 145.75,
+        "p95": 165.61499999836087,
+        "max": 169.79999999701977
+      },
+      "combined": {
+        "n": 20,
+        "min": 122.19999999552964,
+        "median": 167.39999999850988,
+        "p95": 242.3400000013411,
+        "max": 256.3999999985099
+      }
+    }
+  ],
+  "nativeChunkedIpc": [
+    {
+      "batchSize": 2,
+      "ipcRequestsPerStroke": 60,
+      "run1": {
+        "n": 10,
+        "min": 106,
+        "median": 133.54999999701977,
+        "p95": 156.2349999990314,
+        "max": 163.29999999701977
+      },
+      "run2": {
+        "n": 10,
+        "min": 100.19999999552964,
+        "median": 120.69999999925494,
+        "p95": 136.57500000037254,
+        "max": 136.79999999701977
+      },
+      "combined": {
+        "n": 20,
+        "min": 100.19999999552964,
+        "median": 123.59999999776483,
+        "p95": 148.3850000012666,
+        "max": 163.29999999701977
+      }
+    },
+    {
+      "batchSize": 4,
+      "ipcRequestsPerStroke": 30,
+      "run1": {
+        "n": 10,
+        "min": 55.29999999701977,
+        "median": 62.75,
+        "p95": 83.78500000201163,
+        "max": 94
+      },
+      "run2": {
+        "n": 10,
+        "min": 57.900000005960464,
+        "median": 61.399999998509884,
+        "p95": 90.9350000031292,
+        "max": 113.30000000447036
+      },
+      "combined": {
+        "n": 20,
+        "min": 55.29999999701977,
+        "median": 61.75,
+        "p95": 94.96500000022353,
+        "max": 113.30000000447036
+      }
+    },
+    {
+      "batchSize": 8,
+      "ipcRequestsPerStroke": 15,
+      "run1": {
+        "n": 10,
+        "min": 34.5,
+        "median": 35.94999999925494,
+        "p95": 41.61499999985098,
+        "max": 44.89999999850989
+      },
+      "run2": {
+        "n": 10,
+        "min": 40.29999999701977,
+        "median": 44.69999999925494,
+        "p95": 52.6150000013411,
+        "max": 55
+      },
+      "combined": {
+        "n": 20,
+        "min": 34.5,
+        "median": 40.74999999627471,
+        "p95": 49.965000002831225,
+        "max": 55
+      }
+    },
+    {
+      "batchSize": 16,
+      "ipcRequestsPerStroke": 8,
+      "run1": {
+        "n": 10,
+        "min": 25.399999998509884,
+        "median": 28.00000000372529,
+        "p95": 43.39500000216065,
+        "max": 50.10000000149011
+      },
+      "run2": {
+        "n": 10,
+        "min": 29.899999998509884,
+        "median": 30.300000000745058,
+        "p95": 32.43000000230968,
+        "max": 32.70000000298023
+      },
+      "combined": {
+        "n": 20,
+        "min": 25.399999998509884,
+        "median": 30.050000000745058,
+        "p95": 35.945000002905736,
+        "max": 50.10000000149011
+      }
+    }
+  ],
+  "readbackByRun": [
+    {
+      "run": 1,
+      "capturedAt": "2026-11-03T03:52:25.181Z",
+      "metricsRoundTripMs": {
+        "max": 3.299999997019768,
+        "median": 1.7000000029802322,
+        "min": 1.399999998509884,
+        "p95": 2.714999998360871,
+        "samples": 10
+      },
+      "fullRgba3MiBRoundTripMs": {
+        "max": 31.200000002980232,
+        "median": 28.900000002235178,
+        "min": 26.5,
+        "p95": 31.15500000230968,
+        "samples": 10
+      },
+      "rgbaBytes": 3145728
+    },
+    {
+      "run": 2,
+      "capturedAt": "2026-11-03T03:56:30.157Z",
+      "metricsRoundTripMs": {
+        "max": 2,
+        "median": 1.600000001490116,
+        "min": 1.399999998509884,
+        "p95": 1.9549999993294476,
+        "samples": 10
+      },
+      "fullRgba3MiBRoundTripMs": {
+        "max": 33.100000001490116,
+        "median": 29,
+        "min": 28,
+        "p95": 32.514999999478455,
+        "samples": 10
+      },
+      "rgbaBytes": 3145728
+    }
+  ],
+  "pixelParity": [
+    {
+      "run": 1,
+      "tsVsWasmExact": true,
+      "tsVsWasmDifferingBytes": 0,
+      "wasmVsNativeExact": true,
+      "wasmVsNativeDifferingBytes": 0,
+      "rgbaSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+      "fnv1a": "04875c77"
+    },
+    {
+      "run": 2,
+      "tsVsWasmExact": true,
+      "tsVsWasmDifferingBytes": 0,
+      "wasmVsNativeExact": true,
+      "wasmVsNativeDifferingBytes": 0,
+      "rgbaSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+      "fnv1a": "04875c77"
+    }
+  ],
+  "ownership": [
+    {
+      "run": 1,
+      "productionSingletonRuntime": "typescript-fallback",
+      "wasmMemoryAvailableBeforeExplicitWait": false,
+      "wasmInitializationWaitMs": 63.80000000447035,
+      "wasmMemoryAvailableAfterWait": true,
+      "freshBridgeRuntime": "rust-wasm",
+      "hostRuntime": "native-rust-appstate"
+    },
+    {
+      "run": 2,
+      "productionSingletonRuntime": "typescript-fallback",
+      "wasmMemoryAvailableBeforeExplicitWait": false,
+      "wasmInitializationWaitMs": 67.29999999701977,
+      "wasmMemoryAvailableAfterWait": true,
+      "freshBridgeRuntime": "rust-wasm",
+      "hostRuntime": "native-rust-appstate"
+    }
+  ],
+  "limitations": [
+    "Two independent packaged-WebView sessions; each runtime series has 10 measured samples after 2 warmups.",
+    "Runtime order is fixed within each session: production singleton TypeScript, fresh WASM, native batch, per-sample IPC, then chunked IPC. Run-to-run differences must not be mistaken for randomized A/B evidence.",
+    "Pointer samples are delivered in a burst with no physical stylus timing delays. Chunk-size results measure accumulated IPC roundtrips, not real requestAnimationFrame scheduling.",
+    "No physical pen hardware, GPU dirty-region upload, or real UI stroke routing to native AppState was exercised."
+  ]
+}

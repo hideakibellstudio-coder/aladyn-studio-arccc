@@ -1,0 +1,303 @@
+use aladyn_engine::{
+    fnv1a_hash_bytes, AladynPaintingEngineFacade, ColorEngine, ColorRGBA,
+    CreateDocumentSpec, EngineTelemetryCollector, PointerSample,
+};
+use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const WIDTH: usize = 1024;
+const HEIGHT: usize = 768;
+const WARMUPS: usize = 2;
+const MEASURED: usize = 10;
+const SAMPLE_COUNT: usize = 120;
+
+fn document_spec() -> CreateDocumentSpec {
+    CreateDocumentSpec {
+        name: Some("M2.1 Core Runtime Benchmark".to_string()),
+        width: WIDTH,
+        height: HEIGHT,
+        dpi: Some(300.0),
+        paper_color: None,
+        paper_visible: None,
+        paper_texture_id: None,
+        paper_texture_strength: None,
+        color_space: None,
+        icc_profile: None,
+        seed_starter_artwork: Some(false),
+    }
+}
+
+fn prepare_document(engine: &mut AladynPaintingEngineFacade) {
+    engine.create_document(document_spec());
+}
+
+fn run_reference_spiral(engine: &mut AladynPaintingEngineFacade) -> f64 {
+    let started = Instant::now();
+
+    // Match mcpExecutePracticalFlow('simulate-120-sample-spiral-stroke').
+    let center_x = engine.context().width as f64 * 0.5;
+    let center_y = engine.context().height as f64 * 0.5;
+    let color = ColorRGBA::new(217, 83, 79, 255);
+    let context = engine.context_mut();
+    context.active_preset_id = "g-pen-ink".to_string();
+    context.active_color = color;
+    context.active_hsv = ColorEngine::rgb_to_hsv(color);
+
+    for i in 0..SAMPLE_COUNT {
+        let t = i as f64 / (SAMPLE_COUNT - 1) as f64;
+        let angle = t * std::f64::consts::PI * 4.0;
+        let radius = 20.0 + t * 140.0;
+        let sample = PointerSample {
+            x: center_x + angle.cos() * radius,
+            y: center_y + angle.sin() * radius,
+            pressure: 0.35 + 0.6 * (t * std::f64::consts::PI).sin(),
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: i as f64 * 8.0,
+        };
+
+        if i == 0 {
+            engine.begin_stroke(sample);
+        } else {
+            engine.move_stroke(sample, false);
+        }
+    }
+
+    engine.end_stroke();
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn percentile(values: &[f64], p: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let index = (sorted.len() - 1) as f64 * p;
+    let lower = index.floor() as usize;
+    let upper = index.ceil() as usize;
+    if lower == upper {
+        return sorted[lower];
+    }
+    sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower as f64)
+}
+
+fn median(values: &[f64]) -> f64 {
+    percentile(values, 0.5)
+}
+
+fn hash(engine: &AladynPaintingEngineFacade) -> String {
+    fnv1a_hash_bytes(&engine.context().composited_buffer)
+}
+
+fn paint_short_stroke(engine: &mut AladynPaintingEngineFacade) {
+    let color = ColorRGBA::new(217, 83, 79, 255);
+    {
+        let ctx = engine.context_mut();
+        ctx.active_preset_id = "g-pen-ink".to_string();
+        ctx.active_color = color;
+        ctx.active_hsv = ColorEngine::rgb_to_hsv(color);
+    }
+
+    engine.begin_stroke(PointerSample {
+        x: 240.0, y: 260.0, pressure: 0.72, tilt_x: 0.0, tilt_y: 0.0, timestamp_ms: 0.0,
+    });
+    for i in 1..32 {
+        engine.move_stroke(PointerSample {
+            x: 240.0 + i as f64 * 5.0,
+            y: 260.0 + (i as f64 * 0.7).sin() * 12.0,
+            pressure: 0.72,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: i as f64 * 8.0,
+        }, false);
+    }
+    engine.end_stroke();
+}
+
+fn run_lifecycle(out_dir: &PathBuf) -> Result<Value, Box<dyn std::error::Error>> {
+    EngineTelemetryCollector::reset();
+    let mut engine = AladynPaintingEngineFacade::new(WIDTH, HEIGHT, false, true);
+    prepare_document(&mut engine);
+
+    let before_cancel_hash = hash(&engine);
+    engine.begin_stroke(PointerSample {
+        x: 180.0, y: 180.0, pressure: 0.8, tilt_x: 0.0, tilt_y: 0.0, timestamp_ms: 0.0,
+    });
+    engine.move_stroke(PointerSample {
+        x: 230.0, y: 215.0, pressure: 0.8, tilt_x: 0.0, tilt_y: 0.0, timestamp_ms: 16.0,
+    }, false);
+    engine.cancel_stroke();
+    let after_cancel_hash = hash(&engine);
+    let cancel_restored = before_cancel_hash == after_cancel_hash;
+
+    paint_short_stroke(&mut engine);
+    let committed_hash = hash(&engine);
+    let undo_succeeded = engine.undo();
+    let undone_hash = hash(&engine);
+    let undo_restored = undone_hash == before_cancel_hash;
+
+    let redo_succeeded = engine.redo();
+    let redone_hash = hash(&engine);
+    let redo_restored = redone_hash == committed_hash;
+
+    let lumen = engine.export_lumen_package()?;
+    let lumen_path = out_dir.join("native-core-lifecycle.lumen");
+    fs::write(&lumen_path, &lumen)?;
+    engine.close_document();
+    let closed_after_close = !engine.context().has_open_document;
+    let import_result = engine.import_lumen_package(&lumen);
+    let reopened_hash = hash(&engine);
+    let reopen_restored = import_result.is_ok() && reopened_hash == committed_hash;
+
+    Ok(json!({
+        "runtime": "native-rust-core",
+        "beforeCancelHash": before_cancel_hash,
+        "afterCancelHash": after_cancel_hash,
+        "cancelRestored": cancel_restored,
+        "committedHash": committed_hash,
+        "undoSucceeded": undo_succeeded,
+        "undoneHash": undone_hash,
+        "undoRestored": undo_restored,
+        "redoSucceeded": redo_succeeded,
+        "redoneHash": redone_hash,
+        "redoRestored": redo_restored,
+        "exportBytes": lumen.as_bytes().len(),
+        "exportPath": lumen_path.file_name().and_then(|n| n.to_str()).unwrap_or("native-core-lifecycle.lumen"),
+        "closedAfterClose": closed_after_close,
+        "reopenSucceeded": import_result.is_ok(),
+        "reopenedHash": reopened_hash,
+        "reopenRestored": reopen_restored,
+        "allLifecycleChecksPassed": cancel_restored && undo_succeeded && undo_restored && redo_succeeded && redo_restored && closed_after_close && reopen_restored
+    }))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let out_dir = env::args().nth(1).map(PathBuf::from).unwrap_or(env::current_dir()?);
+    fs::create_dir_all(&out_dir)?;
+
+    let constructor_started = Instant::now();
+    let mut engine = AladynPaintingEngineFacade::new(WIDTH, HEIGHT, false, true);
+    let constructor_ms = constructor_started.elapsed().as_secs_f64() * 1000.0;
+
+    let mut samples: Vec<Value> = Vec::new();
+    let mut wall_values: Vec<f64> = Vec::new();
+    let mut stroke_values: Vec<f64> = Vec::new();
+    let mut compositing_values: Vec<f64> = Vec::new();
+    let mut final_rgba = Vec::new();
+    let mut final_hash = String::new();
+    let mut final_active_tiles = 0usize;
+    let mut final_allocated_kib = 0.0f64;
+    let mut final_total_dabs = 0u64;
+
+    for iteration in 0..(WARMUPS + MEASURED) {
+        // Document creation is excluded from the timed stroke, matching M1's reset-before-clock protocol.
+        prepare_document(&mut engine);
+        EngineTelemetryCollector::reset();
+        let wall_ms = run_reference_spiral(&mut engine);
+        let telemetry = engine.get_telemetry_snapshot();
+        let active_tiles = engine.get_all_active_tiles().len();
+        let phase = if iteration < WARMUPS { "warmup" } else { "measured" };
+
+        samples.push(json!({
+            "iteration": iteration + 1,
+            "phase": phase,
+            "coreCallWallMs": wall_ms,
+            "engineStrokeMs": telemetry.last_stroke_ms,
+            "averageMsPerDab": telemetry.avg_ms_per_dab,
+            "compositingMs": telemetry.last_compositing_ms,
+            "totalDabs": telemetry.total_dabs,
+            "totalStrokes": telemetry.total_strokes,
+            "activeTiles": active_tiles,
+            "allocatedKiB": telemetry.allocated_memory_kib,
+            "pixelHash": telemetry.canvas_pixel_hash,
+        }));
+
+        if iteration >= WARMUPS {
+            wall_values.push(wall_ms);
+            stroke_values.push(telemetry.last_stroke_ms);
+            compositing_values.push(telemetry.last_compositing_ms);
+        }
+
+        if iteration == WARMUPS + MEASURED - 1 {
+            final_rgba = engine.context().composited_buffer.clone();
+            final_hash = telemetry.canvas_pixel_hash.clone();
+            final_active_tiles = active_tiles;
+            final_allocated_kib = telemetry.allocated_memory_kib;
+            final_total_dabs = telemetry.total_dabs;
+        }
+    }
+
+    let rgba_path = out_dir.join("native-core-golden.rgba");
+    fs::write(&rgba_path, &final_rgba)?;
+    let lifecycle = run_lifecycle(&out_dir)?;
+
+    let report = json!({
+        "schema": "aladyn.m2.1-core-runtime-benchmark/1.0",
+        "runtime": "native-rust-core",
+        "execution": {
+            "os": env::consts::OS,
+            "architecture": env::consts::ARCH,
+            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "pointerWidth": usize::BITS,
+        },
+        "workload": {
+            "id": "technical-spiral-stroke-120",
+            "description": "M1 reference G-Pen spiral, same 120 samples and same document/preset/color inputs",
+            "canvasWidth": WIDTH,
+            "canvasHeight": HEIGHT,
+            "warmupIterations": WARMUPS,
+            "measuredIterations": MEASURED,
+            "strokeSamples": SAMPLE_COUNT,
+            "colorRgba": [217, 83, 79, 255],
+            "presetId": "g-pen-ink"
+        },
+        "initialization": {
+            "engineConstructorMs": constructor_ms,
+            "documentCreateTimed": false
+        },
+        "statistics": {
+            "coreCallWallMs": {
+                "min": wall_values.iter().copied().fold(f64::INFINITY, f64::min),
+                "median": median(&wall_values),
+                "p95": percentile(&wall_values, 0.95),
+                "max": wall_values.iter().copied().fold(0.0, f64::max)
+            },
+            "engineStrokeMs": {
+                "min": stroke_values.iter().copied().fold(f64::INFINITY, f64::min),
+                "median": median(&stroke_values),
+                "p95": percentile(&stroke_values, 0.95),
+                "max": stroke_values.iter().copied().fold(0.0, f64::max)
+            },
+            "compositingMs": {
+                "min": compositing_values.iter().copied().fold(f64::INFINITY, f64::min),
+                "median": median(&compositing_values),
+                "p95": percentile(&compositing_values, 0.95),
+                "max": compositing_values.iter().copied().fold(0.0, f64::max)
+            },
+            "totalDabs": final_total_dabs,
+            "totalStrokes": 1,
+            "activeTiles": final_active_tiles,
+            "allocatedKiB": final_allocated_kib,
+            "pixelHash": final_hash,
+            "rgbaBytes": final_rgba.len(),
+            "rgbaFile": rgba_path.file_name().and_then(|n| n.to_str()).unwrap_or("native-core-golden.rgba")
+        },
+        "samples": samples,
+        "lifecycle": lifecycle,
+        "limitations": [
+            "Measures the same AladynPaintingEngineFacade implementation used by Tauri AppState, in a standalone native Rust process.",
+            "Does not include Tauri command dispatch, IPC serialization, WebView event scheduling, GPU upload, or full application startup.",
+            "Core call wall time is not directly equivalent to M1 Bridge flow wall time; engine-internal telemetry and pixel parity are the primary cross-runtime comparison points.",
+            "Memory is the Engine sparse-tile allocation metric; process RSS and total application memory are not measured here."
+        ]
+    });
+
+    let report_path = out_dir.join("native-core-benchmark.json");
+    fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}

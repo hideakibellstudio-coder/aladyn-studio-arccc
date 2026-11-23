@@ -1,0 +1,150 @@
+{
+  "schema": "aladyn-m1-stroke-parity-scenarios/1.0",
+  "capturedUtc": "2026-11-02T14:46:10.989Z",
+  "canvas": {
+    "width": 512,
+    "height": 512,
+    "activeLayerOnly": true,
+    "includePaper": false
+  },
+  "scenarios": [
+    {
+      "scenario": "single-dab",
+      "runtime": "typescript",
+      "totalDabs": 7,
+      "totalStrokes": 1,
+      "lastStrokeMs": 1.742,
+      "lastCompositingMs": 1.6439,
+      "layerSha256": "9fce9848b85d480f13fc7e4fc3d0ec4cb1289b28f3531196ac6034e57f8d28f8",
+      "layerBytes": 1048576,
+      "file": "single-dab-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-low-pressure",
+      "runtime": "typescript",
+      "totalDabs": 1,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.3487,
+      "lastCompositingMs": 0.2013,
+      "layerSha256": "eda8657b3a616e480752d889a1729b0865b5d567d113a74c5b8d76ca6a50a5b5",
+      "layerBytes": 1048576,
+      "file": "single-dab-low-pressure-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-fixed-size-no-taper",
+      "runtime": "typescript",
+      "totalDabs": 1,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.3523,
+      "lastCompositingMs": 0.2542,
+      "layerSha256": "5127b0fc3b01b37b3e4c1c38427c3bcf3b27f37d6a755fc044df11024484d78a",
+      "layerBytes": 1048576,
+      "file": "single-dab-fixed-size-no-taper-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-fixed-size-taper",
+      "runtime": "typescript",
+      "totalDabs": 7,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.4525,
+      "lastCompositingMs": 0.4171,
+      "layerSha256": "ccd9f556a13fb7f5624009f87b39dc61fc54b87787a7b663937dc136256e4fad",
+      "layerBytes": 1048576,
+      "file": "single-dab-fixed-size-taper-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "straight-stroke",
+      "runtime": "typescript",
+      "totalDabs": 745,
+      "totalStrokes": 1,
+      "lastStrokeMs": 7.9015,
+      "lastCompositingMs": 0.2969,
+      "layerSha256": "1fd8a846b5a87847c78468cdf4979f7eae6b726f0ff918d8f7ae25e7815945f7",
+      "layerBytes": 1048576,
+      "file": "straight-stroke-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "spiral-120",
+      "runtime": "typescript",
+      "totalDabs": 2203,
+      "totalStrokes": 1,
+      "lastStrokeMs": 9.5946,
+      "lastCompositingMs": 0.1991,
+      "layerSha256": "26f631033f7890953f24b1d29ac132a9a6d2d16d0c37c136c850e8ba1cc47a61",
+      "layerBytes": 1048576,
+      "file": "spiral-120-typescript-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab",
+      "runtime": "wasm",
+      "totalDabs": 7,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.9705,
+      "lastCompositingMs": 0.2721,
+      "layerSha256": "9fce9848b85d480f13fc7e4fc3d0ec4cb1289b28f3531196ac6034e57f8d28f8",
+      "layerBytes": 1048576,
+      "file": "single-dab-wasm-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-low-pressure",
+      "runtime": "wasm",
+      "totalDabs": 1,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.063,
+      "lastCompositingMs": 0.1956,
+      "layerSha256": "eda8657b3a616e480752d889a1729b0865b5d567d113a74c5b8d76ca6a50a5b5",
+      "layerBytes": 1048576,
+      "file": "single-dab-low-pressure-wasm-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-fixed-size-no-taper",
+      "runtime": "wasm",
+      "totalDabs": 1,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.0495,
+      "lastCompositingMs": 0.0618,
+      "layerSha256": "5127b0fc3b01b37b3e4c1c38427c3bcf3b27f37d6a755fc044df11024484d78a",
+      "layerBytes": 1048576,
+      "file": "single-dab-fixed-size-no-taper-wasm-active-layer.rgba"
+    },
+    {
+      "scenario": "single-dab-fixed-size-taper",
+      "runtime": "wasm",
+      "totalDabs": 7,
+      "totalStrokes": 1,
+      "lastStrokeMs": 0.0803,
+      "lastCompositingMs": 0.2063,
+      "layerSha256": "ccd9f556a13fb7f5624009f87b39dc61fc54b87787a7b663937dc136256e4fad",
+      "layerBytes": 1048576,
+      "file": "single-dab-fixed-size-taper-wasm-active-layer.rgba"
+    },
+    {
+      "scenario": "straight-stroke",
+      "runtime": "wasm",
+      "totalDabs": 745,
+      "totalStrokes": 1,
+      "lastStrokeMs": 3.7431,
+      "lastCompositingMs": 0.1082,
+      "layerSha256": "eff329998ce47225ee433fb7cd52658bf247445b28a0d1a0e4e9fb038fc3e9e8",
+      "layerBytes": 1048576,
+      "file": "straight-stroke-wasm-active-layer.rgba"
+    },
+    {
+      "scenario": "spiral-120",
+      "runtime": "wasm",
+      "totalDabs": 2203,
+      "totalStrokes": 1,
+      "lastStrokeMs": 7.9371,
+      "lastCompositingMs": 0.1366,
+      "layerSha256": "a7ed53af2e4f6bf5dc24431a69109a1381297373b606cbeccfae45b6951ef931",
+      "layerBytes": 1048576,
+      "file": "spiral-120-wasm-active-layer.rgba"
+    }
+  ],
+  "notes": [
+    "The TypeScript captures are completed before initSync so they necessarily use the fallback.",
+    "The WASM captures are completed after initSync and assert isWasmAccelerated=true.",
+    "Dab and stroke deltas are per-scenario relative to a pre-stroke telemetry snapshot.",
+    "Layer-only exports isolate the paint layer from the opaque paper compositor."
+  ]
+}

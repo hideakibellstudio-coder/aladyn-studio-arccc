@@ -1,7 +1,9 @@
 /**
  * ARCcC Pillar 1 - Core Level 8: Brush Engine & Rasterizer
- * Converts PointerSamples + BrushPreset into DabInstances and rasterizes them
- * directly into the 128x128 SparseTileGrid.
+ * Converts PointerSamples + BrushPreset into DabInstances and delegates rasterization
+ * to the polymorphic physical material mini-engines (Inker, Pencil, Marker, Watercolor,
+ * Oil Impasto, Eraser, Smudge, Blur, Standard) directly into the 128x128 SparseTileGrid.
+ *
  * Law 1: The stroke is sacred. Law 2: Every document pixel lives in the SparseTileGrid.
  */
 
@@ -14,15 +16,49 @@ import {
   clamp,
 } from '../../utils';
 import { computeSymmetryPoints } from '../math';
-import { TextureEngine } from '../texture';
-import { ColorEngine } from '../color';
 import { SparseTileGrid, TILE_SIZE } from '../canvas';
 import { SelectionMask } from '../selection';
 import { BrushPreset } from '../brush-preset';
+import {
+  BrushMaterialFactory,
+  EngineType,
+  StrokeInkLedger,
+} from './materials';
+
+export * from './materials';
+export * from './tip-shape';
+
+const DEFAULT_FALLBACK_PRESET: BrushPreset = {
+  id: 'standard-fallback',
+  nameKey: 'brush.standard',
+  defaultName: 'Standard Brush',
+  category: 'paint',
+  engineType: 'standard',
+  tipShapeId: 'round',
+  sizePx: 20,
+  minSizeRatio: 0.25,
+  minOpacityRatio: 0.0,
+  opacity: 1.0,
+  flow: 1.0,
+  hardness: 0.8,
+  spacingRatio: 0.1,
+  stabilizer: 0.2,
+  roundness: 1.0,
+  angleDeg: 0,
+  followTrajectory: false,
+  pressureSize: true,
+  pressureOpacity: true,
+  textureId: 'none',
+  textureStrength: 0,
+  wetMix: 0,
+  isEraser: false,
+};
 
 export class BrushEngine {
   /**
    * Builds one or more symmetrical DabInstances from a stabilized PointerSample.
+   * Modulates radius and opacity via universal minSizeRatio and minOpacityRatio
+   * governed strictly by stylus pressure and Bézier curve dynamics (Paint Tool SAI / CSP standard).
    */
   public static buildDabsForSample(
     sample: PointerSample,
@@ -31,19 +67,51 @@ export class BrushEngine {
     activeColor: ColorRGBA,
     canvasWidth: number,
     canvasHeight: number,
-    symmetry: SymmetryMode
+    symmetry: SymmetryMode,
+    velocityPxMs?: number
   ): DabInstance[] {
-    const pressure = clamp(sample.pressure, 0.05, 1.0);
+    const rawPressure = clamp(sample.pressure, 0.0, 1.0);
+    const mappedSizePressure = preset.pressureSizeCurve ? preset.pressureSizeCurve.sample(rawPressure) : rawPressure;
+    const minSize = typeof preset.minSizeRatio === 'number' ? clamp(preset.minSizeRatio, 0.0, 1.0) : 0.25;
     const sizeFactor = preset.pressureSize
-      ? preset.minSizeRatio + (1.0 - preset.minSizeRatio) * pressure
+      ? minSize + (1.0 - minSize) * mappedSizePressure
       : 1.0;
     const radius = Math.max(0.5, (preset.sizePx * sizeFactor) * 0.5);
 
-    const opacityFactor = preset.pressureOpacity ? pressure : 1.0;
-    const dabOpacity = clamp(preset.opacity * preset.flow * opacityFactor, 0.01, 1.0);
+    const mappedFlowPressure = preset.pressureFlowCurve ? preset.pressureFlowCurve.sample(rawPressure) : rawPressure;
+    const minOpacity = typeof preset.minOpacityRatio === 'number' ? clamp(preset.minOpacityRatio, 0.0, 1.0) : 0.0;
+    const opacityFactor = preset.pressureOpacity
+      ? minOpacity + (1.0 - minOpacity) * mappedFlowPressure
+      : 1.0;
+
+    // Velocity attenuation of ink flow (dry oriental brush gesture at high speeds)
+    let velocityFlowFactor = 1.0;
+    if (preset.velocityToFlow && preset.velocityToFlow > 0.001 && typeof velocityPxMs === 'number') {
+      const normalizedVel = clamp((velocityPxMs - 0.4) / 2.2, 0.0, 1.0);
+      velocityFlowFactor = 1.0 - normalizedVel * preset.velocityToFlow * 0.75;
+    }
+
+    const dabOpacity = clamp(preset.opacity * preset.flow * opacityFactor * velocityFlowFactor, 0.005, 1.0);
 
     const baseAngleRad = (preset.angleDeg * Math.PI) / 180;
     const finalAngleRad = preset.followTrajectory ? trajectoryAngleRad + baseAngleRad : baseAngleRad;
+
+    // Stylus Tilt Shading Dynamics (Graphite side-shading standard in Clip Studio Paint & Procreate)
+    let dabRadius = radius;
+    let dabRoundness = preset.roundness;
+    let dabAngleRad = finalAngleRad;
+
+    if (preset.pencilParams?.tiltShadingEnabled && (Math.abs(sample.tiltX) > 5 || Math.abs(sample.tiltY) > 5)) {
+      const tiltMag = clamp(Math.hypot(sample.tiltX, sample.tiltY) / 75.0, 0.0, 1.0);
+      if (tiltMag > 0.12) {
+        // Widen radius for side-shading contact area (up to 2.5x)
+        dabRadius = radius * (1.0 + tiltMag * 1.5);
+        // Flatten roundness into an elongated contact oval
+        dabRoundness = clamp(preset.roundness * (1.0 - tiltMag * 0.5), 0.25, 1.0);
+        // Align oval perpendicular to stylus tilt azimuth
+        dabAngleRad = Math.atan2(sample.tiltY, sample.tiltX) + Math.PI * 0.5;
+      }
+    }
 
     const symPoints = computeSymmetryPoints(
       { x: sample.x, y: sample.y },
@@ -52,25 +120,82 @@ export class BrushEngine {
       symmetry
     );
 
-    return symPoints.map((pt) => ({
-      x: pt.x,
-      y: pt.y,
-      radius,
-      opacity: dabOpacity,
-      hardness: preset.hardness,
-      angleRad: finalAngleRad,
-      roundness: preset.roundness,
-      color: activeColor,
-      erase: preset.isEraser,
-      textureId: preset.textureId,
-      textureStrength: preset.textureStrength,
-      wetMix: preset.wetMix,
-    }));
+    const isEraser = preset.isEraser || preset.engineType === 'eraser';
+    const scatterN =
+      preset.scatterCount && preset.scatterCount > 1
+        ? Math.min(16, Math.max(1, Math.round(preset.scatterCount)))
+        : 1;
+    const scatterRadiusScale = typeof preset.scatterRadius === 'number' ? preset.scatterRadius : 1.0;
+
+    const allDabs: DabInstance[] = [];
+
+    for (const pt of symPoints) {
+      if (scatterN === 1) {
+        allDabs.push({
+          x: pt.x,
+          y: pt.y,
+          radius: dabRadius,
+          opacity: dabOpacity,
+          hardness: preset.hardness,
+          angleRad: dabAngleRad,
+          roundness: dabRoundness,
+          color: activeColor,
+          erase: isEraser,
+          textureId: preset.textureId,
+          textureStrength: preset.textureStrength,
+          wetMix: preset.wetMix,
+          tipShapeId: preset.tipShapeId ?? 'round',
+        });
+      } else {
+        const perpAngle = dabAngleRad + Math.PI * 0.5;
+        const cosPerp = Math.cos(perpAngle);
+        const sinPerp = Math.sin(perpAngle);
+        const cosTang = Math.cos(dabAngleRad);
+        const sinTang = Math.sin(dabAngleRad);
+
+        for (let k = 0; k < scatterN; k++) {
+          // Deterministic hash pseudo-random distribution per particle
+          const seed = Math.sin(sample.x * 12.9898 + sample.y * 78.233 + k * 37.719) * 43758.5453;
+          const r1 = (seed - Math.floor(seed)) * 2.0 - 1.0;
+          const seed2 = Math.sin(sample.x * 39.346 + sample.y * 11.135 + k * 83.153) * 23421.631;
+          const r2 = (seed2 - Math.floor(seed2)) * 2.0 - 1.0;
+          const seed3 = Math.sin(sample.x * 71.192 + sample.y * 43.831 + k * 59.217) * 31234.123;
+          const r3 = seed3 - Math.floor(seed3);
+
+          const perpDist = r1 * dabRadius * scatterRadiusScale;
+          const tangDist = r2 * dabRadius * 0.35;
+          const partX = pt.x + cosPerp * perpDist + cosTang * tangDist;
+          const partY = pt.y + sinPerp * perpDist + sinTang * tangDist;
+          const partRadius = Math.max(0.6, (dabRadius * (0.35 + 0.65 * r3)) / Math.sqrt(scatterN * 0.4 + 0.6));
+          const partOpacity = clamp(dabOpacity * (0.7 + 0.3 * r3), 0.005, 1.0);
+
+          allDabs.push({
+            x: partX,
+            y: partY,
+            radius: partRadius,
+            opacity: partOpacity,
+            hardness: preset.hardness,
+            angleRad: dabAngleRad,
+            roundness: dabRoundness,
+            color: activeColor,
+            erase: isEraser,
+            textureId: preset.textureId,
+            textureStrength: preset.textureStrength,
+            wetMix: preset.wetMix,
+            tipShapeId: preset.tipShapeId ?? 'round',
+          });
+        }
+      }
+    }
+
+    return allDabs;
   }
 
   /**
    * Rasterizes a single DabInstance onto a target SparseTileGrid.
-   * Respects canvas bounds, SelectionMask, and Alpha Lock.
+   * Delegates to the specialized physical material engine (Inker, Pencil, Marker, Watercolor,
+   * Oil, Eraser, Smudge, Blur, Standard).
+   * Respects canvas bounds, SelectionMask, and Layer Alpha Lock.
    */
   public static rasterizeDab(
     grid: SparseTileGrid,
@@ -78,150 +203,29 @@ export class BrushEngine {
     canvasWidth: number,
     canvasHeight: number,
     alphaLock: boolean,
-    selection?: SelectionMask
+    selection?: SelectionMask,
+    preset?: BrushPreset,
+    ledger?: StrokeInkLedger,
+    scratchGrid?: SparseTileGrid,
+    baseGrid?: SparseTileGrid,
+    paperColor?: ColorRGBA
   ): Rect | null {
-    const r = dab.radius;
-    const pad = Math.ceil(r + 1);
-    const minX = clamp(Math.floor(dab.x - pad), 0, canvasWidth - 1);
-    const maxX = clamp(Math.ceil(dab.x + pad), 0, canvasWidth - 1);
-    const minY = clamp(Math.floor(dab.y - pad), 0, canvasHeight - 1);
-    const maxY = clamp(Math.ceil(dab.y + pad), 0, canvasHeight - 1);
-
-    if (maxX < minX || maxY < minY) {
-      return null;
+    let resolvedType: EngineType = preset?.engineType ?? 'standard';
+    if (dab.erase) {
+      resolvedType = 'eraser';
     }
-
-    const cosA = Math.cos(-dab.angleRad);
-    const sinA = Math.sin(-dab.angleRad);
-    const invRadius = 1.0 / Math.max(0.5, r);
-    const invRoundness = 1.0 / clamp(dab.roundness, 0.1, 1.0);
-    const hardThreshold = clamp(dab.hardness, 0.0, 0.99);
-    const invSoftSpan = 1.0 / (1.0 - hardThreshold);
-
-    // Optional wet pickup color at dab center
-    let paintColor = dab.color;
-    if (!dab.erase && dab.wetMix > 0.01) {
-      const under = grid.readPixel(Math.round(dab.x), Math.round(dab.y));
-      if (under.a > 16) {
-        paintColor = ColorEngine.mixLinear(dab.color, under, dab.wetMix * 0.45);
-      }
-    }
-
-    // Iterate tile-by-tile for cache locality and minimal ensureUnique calls
-    const startTx = Math.floor(minX / TILE_SIZE);
-    const endTx = Math.floor(maxX / TILE_SIZE);
-    const startTy = Math.floor(minY / TILE_SIZE);
-    const endTy = Math.floor(maxY / TILE_SIZE);
-
-    for (let ty = startTy; ty <= endTy; ty++) {
-      for (let tx = startTx; tx <= endTx; tx++) {
-        const tileOriginX = tx * TILE_SIZE;
-        const tileOriginY = ty * TILE_SIZE;
-        const x0 = Math.max(minX, tileOriginX);
-        const x1 = Math.min(maxX, tileOriginX + TILE_SIZE - 1);
-        const y0 = Math.max(minY, tileOriginY);
-        const y1 = Math.min(maxY, tileOriginY + TILE_SIZE - 1);
-
-        // If erasing or alpha-locked, skip unallocated tiles (Law 12)
-        const existingTile = grid.getTile(tx, ty);
-        if ((dab.erase || alphaLock) && !existingTile) {
-          continue;
-        }
-
-        let tileData: Uint8Array | null = null;
-        const hasTexture = dab.textureId !== 'none' && dab.textureStrength > 0.001;
-        const hardThresholdSq = hardThreshold * hardThreshold;
-
-        for (let py = y0; py <= y1; py++) {
-          const dy = py + 0.5 - dab.y;
-          const dySinA = dy * sinA;
-          const dyCosA = dy * cosA;
-
-          for (let px = x0; px <= x1; px++) {
-            if (selection && !selection.isSelected(px, py)) {
-              continue;
-            }
-
-            const dx = px + 0.5 - dab.x;
-            const rx = (dx * cosA - dySinA) * invRadius;
-            const ry = (dx * sinA + dyCosA) * invRadius * invRoundness;
-            const normDistSq = rx * rx + ry * ry;
-
-            if (normDistSq >= 1.0) {
-              continue;
-            }
-
-            let falloff = 1.0;
-            if (normDistSq > hardThresholdSq) {
-              const normDist = Math.sqrt(normDistSq);
-              const t = (normDist - hardThreshold) * invSoftSpan;
-              // Smooth hermite falloff
-              falloff = 1.0 - t * t * (3.0 - 2.0 * t);
-            }
-
-            const grain = hasTexture
-              ? TextureEngine.samplePaperGrain(px, py, dab.textureId, dab.textureStrength)
-              : 1.0;
-
-            const srcAlpha = clamp(dab.opacity * falloff * grain, 0.0, 1.0);
-            if (srcAlpha <= 0.002) {
-              continue;
-            }
-
-            if (!tileData) {
-              tileData = grid.getOrCreateMutableTile(tx, ty);
-            }
-
-            const lx = px - tileOriginX;
-            const ly = py - tileOriginY;
-            const idx = (ly * TILE_SIZE + lx) * 4;
-
-            const dstR = tileData[idx];
-            const dstG = tileData[idx + 1];
-            const dstB = tileData[idx + 2];
-            const dstA = tileData[idx + 3] / 255.0;
-
-            if (dab.erase) {
-              // True alpha erase (Manifesto Section 16.9: never paint white for eraser)
-              const outA = dstA * (1.0 - srcAlpha);
-              tileData[idx + 3] = clamp(Math.round(outA * 255), 0, 255);
-              if (tileData[idx + 3] === 0) {
-                tileData[idx] = 0;
-                tileData[idx + 1] = 0;
-                tileData[idx + 2] = 0;
-              }
-            } else if (alphaLock) {
-              if (dstA <= 0.001) continue;
-              tileData[idx] = clamp(Math.round(dstR + (paintColor.r - dstR) * srcAlpha), 0, 255);
-              tileData[idx + 1] = clamp(Math.round(dstG + (paintColor.g - dstG) * srcAlpha), 0, 255);
-              tileData[idx + 2] = clamp(Math.round(dstB + (paintColor.b - dstB) * srcAlpha), 0, 255);
-            } else {
-              // Straight-alpha storage with premultiplied math to avoid dark halos (Manifesto Section 6)
-              const outA = srcAlpha + dstA * (1.0 - srcAlpha);
-              if (outA > 0.0001) {
-                const invOutA = 1.0 / outA;
-                const outR = (paintColor.r * srcAlpha + dstR * dstA * (1.0 - srcAlpha)) * invOutA;
-                const outG = (paintColor.g * srcAlpha + dstG * dstA * (1.0 - srcAlpha)) * invOutA;
-                const outB = (paintColor.b * srcAlpha + dstB * dstA * (1.0 - srcAlpha)) * invOutA;
-                tileData[idx] = clamp(Math.round(outR), 0, 255);
-                tileData[idx + 1] = clamp(Math.round(outG), 0, 255);
-                tileData[idx + 2] = clamp(Math.round(outB), 0, 255);
-                tileData[idx + 3] = clamp(Math.round(outA * 255), 0, 255);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const damage: Rect = {
-      x: minX,
-      y: minY,
-      width: maxX - minX + 1,
-      height: maxY - minY + 1,
-    };
-    grid.recordDamage(damage);
-    return damage;
+    const material = BrushMaterialFactory.getEngine(resolvedType);
+    return material.renderDab(dab, preset ?? DEFAULT_FALLBACK_PRESET, {
+      grid,
+      canvasWidth,
+      canvasHeight,
+      alphaLock,
+      selection,
+      ledger,
+      scratchGrid,
+      baseGrid,
+      paperColor,
+    });
   }
 
   /**

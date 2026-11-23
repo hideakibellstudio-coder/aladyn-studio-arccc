@@ -1,0 +1,8 @@
+﻿Workspace: Aladyn Studio
+npm run lint: EXIT 1
+npm run test: EXIT 0 (43 passed, 0 failed)
+npm run engine:test: EXIT 0 (19 passed, 0 failed)
+cargo check --manifest-path src-tauri/Cargo.toml: EXIT 0
+npm run build: EXIT 0 (Vite build; chunk > 500 kB warning)
+npm run mcp:audit: EXIT 0 (9 flows, 84/84 gates)
+MCP audit runtime: typescript-fallback, confirmed independently by EngineBridgeClient.isWasmAccelerated=false in a fresh Node process

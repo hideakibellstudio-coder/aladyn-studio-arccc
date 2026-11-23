@@ -1,0 +1,39 @@
+{
+  "schema": "aladyn-active-layer-parity-report/1.0",
+  "capturedUtc": "2026-11-02T14:48:02.927Z",
+  "dimensions": {
+    "width": 1024,
+    "height": 768,
+    "pixels": 786432
+  },
+  "inputs": {
+    "typescript": {
+      "file": "typescript-active-layer-golden.rgba",
+      "sha256": "1cf7ed8879954d642820ae3e803bb27da9bc56df4f5baa259bc8dac16e9ff171"
+    },
+    "wasm": {
+      "file": "wasm-active-layer-golden.rgba",
+      "sha256": "1cf7ed8879954d642820ae3e803bb27da9bc56df4f5baa259bc8dac16e9ff171"
+    }
+  },
+  "comparison": {
+    "exactByteParity": true,
+    "differingBytes": 0,
+    "totalBytes": 3145728,
+    "differingPixels": 0,
+    "totalPixels": 786432,
+    "differingPixelPercent": 0,
+    "differingPixelBoundingBox": null,
+    "differingChannelBytesByRgba": {
+      "red": 0,
+      "green": 0,
+      "blue": 0,
+      "alpha": 0
+    },
+    "alphaDifferingPixels": 0,
+    "maxAbsoluteChannelDelta": 0,
+    "meanAbsoluteChannelErrorPerChannel": 0,
+    "meanAbsoluteChannelErrorPerPixel": 0,
+    "firstDifferences": []
+  }
+}

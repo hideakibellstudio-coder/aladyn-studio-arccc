@@ -20,6 +20,160 @@ export function distance2D(a: Point2D, b: Point2D): number {
   return Math.hypot(dx, dy);
 }
 
+export type CurvePresetId = 'linear' | 'soft' | 'hard' | 's' | 'threshold';
+
+export const BEZIER_CURVE_PRESETS: Record<CurvePresetId, { p1: Point2D; p2: Point2D }> = {
+  linear: { p1: { x: 0.33, y: 0.33 }, p2: { x: 0.66, y: 0.66 } },
+  soft: { p1: { x: 0.12, y: 0.52 }, p2: { x: 0.5, y: 0.88 } },
+  hard: { p1: { x: 0.45, y: 0.1 }, p2: { x: 0.85, y: 0.45 } },
+  s: { p1: { x: 0.18, y: 0.04 }, p2: { x: 0.82, y: 0.96 } },
+  threshold: { p1: { x: 0.48, y: 0.0 }, p2: { x: 0.52, y: 1.0 } },
+};
+
+/**
+ * 2D Cubic Bezier Curve with Canonical 256-Entry Lookup Table (LUT).
+ * Resolves X(t) = input using Newton-Raphson + binary search to correctly preserve
+ * 2D control point positions (fixing the reference engine's bug that discarded the X axis).
+ * Evaluates in constant time O(1) during stroke rendering.
+ */
+export class BezierLutCurve {
+  public static readonly LUT_SIZE = 256;
+  public readonly p0: Point2D = { x: 0.0, y: 0.0 };
+  public p1: Point2D;
+  public p2: Point2D;
+  public readonly p3: Point2D = { x: 1.0, y: 1.0 };
+  public enabled: boolean = true;
+  private readonly _lut: Float32Array = new Float32Array(BezierLutCurve.LUT_SIZE);
+
+  constructor(
+    p1: Point2D = { x: 0.33, y: 0.33 },
+    p2: Point2D = { x: 0.66, y: 0.66 },
+    enabled: boolean = true
+  ) {
+    this.p1 = { ...p1 };
+    this.p2 = { ...p2 };
+    this.enabled = enabled;
+    this.rebuildLut();
+  }
+
+  public setControlPoints(p1: Point2D, p2: Point2D): void {
+    this.p1 = { x: Math.max(0.0, Math.min(1.0, p1.x)), y: Math.max(0.0, Math.min(1.0, p1.y)) };
+    this.p2 = { x: Math.max(0.0, Math.min(1.0, p2.x)), y: Math.max(0.0, Math.min(1.0, p2.y)) };
+    this.rebuildLut();
+  }
+
+  public setPreset(preset: CurvePresetId): void {
+    const config = BEZIER_CURVE_PRESETS[preset];
+    if (config) {
+      this.setControlPoints(config.p1, config.p2);
+    }
+  }
+
+  public invert(): void {
+    this.p1 = { x: this.p1.x, y: 1.0 - this.p1.y };
+    this.p2 = { x: this.p2.x, y: 1.0 - this.p2.y };
+    this.rebuildLut();
+  }
+
+  public get lut(): Float32Array {
+    return this._lut;
+  }
+
+  private _evalX(t: number): number {
+    const oneMinusT = 1.0 - t;
+    return (
+      3.0 * oneMinusT * oneMinusT * t * this.p1.x +
+      3.0 * oneMinusT * t * t * this.p2.x +
+      t * t * t
+    );
+  }
+
+  private _evalY(t: number): number {
+    const oneMinusT = 1.0 - t;
+    return (
+      3.0 * oneMinusT * oneMinusT * t * this.p1.y +
+      3.0 * oneMinusT * t * t * this.p2.y +
+      t * t * t
+    );
+  }
+
+  private _evalDerivativeX(t: number): number {
+    const oneMinusT = 1.0 - t;
+    return (
+      3.0 * oneMinusT * oneMinusT * this.p1.x +
+      6.0 * oneMinusT * t * (this.p2.x - this.p1.x) +
+      3.0 * t * t * (1.0 - this.p2.x)
+    );
+  }
+
+  private _solveTForX(targetX: number): number {
+    if (targetX <= 0.0) return 0.0;
+    if (targetX >= 1.0) return 1.0;
+
+    let t = targetX;
+    for (let i = 0; i < 8; i++) {
+      const currentX = this._evalX(t) - targetX;
+      if (Math.abs(currentX) < 1e-5) {
+        return t;
+      }
+      const dx = this._evalDerivativeX(t);
+      if (Math.abs(dx) < 1e-6) {
+        break;
+      }
+      t = Math.max(0.0, Math.min(1.0, t - currentX / dx));
+    }
+
+    // Binary search fallback
+    let low = 0.0;
+    let high = 1.0;
+    t = targetX;
+    while (high - low > 1e-5) {
+      const x = this._evalX(t);
+      if (Math.abs(x - targetX) < 1e-5) {
+        return t;
+      }
+      if (x < targetX) {
+        low = t;
+      } else {
+        high = t;
+      }
+      t = (high + low) * 0.5;
+    }
+    return t;
+  }
+
+  public rebuildLut(): void {
+    const size = BezierLutCurve.LUT_SIZE;
+    for (let i = 0; i < size; i++) {
+      const targetX = i / (size - 1);
+      const t = this._solveTForX(targetX);
+      const y = this._evalY(t);
+      this._lut[i] = Math.max(0.0, Math.min(1.0, y));
+    }
+  }
+
+  public sample(inputVal: number): number {
+    if (!this.enabled) return Math.max(0.0, Math.min(1.0, inputVal));
+    const clamped = Math.max(0.0, Math.min(1.0, inputVal));
+
+    // When both control points lie on y = x, the parametric Bezier has X(t) = Y(t)
+    // for every t, so the curve is exactly the identity and needs no LUT approximation.
+    if (this.p1.x === this.p1.y && this.p2.x === this.p2.y) return clamped;
+
+    const position = clamped * (BezierLutCurve.LUT_SIZE - 1);
+    const lowerIndex = Math.floor(position);
+    const upperIndex = Math.min(BezierLutCurve.LUT_SIZE - 1, lowerIndex + 1);
+    const fraction = position - lowerIndex;
+
+    // Interpolate between adjacent LUT entries instead of flooring to the previous
+    // sample. Floor-only lookup quantizes pressure by 1/255 and breaks parity with
+    // runtimes that evaluate the equivalent identity curve as raw pressure.
+    const lowerValue = this._lut[lowerIndex];
+    const upperValue = this._lut[upperIndex];
+    return lowerValue + (upperValue - lowerValue) * fraction;
+  }
+}
+
 export function angleBetween2D(a: Point2D, b: Point2D): number {
   return Math.atan2(b.y - a.y, b.x - a.x);
 }
@@ -40,6 +194,60 @@ export function catmullRomPoint(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point
       (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
       (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
   return { x, y };
+}
+
+/**
+ * Centripetal Catmull-Rom Spline (alpha = 0.5) parameterized by Barry-Goldman algorithm.
+ * Guarantees C^1 continuity without cusps, loops, or self-intersections during sharp turns.
+ * @param p0 Previous knot
+ * @param p1 Start of segment
+ * @param p2 End of segment
+ * @param p3 Next knot
+ * @param t Curve parameter 0.0 .. 1.0 between p1 and p2
+ */
+export function evaluateCentripetalSpline(
+  p0: Point2D,
+  p1: Point2D,
+  p2: Point2D,
+  p3: Point2D,
+  t: number
+): Point2D {
+  const d01 = Math.max(0.001, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+  const d12 = Math.max(0.001, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+  const d23 = Math.max(0.001, Math.hypot(p3.x - p2.x, p3.y - p2.y));
+
+  const t0 = 0.0;
+  const t1 = t0 + Math.sqrt(d01);
+  const t2 = t1 + Math.sqrt(d12);
+  const t3 = t2 + Math.sqrt(d23);
+
+  const realT = t1 + t * (t2 - t1);
+
+  const inv01 = 1.0 / (t1 - t0);
+  const inv12 = 1.0 / (t2 - t1);
+  const inv23 = 1.0 / (t3 - t2);
+  const inv02 = 1.0 / (t2 - t0);
+  const inv13 = 1.0 / (t3 - t1);
+
+  const a1x = p0.x * ((t1 - realT) * inv01) + p1.x * ((realT - t0) * inv01);
+  const a1y = p0.y * ((t1 - realT) * inv01) + p1.y * ((realT - t0) * inv01);
+
+  const a2x = p1.x * ((t2 - realT) * inv12) + p2.x * ((realT - t1) * inv12);
+  const a2y = p1.y * ((t2 - realT) * inv12) + p2.y * ((realT - t1) * inv12);
+
+  const a3x = p2.x * ((t3 - realT) * inv23) + p3.x * ((realT - t2) * inv23);
+  const a3y = p2.y * ((t3 - realT) * inv23) + p3.y * ((realT - t2) * inv23);
+
+  const b1x = a1x * ((t2 - realT) * inv02) + a2x * ((realT - t0) * inv02);
+  const b1y = a1y * ((t2 - realT) * inv02) + a2y * ((realT - t0) * inv02);
+
+  const b2x = a2x * ((t3 - realT) * inv13) + a3x * ((realT - t1) * inv13);
+  const b2y = a2y * ((t3 - realT) * inv13) + a3y * ((realT - t1) * inv13);
+
+  const cx = b1x * ((t2 - realT) * inv12) + b2x * ((realT - t1) * inv12);
+  const cy = b1y * ((t2 - realT) * inv12) + b2y * ((realT - t1) * inv12);
+
+  return { x: cx, y: cy };
 }
 
 export function interpolatePointerSample(a: PointerSample, b: PointerSample, t: number): PointerSample {

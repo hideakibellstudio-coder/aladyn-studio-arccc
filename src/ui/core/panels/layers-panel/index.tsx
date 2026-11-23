@@ -16,11 +16,15 @@ import React, { useEffect, useRef } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   CornerDownRight,
   Eye,
   EyeOff,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Grid,
   Lock,
   Paperclip,
@@ -42,6 +46,7 @@ import { CompactSlider } from '../compact-slider';
 
 const BLEND_MODE_OPTIONS: { value: BlendMode; label: string }[] = [
   { value: BlendMode.NORMAL, label: 'Normal' },
+  { value: BlendMode.PASS_THROUGH, label: 'Pass-Through (Repassar)' },
   { value: BlendMode.MULTIPLY, label: 'Multiplicar' },
   { value: BlendMode.SCREEN, label: 'Divisão (Screen)' },
   { value: BlendMode.OVERLAY, label: 'Sobrepor (Overlay)' },
@@ -95,6 +100,62 @@ interface LayersPanelProps {
   onToggleAdvanced: (id: FloatingPanelId) => void;
 }
 
+interface HierarchicalTreeRow {
+  layer: LayerMetadata;
+  depth: number;
+  hasChildren: boolean;
+  childCount: number;
+}
+
+const buildHierarchicalTree = (layers: readonly LayerMetadata[]): HierarchicalTreeRow[] => {
+  const layerUidSet = new Set(layers.map((l) => l.uid));
+
+  // Map of parentUid -> array of layers in descending engine order
+  // (highest engine index is at top of stack, painted on top)
+  const childrenMap = new Map<number | null, LayerMetadata[]>();
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const l = layers[i];
+    // If parentUid does not exist in the document, treat it as root orphan
+    const pUid =
+      l.parentUid !== null && l.parentUid !== undefined && layerUidSet.has(l.parentUid)
+        ? l.parentUid
+        : null;
+
+    if (!childrenMap.has(pUid)) {
+      childrenMap.set(pUid, []);
+    }
+    childrenMap.get(pUid)!.push(l as LayerMetadata);
+  }
+
+  const rows: HierarchicalTreeRow[] = [];
+  const visited = new Set<number>();
+
+  const traverse = (parentUid: number | null, depth: number) => {
+    const children = childrenMap.get(parentUid) || [];
+    for (const child of children) {
+      if (visited.has(child.uid)) continue;
+      visited.add(child.uid);
+
+      const directChildren = childrenMap.get(child.uid) || [];
+      rows.push({
+        layer: child,
+        depth,
+        hasChildren: directChildren.length > 0,
+        childCount: directChildren.length,
+      });
+
+      // If group and NOT collapsed, recursively traverse its contents in cascata
+      if (child.nodeType === 'group' && !child.collapsed) {
+        traverse(child.uid, depth + 1);
+      }
+    }
+  };
+
+  traverse(null, 0);
+
+  return rows;
+};
+
 export const LayersPanel: React.FC<LayersPanelProps> = ({
   snapshot,
   bridge,
@@ -115,8 +176,28 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
     telemetry,
   } = snapshot;
   const activeLayer = layers.find((l) => l.uid === activeLayerUid) ?? layers[layers.length - 1];
-  const reversedLayers = [...layers].reverse();
+  const treeRows = buildHierarchicalTree(layers);
   const activeLayerIdx = layers.findIndex((l) => l.uid === activeLayerUid);
+
+  const handleAddLayer = () => {
+    if (activeLayer?.nodeType === 'group') {
+      bridge.addLayer(undefined, activeLayer.uid);
+    } else if (activeLayer?.parentUid != null) {
+      bridge.addLayer(undefined, activeLayer.parentUid);
+    } else {
+      bridge.addLayer();
+    }
+  };
+
+  const handleAddGroup = () => {
+    if (activeLayer?.nodeType === 'group') {
+      bridge.addGroup(undefined, activeLayer.uid);
+    } else if (activeLayer?.parentUid != null) {
+      bridge.addGroup(undefined, activeLayer.parentUid);
+    } else {
+      bridge.addGroup();
+    }
+  };
 
   return (
     <FloatingPanelFrame
@@ -180,12 +261,22 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
           >
             <button
               type="button"
-              title={t.panels.addLayer}
+              title={activeLayer?.nodeType === 'group' ? 'Nova Camada na Pasta' : t.panels.addLayer}
               aria-label={t.panels.addLayer}
-              onClick={() => bridge.addLayer()}
+              onClick={handleAddLayer}
               className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} hover:border-amber-400 transition-colors`}
             >
               <Plus className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              title={activeLayer?.nodeType === 'group' ? 'Novo Subgrupo na Pasta' : 'Nova Pasta / Grupo'}
+              aria-label="Nova Pasta"
+              onClick={handleAddGroup}
+              className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} text-amber-400 hover:border-amber-400 transition-colors`}
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -221,28 +312,39 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
 
             <button
               type="button"
-              title={t.panels.mergeDown}
-              aria-label={t.panels.mergeDown}
-              disabled={activeLayerIdx <= 0}
-              onClick={() => bridge.mergeLayerDown(activeLayerUid)}
+              title={activeLayer?.nodeType === 'group' ? 'Achatar Grupo' : t.panels.mergeDown}
+              aria-label={activeLayer?.nodeType === 'group' ? 'Achatar Grupo' : t.panels.mergeDown}
+              disabled={activeLayer?.nodeType === 'group' ? false : activeLayerIdx <= 0}
+              onClick={() => {
+                if (activeLayer?.nodeType === 'group') {
+                  bridge.flattenGroup(activeLayerUid);
+                } else {
+                  bridge.mergeLayerDown(activeLayerUid);
+                }
+              }}
               className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} disabled:opacity-35 hover:${theme.textPrimary} transition-colors`}
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* LayerTreeView (48px rows with flexible vertical scrolling) */}
+          {/* LayerTreeView (48px rows with recursive cascaded tree) */}
           <div className="divide-y divide-zinc-800/80 flex-1 min-h-[220px] max-h-[460px] overflow-y-auto">
-            {reversedLayers.map((layer) => {
+            {treeRows.map(({ layer, depth, hasChildren, childCount }) => {
               const isActive = layer.uid === activeLayerUid;
+              const isGrp = layer.nodeType === 'group';
+              const paddingLeft = 8 + depth * 14;
+
               return (
                 <div
                   key={layer.uid}
+                  data-testid={`layer-row-${layer.uid}`}
                   onClick={() => bridge.setActiveLayer(layer.uid)}
                   style={{
+                    paddingLeft: `${paddingLeft}px`,
                     boxShadow: isActive ? 'inset 3px 0 0 0 #3B82F6' : undefined,
                   }}
-                  className={`h-[48px] px-2 flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`h-[48px] pr-2 flex items-center gap-1.5 cursor-pointer transition-colors ${
                     isActive
                       ? `bg-blue-500/10 ${theme.textPrimary}`
                       : `${theme.surfaceSubtle} hover:bg-white/5 ${
@@ -250,6 +352,30 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                         }`
                   }`}
                 >
+                  {/* Indentation branch indicator for nested layers */}
+                  {depth > 0 && (
+                    <CornerDownRight className="w-3 h-3 text-zinc-500 shrink-0" />
+                  )}
+
+                  {/* [0] If group: Collapse / Expand Chevron */}
+                  {isGrp && (
+                    <button
+                      type="button"
+                      aria-label={`Toggle Expand ${layer.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        bridge.setLayerCollapsed(layer.uid, !layer.collapsed);
+                      }}
+                      className={`w-4 h-4 shrink-0 flex items-center justify-center text-zinc-400 hover:text-white transition-colors`}
+                    >
+                      {layer.collapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+
                   {/* [1] Visibility Eye Button (20x20) */}
                   <button
                     type="button"
@@ -270,73 +396,100 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                   </button>
 
                   {/* [2] Clipping Mask Arrow `↳` when clipped */}
-                  {layer.clippingMask && (
+                  {!isGrp && layer.clippingMask && (
                     <span className="text-xs font-bold text-emerald-400 shrink-0 leading-none">
                       ↳
                     </span>
                   )}
 
-                  {/* [3] Thumbnail (38x28px) */}
-                  <LayerMiniThumb
-                    layer={layer}
-                    bridge={bridge}
-                    telemetryHash={telemetry.canvasPixelHash}
-                  />
+                  {/* [3] Thumbnail (38x28px) or Folder Icon for Groups */}
+                  {isGrp ? (
+                    <div className="w-[38px] h-[28px] rounded-[2px] bg-amber-500/10 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-400">
+                      {layer.collapsed ? (
+                        <Folder className="w-4 h-4" />
+                      ) : (
+                        <FolderOpen className="w-4 h-4" />
+                      )}
+                    </div>
+                  ) : (
+                    <LayerMiniThumb
+                      layer={layer}
+                      bridge={bridge}
+                      telemetryHash={telemetry.canvasPixelHash}
+                    />
+                  )}
 
-                  {/* [4] Two-Line Right Content: Line 1 = Name, Line 2 = 3 Clickable Status Icons */}
+                  {/* [4] Two-Line Right Content */}
                   <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
                     <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`text-[11px] truncate ${
-                          isActive ? 'font-bold' : 'font-medium'
-                        }`}
-                      >
-                        {layer.name}
-                      </span>
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span
+                          className={`text-[11px] truncate ${
+                            isActive ? 'font-bold' : 'font-medium'
+                          } ${isGrp ? 'text-amber-200' : ''}`}
+                        >
+                          {layer.name}
+                        </span>
+                        {isGrp && childCount > 0 && (
+                          <span className="text-[9px] text-zinc-400 font-mono shrink-0">
+                            ({childCount})
+                          </span>
+                        )}
+                      </div>
                       <span className={`text-[9px] font-mono ${theme.textMuted} shrink-0`}>
                         {Math.round(layer.opacity * 100)}%
                       </span>
                     </div>
 
-                    {/* Line 2: 3 Inline Clickable Status Icons (Clipping Mask, Alpha Lock, Lock Layer) */}
+                    {/* Line 2: Status Icons */}
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        title={t.panels.clippingMask}
-                        aria-label={`Clipping Mask ${layer.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          bridge.updateLayerProperties(layer.uid, {
-                            clippingMask: !layer.clippingMask,
-                          });
-                        }}
-                        className={`transition-opacity ${
-                          layer.clippingMask
-                            ? 'text-emerald-400 opacity-100'
-                            : `${theme.textMuted} opacity-35 hover:opacity-80`
-                        }`}
-                      >
-                        <Paperclip className="w-3 h-3" />
-                      </button>
+                      {!isGrp && (
+                        <>
+                          <button
+                            type="button"
+                            title={t.panels.clippingMask}
+                            aria-label={`Clipping Mask ${layer.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              bridge.updateLayerProperties(layer.uid, {
+                                clippingMask: !layer.clippingMask,
+                              });
+                            }}
+                            className={`transition-opacity ${
+                              layer.clippingMask
+                                ? 'text-emerald-400 opacity-100'
+                                : `${theme.textMuted} opacity-35 hover:opacity-80`
+                            }`}
+                          >
+                            <Paperclip className="w-3 h-3" />
+                          </button>
 
-                      <button
-                        type="button"
-                        title={t.panels.alphaLock}
-                        aria-label={`Alpha Lock ${layer.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          bridge.updateLayerProperties(layer.uid, {
-                            alphaLock: !layer.alphaLock,
-                          });
-                        }}
-                        className={`transition-opacity ${
-                          layer.alphaLock
-                            ? 'text-amber-400 opacity-100'
-                            : `${theme.textMuted} opacity-35 hover:opacity-80`
-                        }`}
-                      >
-                        <Grid className="w-3 h-3" />
-                      </button>
+                          <button
+                            type="button"
+                            title={t.panels.alphaLock}
+                            aria-label={`Alpha Lock ${layer.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              bridge.updateLayerProperties(layer.uid, {
+                                alphaLock: !layer.alphaLock,
+                              });
+                            }}
+                            className={`transition-opacity ${
+                              layer.alphaLock
+                                ? 'text-amber-400 opacity-100'
+                                : `${theme.textMuted} opacity-35 hover:opacity-80`
+                            }`}
+                          >
+                            <Grid className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+
+                      {isGrp && (
+                        <span className="text-[9px] font-semibold tracking-wider text-amber-400/80 uppercase">
+                          {layer.blendMode === BlendMode.PASS_THROUGH ? 'Pass-Through' : 'Isolado'}
+                        </span>
+                      )}
 
                       <button
                         type="button"
@@ -357,9 +510,11 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                         <Lock className="w-3 h-3" />
                       </button>
 
-                      <span className={`ml-auto text-[9px] font-mono ${theme.textMuted}`}>
-                        {layer.activeTileCount}T
-                      </span>
+                      {!isGrp && (
+                        <span className={`ml-auto text-[9px] font-mono ${theme.textMuted}`}>
+                          {layer.activeTileCount}T
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -479,7 +634,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
             )}
           </button>
           <span className={`text-[11px] font-bold ${theme.textSecondary} truncate`}>
-            Papel / Fundo
+            {t.panels.paperLayer}
           </span>
         </div>
 

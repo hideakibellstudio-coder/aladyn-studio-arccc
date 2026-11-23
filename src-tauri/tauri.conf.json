@@ -10,8 +10,10 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
         "title": "Aladyn Studio — ARCcC Digital Painting Engine",
         "width": 1440,
         "height": 900,

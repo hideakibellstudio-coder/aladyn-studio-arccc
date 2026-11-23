@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4",
+  "testedAt": "2026-11-03T17:16:39.592Z",
+  "target": "Production Vite bundle served locally in Chrome; real React CanvasViewport handlers and WebGL2 renderer",
+  "packagedWebView2": false,
+  "syntheticPointerEvents": true,
+  "physicalStylusTested": false,
+  "checks": {
+    "runtimeIsRustWasm": true,
+    "realCanvasElementsPresent": true,
+    "pointerDownForwarded": true,
+    "everyCoalescedAndParentSampleForwarded": true,
+    "subpixelPointsNotDropped": true,
+    "pressureOnlySampleNotDropped": true,
+    "pointerUpForwarded": true,
+    "pixelsChanged": true,
+    "realWebglUploadObserved": true,
+    "undoRestored": true,
+    "redoRestored": true,
+    "closeReopenRestored": true,
+    "pointerCancelRestored": true,
+    "lostCaptureRestored": true
+  },
+  "result": {
+    "runtime": "rust-wasm",
+    "document": {
+      "initialOpen": true,
+      "width": 1024,
+      "height": 768,
+      "initialHash": "b0ec9dc5",
+      "initialRgbaSha256": "eba2f2e3b159ed3d18eff540a002d5b1844432f0dabddd750e0110862f59c2b5"
+    },
+    "pointerInputEvidence": {
+      "expectedCoalescedSamples": 3,
+      "expectedParentSample": 1,
+      "forwardedMoveSamples": 4,
+      "forwardedDocumentPoints": [
+        [
+          448.5882352941177,
+          351.15294117647056
+        ],
+        [
+          448.6941176470588,
+          351.15294117647056
+        ],
+        [
+          448.6941176470588,
+          351.25882352941176
+        ],
+        [
+          448.6941176470588,
+          351.25882352941176
+        ]
+      ],
+      "forwardedPressures": [
+        0.5099999904632568,
+        0.7300000190734863,
+        0.8399999737739563,
+        0.9100000262260437
+      ],
+      "forwardedTilt": [
+        [
+          14,
+          -9
+        ],
+        [
+          14,
+          -9
+        ],
+        [
+          14,
+          -9
+        ],
+        [
+          14,
+          -9
+        ]
+      ],
+      "horizontalSubpixelDelta": 0.10588235294113701,
+      "verticalSubpixelDelta": 0.10588235294119386,
+      "pressureOnlySamplePreserved": true,
+      "allSamplesPreserveSubpixelCoordinates": true,
+      "pointerDownCount": 1,
+      "pointerUpCount": 1,
+      "damageNotifications": 2,
+      "dirtyWebglUploadCalls": 1
+    },
+    "pixels": {
+      "committedHash": "d7c48a65",
+      "committedRgbaSha256": "5da46b8c4fb416ffcc33b7fd5c2da46c37f75ec8bc9e146066df558911bfc235",
+      "bytes": 3145728
+    },
+    "lifecycle": {
+      "undoRestored": true,
+      "redoRestored": true,
+      "closed": true,
+      "reopened": true,
+      "reopenedRgbaSha256": "5da46b8c4fb416ffcc33b7fd5c2da46c37f75ec8bc9e146066df558911bfc235",
+      "reopenRestored": true
+    },
+    "cancellation": {
+      "cancelCalls": 2,
+      "pointerCancelRestored": true,
+      "lostPointerCaptureRestored": true,
+      "finalHashAfterPointerCancel": "d7c48a65",
+      "finalHashAfterLostPointerCapture": "d7c48a65"
+    },
+    "renderFeedback": {
+      "canvasConnected": true,
+      "webgl2Supported": true,
+      "dirtyWebglUploadCalls": 1,
+      "damageNotifications": 10
+    }
+  },
+  "pageErrors": [],
+  "passed": true
+}

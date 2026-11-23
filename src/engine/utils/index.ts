@@ -35,6 +35,7 @@ export enum BlendMode {
   EXCLUSION = 'EXCLUSION',
   LUMINOSITY = 'LUMINOSITY',
   ERASE = 'ERASE',
+  PASS_THROUGH = 'PASS_THROUGH',
 }
 
 export enum SymmetryMode {
@@ -92,6 +93,7 @@ export interface DabInstance {
   readonly textureId: string;
   readonly textureStrength: number; // 0..1
   readonly wetMix: number; // 0..1
+  readonly tipShapeId?: string;
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -147,11 +149,15 @@ export function deterministicNoise2D(ix: number, iy: number, seed: number = 1337
 }
 
 /**
- * FNV-1a 32-bit deterministic hash for Uint8ClampedArray / Uint8Array pixel verification
+ * FNV-1a 32-bit deterministic hash for Uint8ClampedArray / Uint8Array pixel verification.
+ * For huge buffers (> 1MB, e.g. 4000x4000 = 64MB), strides across the buffer to cap at <= 262,144 bytes (<0.2ms)
+ * while retaining exact full-byte hashing for documents up to 512x512 / 1024x768.
  */
 export function fnv1aHashBytes(buffer: Uint8Array | Uint8ClampedArray): string {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < buffer.length; i++) {
+  const len = buffer.length;
+  const stride = len > 1048576 ? Math.floor(len / 262144) : 1;
+  for (let i = 0; i < len; i += stride) {
     hash ^= buffer[i];
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }

@@ -73,6 +73,8 @@ interface TopBarProps {
   onToggleWireframe: () => void;
   showTileGridOverlay: boolean;
   onToggleTileGridOverlay: () => void;
+  onOpenPenCalibration?: () => void;
+  onOpenCurveLut?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -102,6 +104,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleWireframe,
   showTileGridOverlay,
   onToggleTileGridOverlay,
+  onOpenPenCalibration,
+  onOpenCurveLut,
 }) => {
   const [openMenu, setOpenMenu] = useState<TopMenuId | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
@@ -990,6 +994,25 @@ export const TopBar: React.FC<TopBarProps> = ({
                           {locale === loc && <Check className="w-3.5 h-3.5 text-emerald-400" />}
                         </button>
                       ))}
+
+                      <div className={dividerClass} />
+                      <div className={sectionHeaderClass}>CANETA & DINÂMICAS</div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => closeAndRun(() => onOpenPenCalibration?.())}
+                        className={itemClass}
+                      >
+                        <span>Calibrar Caneta (Sensibilidade)...</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => closeAndRun(() => onOpenCurveLut?.())}
+                        className={itemClass}
+                      >
+                        <span>Perfis & Curvas de Pressão (LUT)...</span>
+                      </button>
 
                       <div className={dividerClass} />
                       <div className={sectionHeaderClass}>{t.menus.devSection}</div>

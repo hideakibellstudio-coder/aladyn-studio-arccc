@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4",
+  "date": "2026-11-03",
+  "head": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "status": "PARTIAL_VERTICAL_SLICE_VALIDATED",
+  "browserIntegration": {
+    "result": "PASS",
+    "passedChecks": 14,
+    "totalChecks": 14,
+    "runtime": "rust-wasm",
+    "browser": "Chrome 156",
+    "bundle": "production Vite bundle served locally",
+    "packagedWebView2": false,
+    "syntheticPointerEvents": true,
+    "physicalStylusTested": false,
+    "pageErrors": 0,
+    "coalescedSamplesForwarded": 3,
+    "parentEventForwarded": true,
+    "totalMoveSamplesForwarded": 4,
+    "horizontalSubpixelDelta": 0.10588235294113701,
+    "verticalSubpixelDelta": 0.10588235294119386,
+    "pressureOnlySamplePreserved": true,
+    "dirtyWebglUploadCalls": 1,
+    "damageNotificationsDuringStroke": 2,
+    "rgbaBytes": 3145728,
+    "initialHash": "b0ec9dc5",
+    "committedHash": "d7c48a65",
+    "committedRgbaSha256": "5da46b8c4fb416ffcc33b7fd5c2da46c37f75ec8bc9e146066df558911bfc235",
+    "undo": true,
+    "redo": true,
+    "exportCloseReopen": true,
+    "pointerCancel": true,
+    "lostPointerCapture": true
+  },
+  "automatedGates": {
+    "pointerInputUnitTests": { "passed": 5, "failed": 0 },
+    "nodeTypeScriptSuite": { "passed": 51, "failed": 0 },
+    "viteProductionBuild": { "result": "PASS", "modules": 1723 },
+    "tauriDesktopBuild": { "result": "PASS", "executable": true, "msi": true, "nsis": true },
+    "typescriptTypecheck": {
+      "result": "FAIL",
+      "diagnostics": 28,
+      "scope": "src/engine/engine-arccc.test.ts",
+      "canvasViewportDiagnostics": 0
+    },
+    "gitDiffCheck": { "result": "PASS", "exitCode": 0 }
+  },
+  "architecture": {
+    "singleOwnerForUiBrowserSession": true,
+    "singleOwnerForPackagedDesktopSession": false,
+    "tauriAppStateRetainsIndependentEngine": true,
+    "arc09": "NC",
+    "arc12": "NC",
+    "adrCreated": false,
+    "runtimeCutover": false
+  },
+  "snapshot": {
+    "files": 11,
+    "unchanged": 9,
+    "intentionalChanges": 2,
+    "unexpectedChanges": 0
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "schema": "aladyn-m1-telemetry-lut-probe/1.0",
+  "capturedUtc": "2026-11-02T14:25:12.191Z",
+  "wasm": {
+    "bytes": 555614,
+    "path": "src/engine-wasm/aladyn_engine_bg.wasm"
+  },
+  "telemetry": {
+    "totalStrokes": 1,
+    "totalDabs": 53,
+    "lastStrokeMs": 1.6385,
+    "avgMsPerDab": 0.030915,
+    "lastCompositingMs": 0.0876,
+    "cowDetachments": 0,
+    "activeTilesCount": 1,
+    "allocatedMemoryKiB": 64,
+    "canvasPixelHash": "439d0454",
+    "contractKeys": [
+      "activeTilesCount",
+      "allocatedMemoryKiB",
+      "avgMsPerDab",
+      "canvasPixelHash",
+      "cowDetachments",
+      "lastCompositingMs",
+      "lastStrokeMs",
+      "totalDabs",
+      "totalStrokes"
+    ],
+    "contractKeyCount": 9,
+    "validCanvasHash": true,
+    "allNumericFinite": true
+  },
+  "colorParity": {
+    "srgb8ToLinear": {
+      "sampleCount": 256,
+      "mismatchCount": 0,
+      "maxAbsoluteDelta": 0,
+      "firstMismatches": []
+    },
+    "linearToSrgb8AtAll4096LutGridPoints": {
+      "sampleCount": 4096,
+      "mismatchCountWithinFirst100Stored": 0,
+      "maxAbsoluteOutputDelta": 0,
+      "firstMismatches": []
+    },
+    "linearToSrgb8DenseDomain": {
+      "sampleCount": 65536,
+      "mismatchCount": 0,
+      "maxAbsoluteOutputDelta": 0,
+      "firstMismatches": []
+    }
+  }
+}

@@ -50,6 +50,14 @@ async function main(): Promise<void> {
       command: 'profile-desktop-user-edge-cases',
       title: 'User Profile 4: Desktop UX, Error Resilience & Edge Cases',
     },
+    {
+      command: 'profile-stylus-artist-calibration-and-curves',
+      title: 'User Profile 5: Stylus Artist (Hardware Pen Calibration & 2D Bezier LUT Curves)',
+    },
+    {
+      command: 'profile-developer-backend-contracts-audit',
+      title: 'Developer Profile: Full Backend Contracts, Parameter Liveness & Active Mathematics Audit',
+    },
   ];
 
   let totalGates = 0;

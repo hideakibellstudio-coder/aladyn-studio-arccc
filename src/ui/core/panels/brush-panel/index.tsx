@@ -285,16 +285,52 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
             />
 
             <CompactSlider
-              prefix="Stab:"
-              value={Math.round(activePreset.stabilizer * 100)}
+              prefix="Estabilizador:"
+              value={Math.round((activePreset.stabilizer ?? 0.20) * 100)}
               min={0}
               max={95}
               unit="%"
               ariaLabel={t.panels.stabilizer}
               testId="quick-slider-stabilizer"
               theme={theme}
-              onChange={(pct) => bridge.updateActivePreset({ stabilizer: pct / 100 })}
+              onChange={(pct) =>
+                bridge.updateActivePreset({
+                  stabilizer: pct / 100,
+                  stabilizerEnabled: true,
+                })
+              }
             />
+
+            <div className="flex items-center justify-between text-[10px] pt-0.5">
+              <span className={`text-[9px] font-medium ${theme.textMuted}`}>Arremate:</span>
+              <div className="flex gap-1">
+                {(['none', 'natural', 'curved'] as const).map((m) => {
+                  const isCur = (activePreset.endTaperMode ?? 'none') === m;
+                  const label = m === 'none' ? 'Off' : m === 'natural' ? 'SAI' : 'Curvo';
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => bridge.updateActivePreset({ endTaperMode: m })}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border transition-colors ${
+                        isCur
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                          : `${theme.surfaceSubtle} ${theme.borderSolid} ${theme.textSecondary} hover:text-white`
+                      }`}
+                      title={
+                        m === 'none'
+                          ? 'Corte Seco (Sem arremate adicional / Padrão OFF)'
+                          : m === 'natural'
+                          ? 'Arremate Natural (Estilo PaintTool SAI, sem chicotes retos)'
+                          : 'Arremate Curvo Suave (Estilo Clip Studio Paint)'
+                      }
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* Direct Curated Preset Chips */}

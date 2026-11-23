@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4b",
+  "target": "Release Windows x64 Tauri executable",
+  "waitSeconds": 15,
+  "result": "PASS",
+  "process": {
+    "remainedAlive": true,
+    "responding": true,
+    "windowTitle": "Aladyn Studio - ARCcC Digital Painting Engine"
+  },
+  "webview2": {
+    "processStarted": true,
+    "version": "156.0.4314.58",
+    "hostProcess": "aladyn-studio-desktop.exe"
+  },
+  "startupEvidence": [
+    "[DESKTOP] AppState ready.",
+    "[DESKTOP] Launching Tauri application context...",
+    "[DESKTOP] Setup hook: Window 'main' found. Requesting show & focus.",
+    "[TAURI EVENT] Ready",
+    "[TAURI WINDOW EVENT] main : Focused(true)"
+  ],
+  "nativeSessionLiveInvocation": false,
+  "preexistingStartupLog": "Restored byte-for-byte after the smoke run",
+  "testProcessTerminated": true
+}

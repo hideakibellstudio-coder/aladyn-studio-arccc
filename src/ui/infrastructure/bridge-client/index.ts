@@ -25,6 +25,10 @@ import {
 // Studio UI starts with no document open (startWithOpenDocument = false)
 export const studioBridgeInstance = new EngineBridgeClient(1024, 768, false, false);
 
+if (typeof window !== 'undefined') {
+  (window as any).__STUDIO_BRIDGE__ = studioBridgeInstance;
+}
+
 export function useStudioBridge(): {
   snapshot: StudioStateSnapshot;
   bridge: EngineBridgeClient;

@@ -89,12 +89,12 @@ export class EngineTelemetryCollector {
   public static recordStroke(dabsCount: number, durationMs: number): void {
     this._totalStrokes += 1;
     this._totalDabs += dabsCount;
-    this._lastStrokeMs = Number(durationMs.toFixed(3));
-    this._avgMsPerDab = dabsCount > 0 ? Number((durationMs / dabsCount).toFixed(4)) : 0;
+    this._lastStrokeMs = Number(durationMs.toFixed(6));
+    this._avgMsPerDab = dabsCount > 0 ? Number((durationMs / dabsCount).toFixed(6)) : 0;
   }
 
   public static recordCompositing(durationMs: number, hash: string): void {
-    this._lastCompositingMs = Number(durationMs.toFixed(3));
+    this._lastCompositingMs = Number(durationMs.toFixed(6));
     this._canvasPixelHash = hash;
   }
 

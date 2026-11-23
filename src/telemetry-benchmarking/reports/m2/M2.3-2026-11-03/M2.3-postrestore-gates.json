@@ -1,0 +1,66 @@
+{
+  "schema": "aladyn.m2.3.postrestore-gates.v1",
+  "date": "2026-11-03",
+  "allTemporarySourceRestored": true,
+  "sourceRestoration": {
+    "targetFiles": 10,
+    "hashMatches": 10,
+    "mismatches": 0,
+    "report": "M2.3-SOURCE-RESTORATION-VERIFICATION.csv"
+  },
+  "gates": [
+    {
+      "gate": "npm run test",
+      "exitCode": 0,
+      "passed": 46,
+      "failed": 0,
+      "log": "npm-test-postrestore.log"
+    },
+    {
+      "gate": "npm run engine:test",
+      "exitCode": 0,
+      "passed": 19,
+      "failed": 0,
+      "log": "engine-test-postrestore.log"
+    },
+    {
+      "gate": "cargo check --manifest-path src-tauri/Cargo.toml",
+      "exitCode": 0,
+      "log": "tauri-cargo-check-postrestore.log"
+    },
+    {
+      "gate": "npm run build",
+      "exitCode": 0,
+      "modulesTransformed": 1722,
+      "probeChunkPresent": false,
+      "log": "vite-build-final-evidence-archive.log"
+    },
+    {
+      "gate": "npm run desktop:build",
+      "exitCode": 0,
+      "productionSourceRestored": true,
+      "probeChunkPresent": false,
+      "log": "desktop-build-postrestore-production.log",
+      "artifacts": "M2.3-final-production-build.json"
+    },
+    {
+      "gate": "npm run lint",
+      "exitCode": 1,
+      "diagnosticCount": 29,
+      "newM2_3Diagnostics": 0,
+      "preexistingDiagnosticBreakdown": {
+        "engineArcccTestFixtures": 28,
+        "canvasViewportSelectLiteral": 1
+      },
+      "log": "lint-final-evidence-archive.log"
+    }
+  ],
+  "git": {
+    "head": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+    "branch": "master",
+    "stagingPerformed": false,
+    "commitPerformed": false,
+    "pushPerformed": false,
+    "resetPerformed": false
+  }
+}

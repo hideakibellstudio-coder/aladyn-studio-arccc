@@ -1,0 +1,848 @@
+import { EngineBridgeClient } from '../../../../bridge';
+import type { ColorRGBA, PointerSample, Rect, ViewportTransform } from '../../../../engine';
+import { WebGLViewportRenderer } from '../../../../ui/core/canvas-viewport/webgl-viewport-renderer';
+
+type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+type ProducedSample = { index: number; sample: PointerSample; producedAt: number };
+type FrameMetrics = {
+  frameSequence: number; sampleCount: number; sampleIndexes: number[];
+  queueWaitMs: number; ipcRoundTripMs: number; hostCoreMs: number;
+  mutexWaitMs: number; dirtyCopyMs: number; dirtyRect: Rect | null;
+  dirtyBytes: number; dirtyPercentOfDocument: number; responseBytes: number;
+  serializedSampleBytes: number; webglSubmitCpuMs: number; webglError: number;
+};
+type FrameResponse = {
+  sequence: number; sampleCount: number; hasDirty: boolean; endedStroke: boolean;
+  rect: Rect | null; documentWidth: number; documentHeight: number;
+  coreUs: number; lockWaitUs: number; dirtyCopyUs: number;
+  payload: Uint8Array; responseBytes: number;
+};
+type TrialResult = {
+  phase: 'warmup' | 'measured'; iteration: number;
+  runtime: 'rust-wasm-webview' | 'rust-native-host';
+  wallMs: number; producerDurationMs: number;
+  processedSamples: number; lostSamples: number; frameCount: number;
+  maxSamplesPerFrame: number; averageSamplesPerFrame: number;
+  maxBacklogFrames: number; maxQueueWaitMs: number;
+  frameIntervalMs: number[]; inputIntervalMs: number[]; frames: FrameMetrics[];
+  totalDirtyBytes: number; totalResponseBytes: number; totalSerializedSampleBytes: number;
+  totalHostCoreMs: number; totalMutexWaitMs: number; totalDirtyCopyMs: number;
+  totalWebglSubmitCpuMs: number; engineStrokeMs: number | null;
+  finalPixelHash: string; finalRgbaSha256: string; finalRgbaBytes: number;
+  activeTiles: number; allocatedKiB: number; webglSupported: boolean;
+  webglError: number; orderingPreserved: boolean; success: boolean; error?: string;
+};
+type TrialSeries = {
+  runtime: 'rust-wasm-webview' | 'rust-native-host';
+  warmups: TrialResult[]; measurements: TrialResult[];
+  stats: ReturnType<typeof measureStats>; finalRgba: Uint8Array;
+  finalPixelHash: string; finalRgbaSha256: string; lifecycle: Record<string, unknown>;
+};
+type ProbeWindow = Window & {
+  __M2_3_PROBE_STARTED__?: boolean;
+  __M2_3_PROBE_REPORT__?: Record<string, unknown>;
+};
+
+const WIDTH = 1024;
+const HEIGHT = 768;
+const SAMPLE_COUNT = 120;
+const SAMPLE_INTERVAL_MS = 8;
+const WARMUPS = 2;
+const MEASUREMENTS = 10;
+const COLOR: ColorRGBA = { r: 217, g: 83, b: 79, a: 255 };
+const VIEWPORT: ViewportTransform = {
+  zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false,
+};
+
+function createSamples(): PointerSample[] {
+  const samples: PointerSample[] = [];
+  for (let index = 0; index < SAMPLE_COUNT; index++) {
+    const t = index / (SAMPLE_COUNT - 1);
+    const angle = t * Math.PI * 4;
+    const radius = 20 + t * 140;
+    samples.push({
+      x: 512 + Math.cos(angle) * radius,
+      y: 384 + Math.sin(angle) * radius,
+      pressure: 0.35 + 0.6 * Math.sin(t * Math.PI),
+      tiltX: 0, tiltY: 0, timestampMs: index * SAMPLE_INTERVAL_MS,
+    });
+  }
+  return samples;
+}
+
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return 0;
+  const index = (sorted.length - 1) * p;
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  return lower === upper ? sorted[lower] : sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+}
+
+function measureStats(values: number[]) {
+  return {
+    n: values.length,
+    min: values.length ? Math.min(...values) : 0,
+    median: percentile(values, 0.5),
+    p95: percentile(values, 0.95),
+    max: values.length ? Math.max(...values) : 0,
+    mean: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0,
+  };
+}
+
+function fnv1a(buffer: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < buffer.length; index++) {
+    hash ^= buffer[index];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+async function sha256(buffer: Uint8Array): Promise<string> {
+  const bytes = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map((value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function asBytes(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView;
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  if (Array.isArray(value)) return Uint8Array.from(value as number[]);
+  const possible = value as { data?: unknown; buffer?: unknown } | null;
+  if (possible?.data !== undefined) return asBytes(possible.data);
+  if (possible?.buffer !== undefined) return asBytes(possible.buffer);
+  throw new TypeError('M2.3 expected a binary IPC response.');
+}
+
+function parseFrameResponse(value: unknown): FrameResponse {
+  const bytes = asBytes(value);
+  if (bytes.byteLength < 56) throw new Error('M2.3 frame response too short: ' + bytes.byteLength);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== 'M23R') throw new Error('M2.3 invalid frame response magic: ' + magic);
+  if (bytes[4] !== 1) throw new Error('M2.3 unsupported frame response version: ' + bytes[4]);
+
+  const flags = bytes[5];
+  const x = view.getUint32(8, true);
+  const y = view.getUint32(12, true);
+  const width = view.getUint32(16, true);
+  const height = view.getUint32(20, true);
+  const documentWidth = view.getUint32(24, true);
+  const documentHeight = view.getUint32(28, true);
+  const sampleCount = view.getUint32(32, true);
+  const sequence = view.getUint32(36, true);
+  const coreUs = Number(view.getBigUint64(40, true));
+  const lockWaitUs = view.getUint32(48, true);
+  const dirtyCopyUs = view.getUint32(52, true);
+  const hasDirty = (flags & 1) !== 0;
+  const expectedPayloadBytes = hasDirty ? width * height * 4 : 0;
+  if (bytes.byteLength !== 56 + expectedPayloadBytes) {
+    throw new Error('M2.3 frame payload mismatch: expected ' + (56 + expectedPayloadBytes) + ', got ' + bytes.byteLength);
+  }
+  return {
+    sequence, sampleCount, hasDirty, endedStroke: (flags & 2) !== 0,
+    rect: hasDirty ? { x, y, width, height } : null,
+    documentWidth, documentHeight, coreUs, lockWaitUs, dirtyCopyUs,
+    payload: bytes.subarray(56), responseBytes: bytes.byteLength,
+  };
+}
+
+function createRenderer(label: string): { renderer: WebGLViewportRenderer; canvas: HTMLCanvasElement } {
+  const canvas = document.createElement('canvas');
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  canvas.dataset.m23Probe = label;
+  canvas.style.position = 'fixed';
+  canvas.style.left = '-1200px';
+  canvas.style.top = '-1200px';
+  canvas.style.width = WIDTH + 'px';
+  canvas.style.height = HEIGHT + 'px';
+  document.body.appendChild(canvas);
+  const renderer = new WebGLViewportRenderer(canvas);
+  if (!renderer.isSupported()) {
+    renderer.destroy();
+    canvas.remove();
+    throw new Error('M2.3 WebGL2 renderer unavailable for ' + label);
+  }
+  return { renderer, canvas };
+}
+
+function renderTexture(renderer: WebGLViewportRenderer): void {
+  renderer.render({
+    viewport: VIEWPORT,
+    viewportCenter: { x: WIDTH / 2, y: HEIGHT / 2 },
+    canvasWidth: WIDTH, canvasHeight: HEIGHT,
+    hasOpenDocument: true, showTileGrid: false,
+    themeWorkspaceBg: '#20242b', dpr: 1,
+  });
+}
+
+function resetWasmDocument(bridge: EngineBridgeClient, renderer: WebGLViewportRenderer): void {
+  bridge.createDocument({
+    name: 'M2.3 Frame Batch Benchmark',
+    width: WIDTH, height: HEIGHT, dpi: 300, seedStarterArtwork: false,
+  });
+  bridge.selectPreset('g-pen-ink');
+  bridge.setColorRgba(COLOR);
+  renderer.uploadFullDocument(WIDTH, HEIGHT, bridge.getCompositedPixels());
+  bridge.consumePendingDamageRect();
+  renderTexture(renderer);
+}
+
+async function resetNativeDocument(invoke: TauriInvoke, renderer: WebGLViewportRenderer): Promise<void> {
+  await invoke('m2_3_reset_document');
+  const full = asBytes(await invoke('m2_3_read_full_pixels'));
+  if (full.byteLength !== WIDTH * HEIGHT * 4) throw new Error('M2.3 unexpected initial native pixel length: ' + full.byteLength);
+  renderer.uploadFullDocument(WIDTH, HEIGHT, new Uint8ClampedArray(full.buffer, full.byteOffset, full.byteLength));
+  renderTexture(renderer);
+}
+
+function rectBytes(rect: Rect, docWidth: number, docHeight: number): number {
+  const x = Math.max(0, Math.floor(rect.x));
+  const y = Math.max(0, Math.floor(rect.y));
+  const width = Math.min(docWidth - x, Math.ceil(rect.width));
+  const height = Math.min(docHeight - y, Math.ceil(rect.height));
+  return Math.max(0, width) * Math.max(0, height) * 4;
+}
+
+async function runWasmTrial(
+  bridge: EngineBridgeClient, renderer: WebGLViewportRenderer,
+  samples: PointerSample[], phase: 'warmup' | 'measured', iteration: number,
+): Promise<TrialResult> {
+  resetWasmDocument(bridge, renderer);
+
+  const queue: ProducedSample[] = [];
+  const frames: FrameMetrics[] = [];
+  const frameIntervals: number[] = [];
+  const inputIntervals: number[] = [];
+  let previousInputAt: number | null = null;
+  let rafScheduled = false;
+  let processedSamples = 0;
+  let maxSamplesPerFrame = 0;
+  let maxQueueWaitMs = 0;
+  let previousIndex = -1;
+  let previousRafTime: number | null = null;
+  let producerStart = 0;
+  let producerEnd = 0;
+  let totalDirtyBytes = 0;
+  let totalWebglSubmitCpuMs = 0;
+  let webglError = 0;
+  let orderingPreserved = true;
+
+  const flush = (rafTime: number) => {
+    rafScheduled = false;
+    const batch = queue.splice(0, queue.length);
+    if (!batch.length) return;
+    if (previousRafTime !== null) frameIntervals.push(rafTime - previousRafTime);
+    previousRafTime = rafTime;
+    const processingStart = performance.now();
+    const queueWaitMs = processingStart - batch[0].producedAt;
+    maxQueueWaitMs = Math.max(maxQueueWaitMs, queueWaitMs);
+
+    for (let index = 0; index < batch.length; index++) {
+      const entry = batch[index];
+      if (entry.index !== previousIndex + 1) orderingPreserved = false;
+      previousIndex = entry.index;
+      if (entry.index === 0) bridge.pointerDown(entry.sample);
+      else bridge.pointerMove(entry.sample, index < batch.length - 1);
+      processedSamples++;
+    }
+    if (batch[batch.length - 1].index === SAMPLE_COUNT - 1) bridge.pointerUp();
+
+    const dirty = bridge.consumePendingDamageRect();
+    const uploadStarted = performance.now();
+    const dirtyBytes = dirty ? rectBytes(dirty, WIDTH, HEIGHT) : 0;
+    if (dirty) {
+      renderer.uploadDirtyRegion(dirty, WIDTH, HEIGHT, bridge.getCompositedPixels());
+      totalDirtyBytes += dirtyBytes;
+    }
+    renderTexture(renderer);
+    const webglSubmitCpuMs = performance.now() - uploadStarted;
+    totalWebglSubmitCpuMs += webglSubmitCpuMs;
+    webglError = renderer.consumeProbeGlError();
+    maxSamplesPerFrame = Math.max(maxSamplesPerFrame, batch.length);
+
+    frames.push({
+      frameSequence: frames.length, sampleCount: batch.length,
+      sampleIndexes: [batch[0].index, batch[batch.length - 1].index],
+      queueWaitMs, ipcRoundTripMs: 0,
+      hostCoreMs: performance.now() - processingStart,
+      mutexWaitMs: 0, dirtyCopyMs: 0, dirtyRect: dirty,
+      dirtyBytes, dirtyPercentOfDocument: (dirtyBytes / (WIDTH * HEIGHT * 4)) * 100,
+      responseBytes: 0, serializedSampleBytes: 0,
+      webglSubmitCpuMs, webglError,
+    });
+  };
+
+  const scheduleFlush = () => {
+    if (rafScheduled) return;
+    rafScheduled = true;
+    requestAnimationFrame(flush);
+  };
+
+  const wallStart = performance.now();
+  producerStart = wallStart;
+  for (let index = 0; index < samples.length; index++) {
+    if (index > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, SAMPLE_INTERVAL_MS));
+    const producedAt = performance.now();
+    if (previousInputAt !== null) inputIntervals.push(producedAt - previousInputAt);
+    previousInputAt = producedAt;
+    queue.push({ index, sample: samples[index], producedAt });
+    scheduleFlush();
+  }
+  producerEnd = performance.now();
+
+  await new Promise<void>((resolve) => {
+    const check = () => {
+      if (processedSamples === SAMPLE_COUNT && queue.length === 0 && !rafScheduled) resolve();
+      else window.setTimeout(check, 1);
+    };
+    check();
+  });
+
+  const wallMs = performance.now() - wallStart;
+  const snapshot = bridge.getSnapshot();
+  const rgba = Uint8Array.from(bridge.getCompositedPixels());
+  return {
+    phase, iteration, runtime: 'rust-wasm-webview',
+    wallMs, producerDurationMs: producerEnd - producerStart,
+    processedSamples, lostSamples: SAMPLE_COUNT - processedSamples,
+    frameCount: frames.length, maxSamplesPerFrame,
+    averageSamplesPerFrame: frames.length ? processedSamples / frames.length : 0,
+    maxBacklogFrames: 0, maxQueueWaitMs, frameIntervalMs: frameIntervals,
+    inputIntervalMs: inputIntervals, frames,
+    totalDirtyBytes, totalResponseBytes: 0, totalSerializedSampleBytes: 0,
+    totalHostCoreMs: snapshot.telemetry.lastStrokeMs,
+    totalMutexWaitMs: 0, totalDirtyCopyMs: 0, totalWebglSubmitCpuMs,
+    engineStrokeMs: snapshot.telemetry.lastStrokeMs,
+    finalPixelHash: snapshot.telemetry.canvasPixelHash,
+    finalRgbaSha256: await sha256(rgba), finalRgbaBytes: rgba.byteLength,
+    activeTiles: snapshot.activeTiles.length,
+    allocatedKiB: snapshot.telemetry.allocatedMemoryKiB,
+    webglSupported: true, webglError, orderingPreserved,
+    success: processedSamples === SAMPLE_COUNT && orderingPreserved && webglError === 0,
+  };
+}
+
+async function runNativeTrial(
+  invoke: TauriInvoke, renderer: WebGLViewportRenderer,
+  samples: PointerSample[], phase: 'warmup' | 'measured', iteration: number,
+): Promise<TrialResult> {
+  await resetNativeDocument(invoke, renderer);
+
+  const queue: ProducedSample[] = [];
+  const frames: FrameMetrics[] = [];
+  const frameIntervals: number[] = [];
+  const inputIntervals: number[] = [];
+  let previousInputAt: number | null = null;
+  let rafScheduled = false;
+  let pendingFrames = 0;
+  let maxBacklogFrames = 0;
+  let nextFrameSequence = 0;
+  let processedSamples = 0;
+  let maxSamplesPerFrame = 0;
+  let maxQueueWaitMs = 0;
+  let previousIndex = -1;
+  let previousRafTime: number | null = null;
+  let producerStart = 0;
+  let producerEnd = 0;
+  let totalDirtyBytes = 0;
+  let totalResponseBytes = 0;
+  let totalSerializedSampleBytes = 0;
+  let totalHostCoreMs = 0;
+  let totalMutexWaitMs = 0;
+  let totalDirtyCopyMs = 0;
+  let totalWebglSubmitCpuMs = 0;
+  let webglError = 0;
+  let orderingPreserved = true;
+  let lastError: string | null = null;
+  let ipcChain: Promise<void> = Promise.resolve();
+
+  const enqueueFrame = (rafTime: number) => {
+    rafScheduled = false;
+    const batch = queue.splice(0, queue.length);
+    if (!batch.length) return;
+    if (previousRafTime !== null) frameIntervals.push(rafTime - previousRafTime);
+    previousRafTime = rafTime;
+    const frameSequence = nextFrameSequence++;
+    const firstIndex = batch[0].index;
+    const lastIndex = batch[batch.length - 1].index;
+    const beginsStroke = firstIndex === 0;
+    const endsStroke = lastIndex === SAMPLE_COUNT - 1;
+    const frameSamples = batch.map((entry) => entry.sample);
+    const serializedSampleBytes = new TextEncoder().encode(JSON.stringify(frameSamples)).byteLength;
+    totalSerializedSampleBytes += serializedSampleBytes;
+    maxSamplesPerFrame = Math.max(maxSamplesPerFrame, batch.length);
+    pendingFrames++;
+    maxBacklogFrames = Math.max(maxBacklogFrames, pendingFrames);
+
+    ipcChain = ipcChain.then(async () => {
+      const invokeStarted = performance.now();
+      const queueWaitMs = invokeStarted - batch[0].producedAt;
+      maxQueueWaitMs = Math.max(maxQueueWaitMs, queueWaitMs);
+      const responseStarted = performance.now();
+      const response = parseFrameResponse(await invoke('m2_3_process_frame', {
+        samples: frameSamples, beginsStroke, endsStroke, frameSequence,
+      }));
+      const ipcRoundTripMs = performance.now() - responseStarted;
+      if (response.sequence !== frameSequence) throw new Error('M2.3 native frame sequence mismatch.');
+      if (response.sampleCount !== batch.length) throw new Error('M2.3 native frame sample count mismatch.');
+      if (response.documentWidth !== WIDTH || response.documentHeight !== HEIGHT) {
+        throw new Error('M2.3 native frame returned the wrong document dimensions.');
+      }
+      for (const entry of batch) {
+        if (entry.index !== previousIndex + 1) orderingPreserved = false;
+        previousIndex = entry.index;
+      }
+
+      const uploadStarted = performance.now();
+      if (response.hasDirty && response.rect) {
+        const uploaded = renderer.uploadDirtyRegionBuffer(
+          response.rect, response.documentWidth, response.documentHeight, response.payload
+        );
+        if (!uploaded) throw new Error('M2.3 dirty region was returned but WebGL upload returned null.');
+        totalDirtyBytes += uploaded.bytes;
+      }
+      renderTexture(renderer);
+      const webglSubmitCpuMs = performance.now() - uploadStarted;
+      totalWebglSubmitCpuMs += webglSubmitCpuMs;
+      webglError = renderer.consumeProbeGlError();
+      totalResponseBytes += response.responseBytes;
+      totalHostCoreMs += response.coreUs / 1000;
+      totalMutexWaitMs += response.lockWaitUs / 1000;
+      totalDirtyCopyMs += response.dirtyCopyUs / 1000;
+      processedSamples += batch.length;
+
+      const dirtyBytes = response.payload.byteLength;
+      frames.push({
+        frameSequence, sampleCount: batch.length,
+        sampleIndexes: [firstIndex, lastIndex],
+        queueWaitMs, ipcRoundTripMs,
+        hostCoreMs: response.coreUs / 1000,
+        mutexWaitMs: response.lockWaitUs / 1000,
+        dirtyCopyMs: response.dirtyCopyUs / 1000,
+        dirtyRect: response.rect, dirtyBytes,
+        dirtyPercentOfDocument: (dirtyBytes / (WIDTH * HEIGHT * 4)) * 100,
+        responseBytes: response.responseBytes, serializedSampleBytes,
+        webglSubmitCpuMs, webglError,
+      });
+    }).catch((error) => {
+      lastError = error instanceof Error ? error.name + ': ' + error.message : String(error);
+    }).finally(() => {
+      pendingFrames--;
+    });
+  };
+
+  const scheduleFlush = () => {
+    if (rafScheduled) return;
+    rafScheduled = true;
+    requestAnimationFrame(enqueueFrame);
+  };
+
+  const wallStart = performance.now();
+  producerStart = wallStart;
+  for (let index = 0; index < samples.length; index++) {
+    if (index > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, SAMPLE_INTERVAL_MS));
+    const producedAt = performance.now();
+    if (previousInputAt !== null) inputIntervals.push(producedAt - previousInputAt);
+    previousInputAt = producedAt;
+    queue.push({ index, sample: samples[index], producedAt });
+    scheduleFlush();
+  }
+  producerEnd = performance.now();
+
+  await new Promise<void>((resolve) => {
+    const check = () => {
+      if (queue.length === 0 && !rafScheduled && pendingFrames === 0) resolve();
+      else window.setTimeout(check, 1);
+    };
+    check();
+  });
+  await ipcChain;
+
+  const wallMs = performance.now() - wallStart;
+  const state = await invoke('m2_3_get_state') as {
+    telemetry: { canvasPixelHash: string; lastStrokeMs: number; allocatedMemoryKiB: number };
+    activeTiles: number;
+  };
+  const rgba = asBytes(await invoke('m2_3_read_full_pixels'));
+  return {
+    phase, iteration, runtime: 'rust-native-host',
+    wallMs, producerDurationMs: producerEnd - producerStart,
+    processedSamples, lostSamples: SAMPLE_COUNT - processedSamples,
+    frameCount: frames.length, maxSamplesPerFrame,
+    averageSamplesPerFrame: frames.length ? processedSamples / frames.length : 0,
+    maxBacklogFrames, maxQueueWaitMs, frameIntervalMs: frameIntervals,
+    inputIntervalMs: inputIntervals, frames,
+    totalDirtyBytes, totalResponseBytes, totalSerializedSampleBytes,
+    totalHostCoreMs, totalMutexWaitMs, totalDirtyCopyMs, totalWebglSubmitCpuMs,
+    engineStrokeMs: state.telemetry.lastStrokeMs,
+    finalPixelHash: state.telemetry.canvasPixelHash,
+    finalRgbaSha256: await sha256(rgba), finalRgbaBytes: rgba.byteLength,
+    activeTiles: state.activeTiles, allocatedKiB: state.telemetry.allocatedMemoryKiB,
+    webglSupported: true, webglError, orderingPreserved,
+    success: !lastError && processedSamples === SAMPLE_COUNT && orderingPreserved && webglError === 0,
+    ...(lastError ? { error: lastError } : {}),
+  };
+}
+
+async function runWasmSeries(
+  bridge: EngineBridgeClient, renderer: WebGLViewportRenderer, samples: PointerSample[],
+): Promise<TrialSeries> {
+  const results: TrialResult[] = [];
+  for (let iteration = 1; iteration <= WARMUPS + MEASUREMENTS; iteration++) {
+    results.push(await runWasmTrial(
+      bridge, renderer, samples,
+      iteration <= WARMUPS ? 'warmup' : 'measured', iteration,
+    ));
+  }
+  const warmups = results.filter((result) => result.phase === 'warmup');
+  const measurements = results.filter((result) => result.phase === 'measured');
+  const finalRgba = Uint8Array.from(bridge.getCompositedPixels());
+  return {
+    runtime: 'rust-wasm-webview', warmups, measurements,
+    stats: measureStats(measurements.map((result) => result.wallMs)),
+    finalRgba, finalPixelHash: fnv1a(finalRgba),
+    finalRgbaSha256: await sha256(finalRgba), lifecycle: {},
+  };
+}
+
+async function runNativeSeries(
+  invoke: TauriInvoke, renderer: WebGLViewportRenderer, samples: PointerSample[],
+): Promise<TrialSeries> {
+  const results: TrialResult[] = [];
+  for (let iteration = 1; iteration <= WARMUPS + MEASUREMENTS; iteration++) {
+    results.push(await runNativeTrial(
+      invoke, renderer, samples,
+      iteration <= WARMUPS ? 'warmup' : 'measured', iteration,
+    ));
+  }
+  const warmups = results.filter((result) => result.phase === 'warmup');
+  const measurements = results.filter((result) => result.phase === 'measured');
+  const finalRgba = asBytes(await invoke('m2_3_read_full_pixels'));
+  return {
+    runtime: 'rust-native-host', warmups, measurements,
+    stats: measureStats(measurements.map((result) => result.wallMs)),
+    finalRgba, finalPixelHash: fnv1a(finalRgba),
+    finalRgbaSha256: await sha256(finalRgba), lifecycle: {},
+  };
+}
+
+async function runWasmLifecycle(
+  bridge: EngineBridgeClient, invoke: TauriInvoke, samples: PointerSample[],
+) {
+  bridge.createDocument({
+    name: 'M2.3 WASM lifecycle', width: WIDTH, height: HEIGHT,
+    dpi: 300, seedStarterArtwork: false,
+  });
+  bridge.selectPreset('g-pen-ink');
+  bridge.setColorRgba(COLOR);
+  const beforeCancelHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+  bridge.pointerDown(samples[0]);
+  bridge.pointerMove(samples[1], false);
+  bridge.pointerMove(samples[2], false);
+  bridge.cancelActiveStroke();
+  const afterCancelHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+
+  bridge.pointerDown(samples[0]);
+  for (let index = 1; index < samples.length; index++) {
+    bridge.pointerMove(samples[index], index < samples.length - 1);
+  }
+  bridge.pointerUp();
+  const committedHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+  bridge.undo();
+  const undoHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+  bridge.redo();
+  const redoHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+  const lumen = bridge.exportLumenJson();
+  await invoke('m2_3_write_lumen_file', {
+    name: 'wasm-owner-lifecycle.lumen', contents: lumen,
+  });
+  bridge.closeDocument();
+  const closed = !bridge.getSnapshot().hasOpenDocument;
+  const reopenedJson = await invoke('m2_3_read_lumen_file', {
+    name: 'wasm-owner-lifecycle.lumen',
+  }) as string;
+  bridge.importLumenJson(reopenedJson);
+  const reopenedHash = bridge.getSnapshot().telemetry.canvasPixelHash;
+  const rgba = Uint8Array.from(bridge.getCompositedPixels());
+
+  return {
+    beforeCancelHash, afterCancelHash, cancelRestored: beforeCancelHash === afterCancelHash,
+    committedHash, undoHash, undoRestored: undoHash === beforeCancelHash,
+    redoHash, redoRestored: redoHash === committedHash,
+    exportBytes: new TextEncoder().encode(lumen).byteLength,
+    closed, reopenedHash, reopenRestored: reopenedHash === committedHash,
+    rgbaBytes: rgba.byteLength, rgbaSha256: await sha256(rgba),
+    lifecyclePassed: beforeCancelHash === afterCancelHash &&
+      undoHash === beforeCancelHash && redoHash === committedHash &&
+      closed && reopenedHash === committedHash,
+  };
+}
+
+async function runNativeLifecycle(invoke: TauriInvoke, samples: PointerSample[]) {
+  await invoke('m2_3_reset_document');
+  const before = await invoke('m2_3_get_state') as { telemetry: { canvasPixelHash: string } };
+  const beforeCancelHash = before.telemetry.canvasPixelHash;
+  await invoke('m2_3_process_frame', {
+    samples: samples.slice(0, 3), beginsStroke: true,
+    endsStroke: false, frameSequence: 0,
+  });
+  const cancelled = await invoke('m2_3_cancel_stroke') as {
+    telemetry: { canvasPixelHash: string };
+  };
+  const afterCancelHash = cancelled.telemetry.canvasPixelHash;
+
+  await invoke('m2_3_reset_document');
+  await invoke('m2_3_process_frame', {
+    samples, beginsStroke: true, endsStroke: true, frameSequence: 0,
+  });
+  const committed = await invoke('m2_3_get_state') as {
+    telemetry: { canvasPixelHash: string };
+  };
+  const committedHash = committed.telemetry.canvasPixelHash;
+  await invoke('m2_3_undo');
+  const undo = await invoke('m2_3_get_state') as { telemetry: { canvasPixelHash: string } };
+  const undoHash = undo.telemetry.canvasPixelHash;
+  await invoke('m2_3_redo');
+  const redo = await invoke('m2_3_get_state') as { telemetry: { canvasPixelHash: string } };
+  const redoHash = redo.telemetry.canvasPixelHash;
+
+  const lumen = await invoke('m2_3_export_lumen') as string;
+  await invoke('m2_3_write_lumen_file', {
+    name: 'native-owner-lifecycle.lumen', contents: lumen,
+  });
+  const closed = await invoke('m2_3_close_document') as { hasOpenDocument: boolean };
+  const reopenedJson = await invoke('m2_3_read_lumen_file', {
+    name: 'native-owner-lifecycle.lumen',
+  }) as string;
+  const reopened = await invoke('m2_3_import_lumen', { json: reopenedJson }) as {
+    telemetry: { canvasPixelHash: string }; hasOpenDocument: boolean;
+  };
+  const rgba = asBytes(await invoke('m2_3_read_full_pixels'));
+  const reopenedHash = reopened.telemetry.canvasPixelHash;
+  return {
+    beforeCancelHash, afterCancelHash, cancelRestored: beforeCancelHash === afterCancelHash,
+    committedHash, undoHash, undoRestored: undoHash === beforeCancelHash,
+    redoHash, redoRestored: redoHash === committedHash,
+    exportBytes: new TextEncoder().encode(lumen).byteLength,
+    closed: !closed.hasOpenDocument, reopenedHash,
+    reopenRestored: reopened.hasOpenDocument && reopenedHash === committedHash,
+    rgbaBytes: rgba.byteLength, rgbaSha256: await sha256(rgba),
+    lifecyclePassed: beforeCancelHash === afterCancelHash &&
+      undoHash === beforeCancelHash && redoHash === committedHash &&
+      !closed.hasOpenDocument && reopened.hasOpenDocument &&
+      reopenedHash === committedHash,
+  };
+}
+
+function comparePixels(left: Uint8Array, right: Uint8Array) {
+  const lengthEqual = left.byteLength === right.byteLength;
+  const length = Math.min(left.byteLength, right.byteLength);
+  let differingBytes = 0;
+  let differingPixels = 0;
+  let maxChannelDelta = 0;
+  for (let index = 0; index < length; index++) {
+    if (left[index] !== right[index]) {
+      differingBytes++;
+      maxChannelDelta = Math.max(maxChannelDelta, Math.abs(left[index] - right[index]));
+    }
+  }
+  for (let index = 0; index + 3 < length; index += 4) {
+    if (left[index] !== right[index] || left[index + 1] !== right[index + 1] ||
+        left[index + 2] !== right[index + 2] || left[index + 3] !== right[index + 3]) {
+      differingPixels++;
+    }
+  }
+  return {
+    lengthEqual, wasmBytes: left.byteLength, nativeBytes: right.byteLength,
+    differingBytes, differingPixels, maxChannelDelta,
+    exact: lengthEqual && differingBytes === 0,
+  };
+}
+
+function digestSeries(series: TrialSeries) {
+  const measurements = series.measurements;
+  return {
+    runtime: series.runtime,
+    wallMs: series.stats,
+    strokeMs: measureStats(measurements.map((result) => result.engineStrokeMs ?? 0)),
+    producerDurationMs: measureStats(measurements.map((result) => result.producerDurationMs)),
+    frameCount: measureStats(measurements.map((result) => result.frameCount)),
+    maxSamplesPerFrame: Math.max(0, ...measurements.map((result) => result.maxSamplesPerFrame)),
+    maxBacklogFrames: Math.max(0, ...measurements.map((result) => result.maxBacklogFrames)),
+    maxQueueWaitMs: measureStats(measurements.map((result) => result.maxQueueWaitMs)),
+    inputIntervalMs: measureStats(measurements.flatMap((result) => result.inputIntervalMs)),
+    frameIntervalMs: measureStats(measurements.flatMap((result) => result.frameIntervalMs)),
+    processedSamples: measurements.reduce((sum, result) => sum + result.processedSamples, 0),
+    lostSamples: measurements.reduce((sum, result) => sum + result.lostSamples, 0),
+    averageDirtyBytesPerStroke: measurements.reduce((sum, result) => sum + result.totalDirtyBytes, 0) /
+      Math.max(1, measurements.length),
+    averageResponseBytesPerStroke: measurements.reduce((sum, result) => sum + result.totalResponseBytes, 0) /
+      Math.max(1, measurements.length),
+    averageWebglSubmitCpuMsPerStroke: measurements.reduce((sum, result) => sum + result.totalWebglSubmitCpuMs, 0) /
+      Math.max(1, measurements.length),
+    coreMsPerStroke: measureStats(measurements.map((result) => result.totalHostCoreMs)),
+    mutexWaitMsPerStroke: measureStats(measurements.map((result) => result.totalMutexWaitMs)),
+    dirtyCopyMsPerStroke: measureStats(measurements.map((result) => result.totalDirtyCopyMs)),
+    fullMeasurements: measurements,
+  };
+}
+
+export async function runM23WebViewProbe(
+  invoke: TauriInvoke,
+  productionBridge: EngineBridgeClient,
+): Promise<void> {
+  const reportBase: Record<string, unknown> = {
+    schema: 'aladyn.m2.3-webview-frame-dirty-region/1.0',
+    capturedAt: new Date().toISOString(),
+    environment: {
+      userAgent: navigator.userAgent,
+      devicePixelRatio: window.devicePixelRatio,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+    },
+    workload: {
+      id: 'paced-technical-spiral-120',
+      canvasWidth: WIDTH, canvasHeight: HEIGHT,
+      samples: SAMPLE_COUNT, sampleIntervalTargetMs: SAMPLE_INTERVAL_MS,
+      warmups: WARMUPS, measurements: MEASUREMENTS,
+      presetId: 'g-pen-ink', colorRgba: [COLOR.r, COLOR.g, COLOR.b, COLOR.a],
+    },
+    limitations: [
+      'Synthetic 8 ms sample producer; no physical stylus was used.',
+      'requestAnimationFrame batching was measured in packaged WebView2 but production CanvasViewport pointer handlers were not redirected.',
+      'WebGL timing measures CPU submission time for texSubImage2D and drawArrays; it does not claim GPU completion time.',
+      'WASM and native host are isolated document owners during this probe. This is not a production cutover or ARC-12 approval.',
+    ],
+  };
+  const probeWindow = window as ProbeWindow;
+  let session = 'unknown';
+
+  try {
+    session = await invoke('m2_3_get_session') as string;
+    if (session !== 'run1' && session !== 'run2') {
+      throw new Error('M2.3 requires ALADYN_M2_3_SESSION=run1 or run2; got ' + session);
+    }
+    if (!productionBridge.isWasmAccelerated) {
+      throw new Error('M2.3 production singleton did not select rust-wasm after M2.2 bootstrap.');
+    }
+
+    const samples = createSamples();
+    const wasmBridge = new EngineBridgeClient(WIDTH, HEIGHT, false, false);
+    if (!wasmBridge.isWasmAccelerated) throw new Error('M2.3 comparison bridge did not select rust-wasm.');
+
+    const wasmRendererHandle = createRenderer('m23-wasm-' + session);
+    const nativeRendererHandle = createRenderer('m23-native-' + session);
+    try {
+      let wasmSeries: TrialSeries;
+      let nativeSeries: TrialSeries;
+      if (session === 'run1') {
+        wasmSeries = await runWasmSeries(wasmBridge, wasmRendererHandle.renderer, samples);
+        nativeSeries = await runNativeSeries(invoke, nativeRendererHandle.renderer, samples);
+      } else {
+        nativeSeries = await runNativeSeries(invoke, nativeRendererHandle.renderer, samples);
+        wasmSeries = await runWasmSeries(wasmBridge, wasmRendererHandle.renderer, samples);
+      }
+
+      const benchmarkParity = comparePixels(wasmSeries.finalRgba, nativeSeries.finalRgba);
+      const wasmLifecycle = await runWasmLifecycle(wasmBridge, invoke, samples);
+      const nativeLifecycle = await runNativeLifecycle(invoke, samples);
+      const lifecyclePixelParity = {
+        wasmSha256: wasmLifecycle.rgbaSha256,
+        nativeSha256: nativeLifecycle.rgbaSha256,
+        exact: wasmLifecycle.rgbaBytes === nativeLifecycle.rgbaBytes &&
+          wasmLifecycle.rgbaSha256 === nativeLifecycle.rgbaSha256,
+      };
+
+      const report = {
+        ...reportBase,
+        success: wasmSeries.measurements.every((result) => result.success) &&
+          nativeSeries.measurements.every((result) => result.success) &&
+          benchmarkParity.exact &&
+          wasmLifecycle.lifecyclePassed === true &&
+          nativeLifecycle.lifecyclePassed === true &&
+          lifecyclePixelParity.exact,
+        session,
+        ownership: {
+          productionSingletonRuntime: productionBridge.isWasmAccelerated ? 'rust-wasm' : 'typescript-fallback',
+          productionSingletonHasOpenDocument: productionBridge.getSnapshot().hasOpenDocument,
+          comparisonWasmRuntime: wasmBridge.isWasmAccelerated ? 'rust-wasm' : 'typescript-fallback',
+          hostRuntime: 'native-rust-appstate',
+          applicationPointerHandlersRedirectedToHost: false,
+          singleOwnerProvenForProductionUi: false,
+        },
+        order: session === 'run1'
+          ? ['rust-wasm-webview', 'rust-native-host']
+          : ['rust-native-host', 'rust-wasm-webview'],
+        wasm: {
+          ...digestSeries(wasmSeries),
+          finalPixelHash: wasmSeries.finalPixelHash,
+          finalRgbaSha256: wasmSeries.finalRgbaSha256,
+          finalRgbaBytes: wasmSeries.finalRgba.byteLength,
+          lifecycle: wasmLifecycle,
+        },
+        native: {
+          ...digestSeries(nativeSeries),
+          finalPixelHash: nativeSeries.finalPixelHash,
+          finalRgbaSha256: nativeSeries.finalRgbaSha256,
+          finalRgbaBytes: nativeSeries.finalRgba.byteLength,
+          lifecycle: nativeLifecycle,
+        },
+        benchmarkPixelParity: {
+          ...benchmarkParity,
+          wasmFNV1a: wasmSeries.finalPixelHash,
+          nativeFNV1a: nativeSeries.finalPixelHash,
+          wasmSha256: wasmSeries.finalRgbaSha256,
+          nativeSha256: nativeSeries.finalRgbaSha256,
+        },
+        lifecyclePixelParity,
+        decision: {
+          architectureApproved: false,
+          arc09Approved: false,
+          arc12Approved: false,
+          nextRequiredEvidence: [
+            'Production CanvasViewport pointer handlers routed through the chosen single owner.',
+            'Physical stylus cadence, pressure, tilt and pointer cancellation.',
+            'Real React/WebGL dirty-region upload and frame-feedback measurement.',
+            'No separate mutable Engine instance for the same document.',
+          ],
+        },
+      };
+      probeWindow.__M2_3_PROBE_REPORT__ = report;
+      await invoke('m2_3_persist_report', { report });
+      console.info('[M2.3] Session report persisted', {
+        session, success: report.success,
+        wasmMedianMs: wasmSeries.stats.median,
+        nativeMedianMs: nativeSeries.stats.median,
+        pixelParity: benchmarkParity,
+      });
+    } finally {
+      wasmRendererHandle.renderer.destroy();
+      wasmRendererHandle.canvas.remove();
+      nativeRendererHandle.renderer.destroy();
+      nativeRendererHandle.canvas.remove();
+      wasmBridge.closeDocument();
+    }
+  } catch (error) {
+    const failed = {
+      ...reportBase,
+      success: false,
+      session,
+      error: error instanceof Error ? error.name + ': ' + error.message : String(error),
+      stack: error instanceof Error ? error.stack ?? null : null,
+    };
+    probeWindow.__M2_3_PROBE_REPORT__ = failed;
+    try {
+      await invoke('m2_3_persist_report', { report: failed });
+    } catch (persistError) {
+      console.error('[M2.3] Could not persist failure report', persistError);
+    }
+    console.error('[M2.3] Probe failed', error);
+  }
+}

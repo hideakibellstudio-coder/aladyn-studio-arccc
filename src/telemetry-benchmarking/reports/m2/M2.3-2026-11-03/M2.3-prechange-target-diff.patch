@@ -1,0 +1,406 @@
+﻿diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/crates/aladyn-engine/src/boundary/mod.rs" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/crates/aladyn-engine/src/boundary/mod.rs"
+index 1748556..ec0fffa 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/crates/aladyn-engine/src/boundary/mod.rs"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/crates/aladyn-engine/src/boundary/mod.rs"	
+@@ -35,7 +35,7 @@ pub struct ActiveStrokeSession {
+     pub base_layer_grid: SparseTileGrid,
+     pub last_emitted_sample: Option<PointerSample>,
+     pub dabs_count: usize,
+-    pub accumulated_raster_ms: f64,
++    pub accumulated_processing_ms: f64,
+     pub accumulated_damage: Option<Rect>,
+     pub unrecomposited_damage: Option<Rect>,
+ }
+@@ -403,6 +403,7 @@ impl AladynPaintingEngineFacade {
+             return;
+         }
+ 
++        let processing_started_ms = EngineTelemetryCollector::now_ms();
+         let pre_stroke_snapshot = self.ctx.layer_stack.clone_stack_cow();
+         let preset = self.ctx.preset_engine.get_preset(&self.ctx.active_preset_id);
+         let mut stabilizer = StrokeEngine::create_state();
+@@ -440,7 +441,7 @@ impl AladynPaintingEngineFacade {
+             base_layer_grid,
+             last_emitted_sample: Some(smoothed),
+             dabs_count: 0,
+-            accumulated_raster_ms: 0.0,
++            accumulated_processing_ms: 0.0,
+             accumulated_damage: None,
+             unrecomposited_damage: None,
+         };
+@@ -487,6 +488,7 @@ impl AladynPaintingEngineFacade {
+         }
+ 
+         session.accumulated_damage = union_rect(session.accumulated_damage, step_damage);
++        session.accumulated_processing_ms += EngineTelemetryCollector::elapsed_ms_since(processing_started_ms);
+         self.ctx.active_stroke = Some(session);
+ 
+         if let Some(dmg) = step_damage {
+@@ -504,6 +506,7 @@ impl AladynPaintingEngineFacade {
+             Some(l) => l,
+             None => return,
+         };
++        let processing_started_ms = EngineTelemetryCollector::now_ms();
+         let alpha_lock = active_layer.alpha_lock;
+ 
+         let cal_sample = PointerSample {
+@@ -530,22 +533,23 @@ impl AladynPaintingEngineFacade {
+         let current_radius = (session.preset.size_px * current_size_ratio) * 0.5;
+ 
+         let spacing_ratio = session.preset.spacing_ratio.max(0.04);
++        let effective_diameter = (current_radius * 2.0).max(0.5);
+         let step_px = if session.preset.engine_type == EngineType::Inker {
+-            (session.preset.size_px * spacing_ratio).min(current_radius * 2.0 * spacing_ratio * 1.5).max(0.30)
++            (effective_diameter * spacing_ratio).max(0.25)
+         } else {
+-            let large_thresh = 32.0;
+-            let max_r = 250.0;
+-            let max_spacing = 0.35f64;
+-            let base_step = (session.preset.size_px * spacing_ratio).max(0.75);
++            let large_thresh = 48.0;
++            let base_step = (effective_diameter * spacing_ratio).max(0.35);
+             if current_radius <= large_thresh {
+                 base_step
+             } else {
++                let max_r = 250.0;
++                let max_spacing = 0.35f64;
+                 let t = ((current_radius - large_thresh) / (max_r - large_thresh)).min(1.0);
+                 let smooth_t = t * t * (3.0 - 2.0 * t);
+                 let target_ratio = 0.18f64;
+-                let base_ratio = base_step / (2.0 * current_radius);
++                let base_ratio = base_step / effective_diameter;
+                 let eff_ratio = max_spacing.min(base_ratio + (target_ratio - base_ratio) * smooth_t);
+-                base_step.max(eff_ratio * 2.0 * current_radius)
++                base_step.max(eff_ratio * effective_diameter)
+             }
+         };
+ 
+@@ -627,6 +631,7 @@ impl AladynPaintingEngineFacade {
+         if step_damage.is_some() {
+             session.accumulated_damage = union_rect(session.accumulated_damage, step_damage);
+         }
++        session.accumulated_processing_ms += EngineTelemetryCollector::elapsed_ms_since(processing_started_ms);
+ 
+         if !defer_recomposite {
+             let dirty = union_rect(session.unrecomposited_damage, step_damage);
+@@ -676,6 +681,7 @@ impl AladynPaintingEngineFacade {
+             return false;
+         }
+ 
++        let processing_started_ms = EngineTelemetryCollector::now_ms();
+         let next_smoothed = StrokeEngine::catchup_sample(
+             &mut session.stabilizer,
+             &last_raw,
+@@ -745,6 +751,7 @@ impl AladynPaintingEngineFacade {
+         }
+ 
+         session.accumulated_damage = union_rect(session.accumulated_damage, step_damage);
++        session.accumulated_processing_ms += EngineTelemetryCollector::elapsed_ms_since(processing_started_ms);
+ 
+         if let Some(dmg) = step_damage {
+             self.recomposite_region(Some(dmg), false);
+@@ -769,6 +776,7 @@ impl AladynPaintingEngineFacade {
+             Some(s) => s,
+             None => return,
+         };
++        let processing_started_ms = EngineTelemetryCollector::now_ms();
+ 
+         let mut liftoff_damage = session.unrecomposited_damage.take();
+ 
+@@ -785,12 +793,22 @@ impl AladynPaintingEngineFacade {
+                 let canvas_h = self.ctx.height as f64;
+                 let symmetry = self.ctx.symmetry_mode;
+ 
+-                // Flush remaining lookahead segment
++                // Flush remaining lookahead segment with adaptive spacing
+                 let spacing_ratio = session.preset.spacing_ratio.max(0.04);
++                let p_last_pressure = session.last_emitted_sample.map(|s| s.pressure).unwrap_or(1.0);
++                let mapped_p = session.preset.pressure_size_curve.as_ref()
++                    .map(|c| c.sample(p_last_pressure))
++                    .unwrap_or(p_last_pressure);
++                let min_s = session.preset.min_size_ratio;
++                let last_eff_size = if session.preset.pressure_size {
++                    (session.preset.size_px * (min_s + (1.0 - min_s) * mapped_p)).max(0.5)
++                } else {
++                    session.preset.size_px
++                };
+                 let step_px = if session.preset.engine_type == EngineType::Inker {
+-                    (session.preset.size_px * spacing_ratio).min(session.preset.size_px * 0.5 * 2.0 * spacing_ratio).max(0.75)
++                    (last_eff_size * spacing_ratio).max(0.25)
+                 } else {
+-                    (session.preset.size_px * spacing_ratio).max(0.40)
++                    (last_eff_size * spacing_ratio).max(0.35)
+                 };
+ 
+                 let (flush_samples, flush_angles) = StrokeEngine::flush_lookahead_remaining(&mut session.stabilizer, step_px);
+@@ -954,12 +972,11 @@ impl AladynPaintingEngineFacade {
+         }
+ 
+         self.ctx.last_damage_rect = session.accumulated_damage;
+-        EngineTelemetryCollector::record_stroke(session.dabs_count as u64, session.accumulated_raster_ms.max(0.05));
++        session.accumulated_processing_ms += EngineTelemetryCollector::elapsed_ms_since(processing_started_ms);
++        EngineTelemetryCollector::record_stroke(session.dabs_count as u64, session.accumulated_processing_ms);
+ 
+         if let Some(dmg) = liftoff_damage {
+             self.recomposite_region(Some(dmg), true);
+-        } else {
+-            EngineTelemetryCollector::record_compositing(0.05);
+         }
+     }
+ 
+@@ -1062,6 +1079,7 @@ impl AladynPaintingEngineFacade {
+             self.ctx.layer_stack.layers()
+         };
+ 
++        let compositing_started_ms = EngineTelemetryCollector::now_ms();
+         LayerStackEngine::composite_layers_to_buffer(
+             layers_slice,
+             session.and_then(|s| if !use_direct_clone { Some(&s.scratch_grid) } else { None }),
+@@ -1076,6 +1094,7 @@ impl AladynPaintingEngineFacade {
+             self.ctx.layer_stack.paper_texture_id(),
+             self.ctx.layer_stack.paper_texture_strength(),
+         );
++        let compositing_duration_ms = EngineTelemetryCollector::elapsed_ms_since(compositing_started_ms);
+ 
+         let mut total_tiles = 0;
+         let mut total_bytes = 0;
+@@ -1086,7 +1105,7 @@ impl AladynPaintingEngineFacade {
+         EngineTelemetryCollector::update_tile_memory(total_tiles, total_bytes);
+ 
+         if compute_hash {
+-            EngineTelemetryCollector::record_compositing(0.05);
++            EngineTelemetryCollector::record_compositing(compositing_duration_ms);
+         }
+     }
+ 
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"
+index 724e5d6..d5ea469 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"	
+@@ -14,7 +14,7 @@
+     "lint": "tsc --noEmit",
+     "test": "tsx --test src/engine/*.test.ts src/bridge/*.test.ts",
+     "engine:test": "cargo test --manifest-path crates/aladyn-engine/Cargo.toml",
+-    "engine:build": "cargo build --manifest-path crates/aladyn-engine/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen crates/aladyn-engine/target/wasm32-unknown-unknown/release/aladyn_engine.wasm --out-dir src/engine-wasm --target web",
++    "engine:build": "cargo build --manifest-path crates/aladyn-engine/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen crates/aladyn-engine/target/wasm32-unknown-unknown/release/aladyn_engine.wasm --out-dir src/engine-wasm --target web && node scripts/append-wasm-memory-bridge.mjs",
+     "mcp:audit": "tsx src/mcp-practical-vision/runner.ts"
+   },
+   "dependencies": {
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src-tauri/src/main.rs" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src-tauri/src/main.rs"
+index 9f8a02a..8148865 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src-tauri/src/main.rs"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src-tauri/src/main.rs"	
+@@ -10,7 +10,7 @@ use tablet_win32::{NativeTabletInfo, TabletHardwareManager};
+ use serde::{Deserialize, Serialize};
+ use std::fs;
+ use std::sync::Mutex;
+-use tauri::State;
++use tauri::{Manager, State};
+ 
+ #[derive(Serialize, Deserialize)]
+ pub struct EngineStats {
+@@ -89,15 +89,47 @@ fn read_artwork_file(path: String) -> Result<Vec<u8>, String> {
+     fs::read(&path).map_err(|e| format!("Falha ao ler arquivo: {}", e))
+ }
+ 
++fn log_startup(msg: &str) {
++    println!("{}", msg);
++    let log_path = std::env::current_exe()
++        .ok()
++        .and_then(|p| p.parent().map(|d| d.join("aladyn_startup.log")))
++        .unwrap_or_else(|| std::path::PathBuf::from("aladyn_startup.log"));
++    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
++        use std::io::Write;
++        let _ = writeln!(file, "{}", msg);
++        let _ = file.flush();
++    }
++}
++
+ fn main() {
+-    println!("[DESKTOP] Initializing Aladyn Studio Native Host...");
++    let log_path = std::env::current_exe()
++        .ok()
++        .and_then(|p| p.parent().map(|d| d.join("aladyn_startup.log")))
++        .unwrap_or_else(|| std::path::PathBuf::from("aladyn_startup.log"));
++    let _ = std::fs::write(&log_path, "=== Aladyn Studio Desktop Startup ===\n");
++    std::panic::set_hook(Box::new(|panic_info| {
++        let msg = format!("[PANIC]: {}", panic_info);
++        log_startup(&msg);
++    }));
++    log_startup("[DESKTOP] Initializing Aladyn Studio Native Host...");
+     let app_state = AppState {
+         engine: Mutex::new(AladynPaintingEngineFacade::new(1024, 768, true, true)),
+     };
+-    println!("[DESKTOP] AppState ready.");
++    log_startup("[DESKTOP] AppState ready.");
+ 
+     let builder = tauri::Builder::default()
+         .manage(app_state)
++        .setup(|app| {
++            if let Some(window) = app.get_webview_window("main") {
++                log_startup("[DESKTOP] Setup hook: Window 'main' found. Requesting show & focus.");
++                let _ = window.show();
++                let _ = window.set_focus();
++            } else {
++                log_startup("[DESKTOP] Setup hook executed. Main window created.");
++            }
++            Ok(())
++        })
+         .plugin(tauri_plugin_shell::init())
+         .plugin(tauri_plugin_dialog::init())
+         .plugin(tauri_plugin_fs::init())
+@@ -113,9 +145,23 @@ fn main() {
+             read_artwork_file
+         ]);
+ 
+-    println!("[DESKTOP] Launching Tauri application context...");
+-    let res = builder.run(tauri::generate_context!());
+-    if let Err(e) = res {
+-        eprintln!("[DESKTOP FATAL ERROR]: {:?}", e);
+-    }
++    log_startup("[DESKTOP] Launching Tauri application context...");
++    let app = builder
++        .build(tauri::generate_context!())
++        .expect("error while building tauri application");
++
++    app.run(|_app_handle, event| {
++        match event {
++            tauri::RunEvent::Ready => log_startup("[TAURI EVENT] Ready"),
++            tauri::RunEvent::Resumed => log_startup("[TAURI EVENT] Resumed"),
++            tauri::RunEvent::Exit => log_startup("[TAURI EVENT] Exit requested"),
++            tauri::RunEvent::ExitRequested { api: _, .. } => {
++                log_startup("[TAURI EVENT] ExitRequested");
++            }
++            tauri::RunEvent::WindowEvent { label, event, .. } => {
++                log_startup(&format!("[TAURI WINDOW EVENT] {} : {:?}", label, event));
++            }
++            _ => {}
++        }
++    });
+ }
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"
+index a8cad73..1ac2a31 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"	
+@@ -32,10 +32,58 @@ import {
+   ActiveToolId,
+   ArcccModuleRegistryEntry,
+   BRIDGE_CONTRACT_VERSION,
++  EngineTelemetrySnapshot,
+   StudioStateSnapshot,
+   ViewportTransform,
+ } from '../../boundary/contracts';
+ 
++const TELEMETRY_INTEGER_FIELDS = [
++  'totalStrokes',
++  'totalDabs',
++  'cowDetachments',
++  'activeTilesCount',
++] as const;
++
++const TELEMETRY_NUMBER_FIELDS = [
++  'lastStrokeMs',
++  'avgMsPerDab',
++  'lastCompositingMs',
++  'allocatedMemoryKiB',
++] as const;
++
++/**
++ * Parse the Rust/WASM telemetry boundary as untrusted runtime data.
++ * A malformed or old snake_case payload must fail here instead of leaking undefined
++ * values into UI, MCP flows, or the P5 judge.
++ */
++function parseEngineTelemetrySnapshot(json: string): EngineTelemetrySnapshot {
++  const parsed: unknown = JSON.parse(json);
++  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
++    throw new TypeError('[ARCcC Bridge] Invalid telemetry payload: expected an object.');
++  }
++
++  const record = parsed as Record<string, unknown>;
++  for (const field of TELEMETRY_INTEGER_FIELDS) {
++    const value = record[field];
++    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
++      throw new TypeError(`[ARCcC Bridge] Invalid telemetry field "${field}": expected a non-negative safe integer.`);
++    }
++  }
++
++  for (const field of TELEMETRY_NUMBER_FIELDS) {
++    const value = record[field];
++    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
++      throw new TypeError(`[ARCcC Bridge] Invalid telemetry field "${field}": expected a finite non-negative number.`);
++    }
++  }
++
++  if (typeof record.canvasPixelHash !== 'string' || !/^[0-9a-f]{8}$/i.test(record.canvasPixelHash)) {
++    throw new TypeError('[ARCcC Bridge] Invalid telemetry field "canvasPixelHash": expected an 8-digit hexadecimal hash.');
++  }
++
++  return record as unknown as EngineTelemetrySnapshot;
++}
++
+ export const ARCCC_MODULE_CATALOG: readonly ArcccModuleRegistryEntry[] = [
+   {
+     id: 'engine-utils',
+@@ -275,7 +323,7 @@ export class EngineBridgeClient {
+       const selectionRect: Rect | null = JSON.parse(this._wasmEngine.get_selection_rect_json());
+       const activeTiles = JSON.parse(this._wasmEngine.get_all_active_tiles_json());
+       const pressureCalibration = JSON.parse(this._wasmEngine.get_pressure_calibration_json());
+-      const telemetry = JSON.parse(this._wasmEngine.get_telemetry_snapshot_json());
++      const telemetry = parseEngineTelemetrySnapshot(this._wasmEngine.get_telemetry_snapshot_json());
+ 
+       return {
+         contractVersion: BRIDGE_CONTRACT_VERSION,
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/main.tsx" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/main.tsx"
+index 038de7e..56f4a98 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/main.tsx"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/main.tsx"	
+@@ -1,12 +1,25 @@
+-import {createRoot} from 'react-dom/client';
+-import App from './App.tsx';
++import { createRoot } from 'react-dom/client';
+ import './index.css';
+ import initWasm from './engine-wasm/aladyn_engine.js';
++import { loadApplicationAfterWasmInitialization } from './wasm-bootstrap';
+ 
+-initWasm()
+-  .catch((err) => {
+-    console.error('Failed to initialize Aladyn Rust Wasm Engine:', err);
+-  })
+-  .finally(() => {
+-    createRoot(document.getElementById('root')!).render(<App />);
+-  });
++async function bootstrapStudio(): Promise<void> {
++  const { default: App } = await loadApplicationAfterWasmInitialization(
++    () => initWasm(),
++    () => import('./App.tsx'),
++    (error) => {
++      console.error('Failed to initialize Aladyn Rust Wasm Engine; using TypeScript fallback:', error);
++    }
++  );
++
++  const rootElement = document.getElementById('root');
++  if (!rootElement) {
++    throw new Error('Aladyn Studio root element #root was not found.');
++  }
++
++  createRoot(rootElement).render(<App />);
++}
++
++void bootstrapStudio().catch((error) => {
++  console.error('Failed to bootstrap Aladyn Studio:', error);
++});
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"
+index 4333999..c90aa80 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"	
+@@ -24,5 +24,9 @@
+     "allowImportingTsExtensions": true,
+     "noEmit": true
+   },
+-  "exclude": ["dist", "src-tauri"]
++  "exclude": [
++    "dist",
++    "src-tauri",
++    "src/telemetry-benchmarking/reports/**/prechange-files/**"
++  ]
+ }

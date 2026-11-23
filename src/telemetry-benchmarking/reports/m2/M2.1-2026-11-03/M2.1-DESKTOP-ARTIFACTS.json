@@ -1,0 +1,71 @@
+{
+  "schema": "aladyn.m2.1.desktop-artifacts.v1",
+  "date": "2026-11-03",
+  "workspaceCommit": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "productionSourceRestored": true,
+  "temporaryProbeCommandsPresentInFinalBinary": false,
+  "finalBuild": {
+    "command": "npm run desktop:build",
+    "exitCode": 0,
+    "viteVersion": "8.3.5",
+    "transformedModules": 1720,
+    "javascriptBundleBytes": 646370,
+    "javascriptBundleGzipBytes": 175400,
+    "wasmBundleBytes": 555610,
+    "largeChunkWarning": true,
+    "rustProfile": "release",
+    "tauriPackage": "aladyn-studio-desktop v2.2.0",
+    "enginePackage": "aladyn-engine v1.3.0",
+    "builtAfterProbeSourceRestoration": true
+  },
+  "artifacts": [
+    {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "bytes": 70803968,
+      "mib": 67.52,
+      "sha256": "4C811F969DABE763B4D8FCFCBCB0A777595273C6DE05A9ECDA5EE9FD17F77ECA"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "bytes": 61702144,
+      "mib": 58.84,
+      "sha256": "8BB0D0363F46A1AE3C59CF6BFDDB5042586490455194D8E822A76C9FA8098045"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "bytes": 60706897,
+      "mib": 57.89,
+      "sha256": "0D260A87E945F416C562C6359CCD882875E7EEB8531909EB8CC9CFBC93B427F9"
+    }
+  ],
+  "postRestoreValidation": {
+    "npmRunTest": { "exitCode": 0, "passed": 43, "failed": 0 },
+    "npmRunEngineTest": { "exitCode": 0, "passed": 21, "failed": 0 },
+    "cargoCheckTauri": { "exitCode": 0 },
+    "npmRunBuild": { "exitCode": 0, "javascriptBundleBytes": 646370 },
+    "npmRunLint": { "exitCode": 1, "diagnostics": 29, "knownBaseline": true, "newDiagnostics": 0 },
+    "npmRunDesktopBuild": { "exitCode": 0, "builtAfterProbeSourceRestoration": true }
+  },
+  "sourceRestoration": {
+    "prechangeSnapshotEntries": 20,
+    "exactMatches": 19,
+    "intentionalConfigChanges": 1,
+    "intentionalConfigFile": "tsconfig.json",
+    "intentionalConfigChange": "Exclude only src/telemetry-benchmarking/reports/**/prechange-files/** from the TypeScript program so archived snapshots with unresolved relative imports are not compiled.",
+    "unexpectedDifferences": 0,
+    "temporaryProbeSymbolsRemainInProductionFiles": false
+  },
+  "immutableManifests": {
+    "M0": "B6458AAF7F9ABB57AECDA516FD205FA90B3D572981A8211DC7AA33642941031A",
+    "M1": "47F1C23F14651E0FF897E2B6A77BAE360607900C72BFA93F41831004997889B0",
+    "M2": "52A9219642BCD51DA56C4E74A958C43F3466585097C60042504238C7D1AFBB53"
+  },
+  "git": {
+    "branch": "master",
+    "head": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+    "staged": false,
+    "commitCreated": false,
+    "reset": false,
+    "push": false
+  }
+}

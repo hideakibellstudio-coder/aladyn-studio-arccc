@@ -1,0 +1,85 @@
+{
+  "schema": "aladyn.m2.2.desktop-artifacts.v1",
+  "date": "2026-11-03",
+  "workspaceCommit": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "finalSourceContainsTemporaryDiagnostic": false,
+  "finalBuild": {
+    "command": "npm run desktop:build",
+    "exitCode": 0,
+    "viteVersion": "8.3.5",
+    "transformedModules": 1722,
+    "entryChunk": {
+      "path": "dist/assets/index-BkzHKDBx.js",
+      "kilobytes": 237.41,
+      "gzipKilobytes": 72.81
+    },
+    "applicationChunk": {
+      "path": "dist/assets/App-_t8t_8TU.js",
+      "kilobytes": 410.19,
+      "gzipKilobytes": 103.34
+    },
+    "wasmBundle": {
+      "kilobytes": 555.61,
+      "gzipKilobytes": 206.48
+    },
+    "dynamicApplicationImportConfirmedByBundle": true,
+    "rustProfile": "release",
+    "tauriPackage": "aladyn-studio-desktop v2.2.0",
+    "enginePackage": "aladyn-engine v1.3.0"
+  },
+  "artifacts": [
+    {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "bytes": 70805504,
+      "mib": 67.53,
+      "sha256": "66FCC970BDF9A344063F957D807D227F1312724CD34BFEB7F9BD35245862F91F"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "bytes": 61706240,
+      "mib": 58.85,
+      "sha256": "B3672FB6FE1F7B9E62D899E87E75A6513FA430968E75FEA482006CD41ABCC5D0"
+    },
+    {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "bytes": 60705975,
+      "mib": 57.89,
+      "sha256": "8259B341C84AC2CC9107AB1DD619FDB644D7886E5A8A24411AA39C807CD5B42F"
+    }
+  ],
+  "webviewBootstrapProof": {
+    "runtimeSelectedByProductionStudioBridgeSingleton": "rust-wasm",
+    "recordedBy": "temporary Tauri IPC command invoked after production singleton construction",
+    "evidencePath": "webview-bootstrap-runtime.json"
+  },
+  "postRestoreValidation": {
+    "npmRunTest": { "exitCode": 0, "passed": 46, "failed": 0 },
+    "npmRunEngineTest": { "exitCode": 0, "passed": 21, "failed": 0 },
+    "cargoCheckTauri": { "exitCode": 0 },
+    "npmRunBuild": { "exitCode": 0 },
+    "npmRunDesktopBuild": { "exitCode": 0 },
+    "npmRunLint": { "exitCode": 1, "diagnostics": 29, "knownBaseline": true, "newDiagnostics": 0 }
+  },
+  "sourceRestoration": {
+    "prechangeSnapshotEntries": 9,
+    "unchanged": 8,
+    "intentionalMainEntrypointChange": "src/main.tsx",
+    "newFunctionalFiles": [
+      "src/wasm-bootstrap.ts",
+      "src/bridge/wasm-bootstrap.test.ts"
+    ],
+    "temporaryProbeFilesRestored": [
+      "src-tauri/src/main.rs",
+      "src/ui/infrastructure/bridge-client/index.ts"
+    ],
+    "unexpectedSourceDifferences": 0
+  },
+  "git": {
+    "branch": "master",
+    "head": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+    "staged": false,
+    "commitCreated": false,
+    "reset": false,
+    "push": false
+  }
+}

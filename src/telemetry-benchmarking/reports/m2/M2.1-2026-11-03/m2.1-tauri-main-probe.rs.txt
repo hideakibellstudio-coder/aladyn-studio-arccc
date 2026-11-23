@@ -1,0 +1,401 @@
+// Prevents additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod tablet_win32;
+
+use aladyn_engine::{
+    AladynPaintingEngineFacade, ColorEngine, ColorRGBA, CreateDocumentSpec,
+    EngineTelemetryCollector, EngineTelemetrySnapshot, PointerSample, Rect,
+};
+use tablet_win32::{NativeTabletInfo, TabletHardwareManager};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+use serde_json::Value;
+use tauri::{Manager, State};
+
+#[derive(Serialize, Deserialize)]
+pub struct EngineStats {
+    pub active_tiles: usize,
+    pub allocated_kib: f32,
+    pub layer_count: usize,
+    pub architecture: String,
+    pub engine_status: String,
+}
+
+pub struct AppState {
+    pub engine: Mutex<AladynPaintingEngineFacade>,
+}
+
+#[tauri::command]
+fn query_tablets() -> Vec<NativeTabletInfo> {
+    TabletHardwareManager::query_system_tablets()
+}
+
+#[tauri::command]
+fn get_native_engine_stats(state: State<AppState>) -> EngineStats {
+    let engine = state.engine.lock().unwrap();
+    let total_tiles = engine.get_all_active_tiles().len();
+    let layer_count = engine.get_layers_metadata().len();
+
+    EngineStats {
+        active_tiles: total_tiles,
+        allocated_kib: (total_tiles * 64) as f32,
+        layer_count,
+        architecture: "ARCcC 5-Pillar Native Desktop Engine (Rust aladyn-engine SSOT)".to_string(),
+        engine_status: "Totalmente unificado em Rust como Single Source of Truth".to_string(),
+    }
+}
+
+#[tauri::command]
+fn native_begin_stroke(state: State<AppState>, sample: PointerSample) -> Option<Rect> {
+    let mut engine = state.engine.lock().unwrap();
+    engine.begin_stroke(sample);
+    engine.get_last_damage_rect()
+}
+
+#[tauri::command]
+fn native_continue_stroke(state: State<AppState>, sample: PointerSample) -> Option<Rect> {
+    let mut engine = state.engine.lock().unwrap();
+    engine.move_stroke(sample, false);
+    engine.get_last_damage_rect()
+}
+
+#[tauri::command]
+fn native_end_stroke(state: State<AppState>) -> Option<Rect> {
+    let mut engine = state.engine.lock().unwrap();
+    engine.end_stroke();
+    engine.get_last_damage_rect()
+}
+
+#[tauri::command]
+fn native_undo(state: State<AppState>) -> bool {
+    let mut engine = state.engine.lock().unwrap();
+    engine.undo()
+}
+
+#[tauri::command]
+fn native_redo(state: State<AppState>) -> bool {
+    let mut engine = state.engine.lock().unwrap();
+    engine.redo()
+}
+
+#[tauri::command]
+fn save_artwork_file(path: String, data: Vec<u8>) -> Result<String, String> {
+    fs::write(&path, &data).map_err(|e| format!("Falha ao salvar arquivo: {}", e))?;
+    Ok(format!("Arquivo salvo com sucesso em: {}", path))
+}
+
+#[tauri::command]
+fn read_artwork_file(path: String) -> Result<Vec<u8>, String> {
+    fs::read(&path).map_err(|e| format!("Falha ao ler arquivo: {}", e))
+}
+
+// Temporary M2.1-only commands. These are benchmark probes, not the production bridge contract.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct M2SpikePointerSample {
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    timestamp_ms: f64,
+}
+
+impl M2SpikePointerSample {
+    fn into_pointer_sample(self) -> Result<PointerSample, String> {
+        if !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.pressure.is_finite()
+            || !(0.0..=1.0).contains(&self.pressure)
+            || !self.tilt_x.is_finite()
+            || !self.tilt_y.is_finite()
+            || !self.timestamp_ms.is_finite()
+        {
+            return Err("Invalid M2.1 pointer sample".to_string());
+        }
+
+        Ok(PointerSample {
+            x: self.x,
+            y: self.y,
+            pressure: self.pressure,
+            tilt_x: self.tilt_x,
+            tilt_y: self.tilt_y,
+            timestamp_ms: self.timestamp_ms,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct M2SpikeMetrics {
+    telemetry: EngineTelemetrySnapshot,
+    active_tiles: usize,
+    width: usize,
+    height: usize,
+    has_open_document: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct M2SpikeBatchResult {
+    host_core_wall_ms: f64,
+    sample_count: usize,
+    metrics: M2SpikeMetrics,
+}
+
+fn m2_spike_prepare_engine(engine: &mut AladynPaintingEngineFacade) {
+    EngineTelemetryCollector::reset();
+    engine.create_document(CreateDocumentSpec {
+        name: Some("M2.1 Core Runtime Benchmark".to_string()),
+        width: 1024,
+        height: 768,
+        dpi: Some(300.0),
+        paper_color: None,
+        paper_visible: None,
+        paper_texture_id: None,
+        paper_texture_strength: None,
+        color_space: None,
+        icc_profile: None,
+        seed_starter_artwork: Some(false),
+    });
+
+    let color = ColorRGBA::new(217, 83, 79, 255);
+    let context = engine.context_mut();
+    context.active_preset_id = "g-pen-ink".to_string();
+    context.active_color = color;
+    context.active_hsv = ColorEngine::rgb_to_hsv(color);
+}
+
+fn m2_spike_metrics(engine: &AladynPaintingEngineFacade) -> M2SpikeMetrics {
+    let context = engine.context();
+    M2SpikeMetrics {
+        telemetry: engine.get_telemetry_snapshot(),
+        active_tiles: engine.get_all_active_tiles().len(),
+        width: context.width,
+        height: context.height,
+        has_open_document: context.has_open_document,
+    }
+}
+
+#[tauri::command]
+fn m2_spike_reset_document(state: State<AppState>) -> Result<(), String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    m2_spike_prepare_engine(&mut engine);
+    Ok(())
+}
+
+#[tauri::command]
+fn m2_spike_pointer_down(
+    state: State<AppState>,
+    sample: M2SpikePointerSample,
+) -> Result<(), String> {
+    let sample = sample.into_pointer_sample()?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    engine.begin_stroke(sample);
+    Ok(())
+}
+
+#[tauri::command]
+fn m2_spike_pointer_move(
+    state: State<AppState>,
+    sample: M2SpikePointerSample,
+) -> Result<(), String> {
+    let sample = sample.into_pointer_sample()?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    engine.move_stroke(sample, false);
+    Ok(())
+}
+
+#[tauri::command]
+fn m2_spike_pointer_up(state: State<AppState>) -> Result<(), String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    engine.end_stroke();
+    Ok(())
+}
+
+#[tauri::command]
+fn m2_spike_run_batch(
+    state: State<AppState>,
+    samples: Vec<M2SpikePointerSample>,
+) -> Result<M2SpikeBatchResult, String> {
+    if samples.len() != 120 {
+        return Err(format!("Expected 120 pointer samples, received {}", samples.len()));
+    }
+
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    m2_spike_prepare_engine(&mut engine);
+
+    let started = Instant::now();
+    for (index, raw_sample) in samples.into_iter().enumerate() {
+        let sample = raw_sample.into_pointer_sample()?;
+        if index == 0 {
+            engine.begin_stroke(sample);
+        } else {
+            engine.move_stroke(sample, false);
+        }
+    }
+    engine.end_stroke();
+    let host_core_wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(M2SpikeBatchResult {
+        host_core_wall_ms,
+        sample_count: 120,
+        metrics: m2_spike_metrics(&engine),
+    })
+}
+
+#[tauri::command]
+fn m2_spike_run_chunk(
+    state: State<AppState>,
+    samples: Vec<M2SpikePointerSample>,
+    begins_stroke: bool,
+    ends_stroke: bool,
+) -> Result<M2SpikeBatchResult, String> {
+    if samples.is_empty() || samples.len() > 120 {
+        return Err(format!("Expected 1..=120 pointer samples, received {}", samples.len()));
+    }
+
+    let sample_count = samples.len();
+    let mut engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    if begins_stroke {
+        m2_spike_prepare_engine(&mut engine);
+    }
+
+    let started = Instant::now();
+    for (index, raw_sample) in samples.into_iter().enumerate() {
+        let sample = raw_sample.into_pointer_sample()?;
+        if begins_stroke && index == 0 {
+            engine.begin_stroke(sample);
+        } else {
+            engine.move_stroke(sample, false);
+        }
+    }
+    if ends_stroke {
+        engine.end_stroke();
+    }
+    let host_core_wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(M2SpikeBatchResult {
+        host_core_wall_ms,
+        sample_count,
+        metrics: m2_spike_metrics(&engine),
+    })
+}
+
+#[tauri::command]
+fn m2_spike_get_metrics(state: State<AppState>) -> Result<M2SpikeMetrics, String> {
+    let engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    Ok(m2_spike_metrics(&engine))
+}
+
+#[tauri::command]
+fn m2_spike_read_pixels(state: State<AppState>) -> Result<tauri::ipc::Response, String> {
+    let engine = state.engine.lock().map_err(|_| "Engine state lock poisoned".to_string())?;
+    Ok(tauri::ipc::Response::new(engine.context().composited_buffer.clone()))
+}
+
+#[tauri::command]
+fn m2_spike_persist_report(report: Value) -> Result<(), String> {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| "Could not locate workspace root from Tauri manifest".to_string())?
+        .to_path_buf();
+    let output_path = workspace_root.join(
+        "src/telemetry-benchmarking/reports/m2/M2.1-2026-11-03/tauri-webview-ipc-results.json",
+    );
+    let json = serde_json::to_vec_pretty(&report)
+        .map_err(|error| format!("Could not serialize M2.1 IPC report: {error}"))?;
+    fs::write(&output_path, json)
+        .map_err(|error| format!("Could not persist M2.1 IPC report: {error}"))?;
+    Ok(())
+}
+
+fn log_startup(msg: &str) {
+    println!("{}", msg);
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("aladyn_startup.log")))
+        .unwrap_or_else(|| std::path::PathBuf::from("aladyn_startup.log"));
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{}", msg);
+        let _ = file.flush();
+    }
+}
+
+fn main() {
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("aladyn_startup.log")))
+        .unwrap_or_else(|| std::path::PathBuf::from("aladyn_startup.log"));
+    let _ = std::fs::write(&log_path, "=== Aladyn Studio Desktop Startup ===\n");
+    std::panic::set_hook(Box::new(|panic_info| {
+        let msg = format!("[PANIC]: {}", panic_info);
+        log_startup(&msg);
+    }));
+    log_startup("[DESKTOP] Initializing Aladyn Studio Native Host...");
+    let app_state = AppState {
+        engine: Mutex::new(AladynPaintingEngineFacade::new(1024, 768, true, true)),
+    };
+    log_startup("[DESKTOP] AppState ready.");
+
+    let builder = tauri::Builder::default()
+        .manage(app_state)
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                log_startup("[DESKTOP] Setup hook: Window 'main' found. Requesting show & focus.");
+                let _ = window.show();
+                let _ = window.set_focus();
+            } else {
+                log_startup("[DESKTOP] Setup hook executed. Main window created.");
+            }
+            Ok(())
+        })
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .invoke_handler(tauri::generate_handler![
+            query_tablets,
+            get_native_engine_stats,
+            native_begin_stroke,
+            native_continue_stroke,
+            native_end_stroke,
+            native_undo,
+            native_redo,
+            save_artwork_file,
+            read_artwork_file,
+            m2_spike_reset_document,
+            m2_spike_pointer_down,
+            m2_spike_pointer_move,
+            m2_spike_pointer_up,
+            m2_spike_run_batch,
+            m2_spike_run_chunk,
+            m2_spike_get_metrics,
+            m2_spike_read_pixels,
+            m2_spike_persist_report
+        ]);
+
+    log_startup("[DESKTOP] Launching Tauri application context...");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_app_handle, event| {
+        match event {
+            tauri::RunEvent::Ready => log_startup("[TAURI EVENT] Ready"),
+            tauri::RunEvent::Resumed => log_startup("[TAURI EVENT] Resumed"),
+            tauri::RunEvent::Exit => log_startup("[TAURI EVENT] Exit requested"),
+            tauri::RunEvent::ExitRequested { api: _, .. } => {
+                log_startup("[TAURI EVENT] ExitRequested");
+            }
+            tauri::RunEvent::WindowEvent { label, event, .. } => {
+                log_startup(&format!("[TAURI WINDOW EVENT] {} : {:?}", label, event));
+            }
+            _ => {}
+        }
+    });
+}

@@ -1,0 +1,27 @@
+﻿[
+    {
+        "gate":  "npm-test",
+        "exitCode":  0,
+        "log":  "npm-test.baseline.log"
+    },
+    {
+        "gate":  "engine-test",
+        "exitCode":  0,
+        "log":  "engine-test.baseline.log"
+    },
+    {
+        "gate":  "tauri-cargo-check",
+        "exitCode":  0,
+        "log":  "tauri-cargo-check.baseline.log"
+    },
+    {
+        "gate":  "vite-build",
+        "exitCode":  0,
+        "log":  "vite-build.baseline.log"
+    },
+    {
+        "gate":  "lint",
+        "exitCode":  1,
+        "log":  "lint.baseline.log"
+    }
+]

@@ -1,0 +1,397 @@
+{
+  "schema": "aladyn.m2.static-authority-audit.v1",
+  "generatedAt": "2026-11-02T19:02:39.233Z",
+  "classification": "STATIC_SOURCE_AUDIT_NOT_RUNTIME_SHARED_STATE_PROOF",
+  "workspace": "aladyn-studio-—-arccc-digital-painting-engine",
+  "checks": [
+    {
+      "id": "HOST_APPSTATE_OWNS_ENGINE",
+      "result": "CONFIRMED",
+      "expected": "Tauri AppState stores an AladynPaintingEngineFacade behind Mutex",
+      "evidence": [
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 24,
+          "excerpt": "pub struct AppState {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 25,
+          "excerpt": "pub engine: Mutex<AladynPaintingEngineFacade>,"
+        }
+      ],
+      "detail": "Confirms a native-process Engine instance owned by Tauri state."
+    },
+    {
+      "id": "HOST_INITIALIZES_OPEN_DOCUMENT",
+      "result": "CONFIRMED",
+      "expected": "Tauri constructs its Engine with startWithOpenDocument=true and seedStarterArtwork=true",
+      "evidence": [
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 117,
+          "excerpt": "engine: Mutex::new(AladynPaintingEngineFacade::new(1024, 768, true, true)),"
+        }
+      ],
+      "detail": "The host initial document state differs from the UI singleton configuration."
+    },
+    {
+      "id": "UI_OWNS_SEPARATE_BRIDGE_INSTANCE",
+      "result": "CONFIRMED",
+      "expected": "The UI module creates its own EngineBridgeClient instance",
+      "evidence": [
+        {
+          "file": "src/ui/infrastructure/bridge-client/index.ts",
+          "line": 26,
+          "excerpt": "export const studioBridgeInstance = new EngineBridgeClient(1024, 768, false, false);"
+        }
+      ],
+      "detail": "The UI singleton is a distinct JavaScript/WebView object, initially without an open document."
+    },
+    {
+      "id": "BRIDGE_SELECTS_WASM_OR_TYPESCRIPT",
+      "result": "CONFIRMED",
+      "expected": "EngineBridgeClient constructs WASM when memory is available and otherwise a TypeScript facade",
+      "evidence": [
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 249,
+          "excerpt": "if (getWasmMemory()) {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 250,
+          "excerpt": "this._wasmEngine = new WasmAladynEngineFacade("
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 261,
+          "excerpt": "if (!this._wasmEngine) {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 262,
+          "excerpt": "this._engine = new AladynPaintingEngineFacade("
+        }
+      ],
+      "detail": "The normal UI route is WebView-owned WASM or TypeScript fallback, not the Tauri AppState."
+    },
+    {
+      "id": "UI_POINTER_EVENTS_TARGET_LOCAL_BRIDGE",
+      "result": "CONFIRMED",
+      "expected": "CanvasViewport calls EngineBridgeClient pointer methods directly",
+      "evidence": [
+        {
+          "file": "src/ui/core/canvas-viewport/index.tsx",
+          "line": 538,
+          "excerpt": "bridge.pointerDown({"
+        },
+        {
+          "file": "src/ui/core/canvas-viewport/index.tsx",
+          "line": 660,
+          "excerpt": "bridge.pointerMove("
+        },
+        {
+          "file": "src/ui/core/canvas-viewport/index.tsx",
+          "line": 642,
+          "excerpt": "bridge.pointerUp();"
+        },
+        {
+          "file": "src/ui/core/canvas-viewport/index.tsx",
+          "line": 458,
+          "excerpt": "bridge.cancelActiveStroke();"
+        }
+      ],
+      "detail": "These event handlers are synchronous calls against the supplied UI bridge."
+    },
+    {
+      "id": "UI_UNDO_REDO_TARGET_LOCAL_BRIDGE",
+      "result": "CONFIRMED",
+      "expected": "UI controls invoke undo/redo on EngineBridgeClient",
+      "evidence": [
+        {
+          "file": "src/ui/core/top-bar/index.tsx",
+          "line": 283,
+          "excerpt": "onClick={() => closeAndRun(() => bridge.undo())}"
+        },
+        {
+          "file": "src/ui/core/top-bar/index.tsx",
+          "line": 295,
+          "excerpt": "onClick={() => closeAndRun(() => bridge.redo())}"
+        },
+        {
+          "file": "src/ui/core/floating-toolbar/index.tsx",
+          "line": 165,
+          "excerpt": "onClick={() => bridge.undo()}"
+        },
+        {
+          "file": "src/ui/core/floating-toolbar/index.tsx",
+          "line": 178,
+          "excerpt": "onClick={() => bridge.redo()}"
+        }
+      ],
+      "detail": "Undo/Redo remain on the same local bridge object as pointer events."
+    },
+    {
+      "id": "HOST_STROKE_COMMANDS_REGISTERED",
+      "result": "CONFIRMED",
+      "expected": "Tauri registers native stroke, undo and redo commands",
+      "evidence": [
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 49,
+          "excerpt": "fn native_begin_stroke(state: State<AppState>, sample: PointerSample) -> Option<Rect> {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 139,
+          "excerpt": "native_begin_stroke,"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 56,
+          "excerpt": "fn native_continue_stroke(state: State<AppState>, sample: PointerSample) -> Option<Rect> {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 140,
+          "excerpt": "native_continue_stroke,"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 63,
+          "excerpt": "fn native_end_stroke(state: State<AppState>) -> Option<Rect> {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 141,
+          "excerpt": "native_end_stroke,"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 70,
+          "excerpt": "fn native_undo(state: State<AppState>) -> bool {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 142,
+          "excerpt": "native_undo,"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 76,
+          "excerpt": "fn native_redo(state: State<AppState>) -> bool {"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "line": 143,
+          "excerpt": "native_redo,"
+        }
+      ],
+      "detail": "Commands exist in the host handler, but registration alone does not make the UI call them."
+    },
+    {
+      "id": "UI_DOES_NOT_INVOKE_NATIVE_STROKE_COMMANDS",
+      "result": "CONFIRMED",
+      "expected": "No native stroke/undo/redo command identifiers are referenced in src/ui",
+      "evidence": [
+        {
+          "scope": "src/ui/**",
+          "matches": 0
+        }
+      ],
+      "detail": "Absence is scoped to UI TypeScript/TSX source; this is a static search, not an execution trace."
+    },
+    {
+      "id": "TAURI_ADAPTER_HAS_NO_UI_CONSUMER",
+      "result": "CONFIRMED",
+      "expected": "TauriDesktopBridge is not imported or instantiated by UI source",
+      "evidence": [
+        {
+          "scope": "src/ui/**",
+          "matches": 0
+        }
+      ],
+      "detail": "The adapter file defines TauriDesktopBridge; no consumer exists in src/ui."
+    },
+    {
+      "id": "TAURI_ADAPTER_INVOKE_IS_ASYNC",
+      "result": "CONFIRMED",
+      "expected": "Tauri adapter invokes host commands with asynchronous methods",
+      "evidence": [
+        {
+          "file": "src/bridge/tauri/index.ts",
+          "line": 36,
+          "excerpt": "public static async getNativeTablets(): Promise<NativeTabletDevice[]> {"
+        },
+        {
+          "file": "src/bridge/tauri/index.ts",
+          "line": 77,
+          "excerpt": "public static async getNativeEngineStats(): Promise<NativeEngineStats> {"
+        },
+        {
+          "file": "src/bridge/tauri/index.ts",
+          "line": 110,
+          "excerpt": "public static async saveArtworkNative(fileName: string, data: Uint8Array): Promise<string | null> {"
+        },
+        {
+          "file": "src/bridge/tauri/index.ts",
+          "line": 51,
+          "excerpt": "const tablets = await tauri.core.invoke('query_tablets');"
+        }
+      ],
+      "detail": "Tauri IPC calls return through async/await while EngineBridgeClient UI methods expose synchronous calls."
+    },
+    {
+      "id": "ENGINEBRIDGE_MUTATIONS_ARE_SYNCHRONOUS",
+      "result": "CONFIRMED",
+      "expected": "Core UI bridge pointer/document operations are synchronous methods",
+      "evidence": [
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 705,
+          "excerpt": "public pointerDown(sample: PointerSample): void {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 733,
+          "excerpt": "public pointerMove(sample: PointerSample, deferRecomposite: boolean = false): void {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 787,
+          "excerpt": "public pointerUp(): void {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 1358,
+          "excerpt": "public createDocument(spec: CreateDocumentSpec): void {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 1399,
+          "excerpt": "public importLumenJson(json: string): void {"
+        },
+        {
+          "file": "src/bridge/core/bindings/index.ts",
+          "line": 1392,
+          "excerpt": "public exportLumenJson(): string {"
+        }
+      ],
+      "detail": "A direct replacement with async IPC would require a public API/lifecycle redesign, not a command-name substitution."
+    },
+    {
+      "id": "UI_OPEN_LOAD_USES_BROWSER_FILE_READER",
+      "result": "CONFIRMED",
+      "expected": "The UI reads .lumen and raster files through FileReader and imports them into the local bridge",
+      "evidence": [
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 283,
+          "excerpt": "const reader = new FileReader();"
+        },
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 287,
+          "excerpt": "bridge.importLumenJson(reader.result);"
+        },
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 311,
+          "excerpt": "bridge.importRasterImageRgba(w, h, imgData.data, file.name);"
+        }
+      ],
+      "detail": "No native Tauri document-load command is used by the UI file-open workflow."
+    },
+    {
+      "id": "UI_SAVE_EXPORT_USES_LOCAL_BRIDGE_AND_BROWSER_DOWNLOAD",
+      "result": "CONFIRMED",
+      "expected": "The UI exports .lumen/.png from EngineBridgeClient then uses Blob/data URL download",
+      "evidence": [
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 327,
+          "excerpt": "const json = bridge.exportLumenJson();"
+        },
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 336,
+          "excerpt": "const rendered = bridge.renderExportBuffer(options);"
+        },
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 328,
+          "excerpt": "const blob = new Blob([json], { type: 'application/json' });"
+        },
+        {
+          "file": "src/ui/boundary/index.tsx",
+          "line": 332,
+          "excerpt": "a.download = `${filename}.lumen`;"
+        }
+      ],
+      "detail": "The native save_artwork_file adapter is not part of this UI save/export path."
+    },
+    {
+      "id": "HOST_LACKS_EXPOSED_DOCUMENT_LIFECYCLE_AND_PIXEL_COMMANDS",
+      "result": "CONFIRMED",
+      "expected": "main.rs does not expose create/open/import/export document or composited-pixel read commands",
+      "evidence": [
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_create_document"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_close_document"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_import_lumen"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_export_lumen"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_render_export_buffer"
+        },
+        {
+          "file": "src-tauri/src/main.rs",
+          "missingCommand": "native_get_composited_pixels"
+        }
+      ],
+      "detail": "The Rust facade has document/export functions internally, but main.rs exposes no Tauri commands for the UI to operate that lifecycle or read document pixels."
+    }
+  ],
+  "conclusion": {
+    "sharedSingleEngineProven": false,
+    "separateHostAndUiEngineConstructionConfirmed": true,
+    "nativeCommandsRegistered": true,
+    "nativeStrokeCommandReferencesInUi": 0,
+    "tauriAdapterConsumersOutsideDefinition": 0,
+    "nativeCommandIdentifierOccurrencesInFrontendSrc": 0,
+    "hostCommandDefinitions": [
+      "query_tablets",
+      "get_native_engine_stats",
+      "native_begin_stroke",
+      "native_continue_stroke",
+      "native_end_stroke",
+      "native_undo",
+      "native_redo",
+      "save_artwork_file",
+      "read_artwork_file"
+    ],
+    "missingNativeDocumentCommands": [
+      "native_create_document",
+      "native_close_document",
+      "native_import_lumen",
+      "native_export_lumen",
+      "native_render_export_buffer",
+      "native_get_composited_pixels"
+    ],
+    "integrationGate": "BLOCKED_BY_SPLIT_OWNERSHIP_AND_INCOMPLETE_NATIVE_DOCUMENT_API",
+    "runtimeChoice": "NOT_DECIDED",
+    "recommendedNextGate": "ARCHITECTURE_SPIKE_FOR_ONE_AUTHORITY_WITH_FULL_DOCUMENT_LIFECYCLE_PIXEL_TRANSPORT_AND_UI_CONTRACT"
+  }
+}

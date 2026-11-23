@@ -1,0 +1,25 @@
+﻿CapturedUtc=2026-11-02T12:54:51.7446742Z
+RepositoryRoot=Z:/DEV REPOS/+ Lumenia Remake
+WorkspaceRoot=Z:\DEV REPOS\+ Lumenia Remake\Nova pasta\aladyn-studio-—-arccc-digital-painting-engine
+GitPrefix=Nova pasta/aladyn-studio-ÔÇö-arccc-digital-painting-engine/
+Branch=master
+HEAD=3cfe1d39f46de33276f5693e95f785d46dc213fc
+GitVersion=git version 2.54.0.windows.1
+OS=Microsoft Windows 11 Home Single Language
+OSVersion=10.0.26200
+OSBuild=26200
+OSArchitecture=64 bits
+CPU=11th Gen Intel(R) Core(TM) i5-11400 @ 2.60GHz
+LogicalProcessors=12
+PhysicalMemoryBytes=21262274560
+Node=v24.16.0
+Npm=11.13.0
+Bun=not-installed
+Rustc=rustc 1.95.0 (59807616e 2026-04-14)
+Cargo=cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+WasmBindgen=wasm-bindgen 0.2.100
+RustTargets=wasm32-unknown-unknown; x86_64-pc-windows-msvc
+GPUInventory:
+GPU=AMD Radeon RX 580 2048SP;Driver=31.0.21925.1001;VRAM=4293918720;Mode=1920 x 1080 x 4294967296 cores
+GPU=Intel(R) UHD Graphics 730;Driver=30.0.101.1273;VRAM=1073741824;Mode=1920 x 1080 x 4294967296 cores
+GPU=SuperDisplay Virtual Adapter;Driver=3.47.17.59;VRAM=;Mode=

@@ -1,0 +1,162 @@
+{
+  "schema": "aladyn.m2.1-core-runtime-comparison/1.0",
+  "capturedAt": "2026-11-03T03:25:06.733Z",
+  "workload": {
+    "id": "technical-spiral-stroke-120",
+    "description": "M1 reference G-Pen spiral via EngineBridgeClient and mcpExecutePracticalFlow",
+    "canvasWidth": 1024,
+    "canvasHeight": 768,
+    "warmupIterations": 2,
+    "measuredIterations": 10,
+    "strokeSamples": 120,
+    "colorRgba": [
+      217,
+      83,
+      79,
+      255
+    ],
+    "presetId": "g-pen-ink"
+  },
+  "pixelParity": {
+    "wasmBytes": 3145728,
+    "nativeBytes": 3145728,
+    "lengthsEqual": true,
+    "wasmSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+    "nativeSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+    "differingBytes": 0,
+    "differingPixels": 0,
+    "maxChannelDelta": 0,
+    "exactByteParity": true
+  },
+  "engineMetrics": {
+    "wasm": {
+      "strokeMedianMs": 6.97215,
+      "strokeP95Ms": 7.2417,
+      "compositingMedianMs": 0.13615,
+      "dabs": 2203,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "04875c77"
+    },
+    "native": {
+      "strokeMedianMs": 5.13205,
+      "strokeP95Ms": 5.518075,
+      "compositingMedianMs": 0.09390000000000001,
+      "dabs": 2203,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "04875c77"
+    },
+    "nativeStrokeMedianImprovementPercent": 26.392145894738363,
+    "nativeStrokeP95ImprovementPercent": 23.801386414792113,
+    "nativeCompositingMedianImprovementPercent": 31.031950055086288,
+    "directWallTimeComparable": false,
+    "directWallTimeReason": "WASM wall time includes EngineBridgeClient and mcpExecutePracticalFlow; native wall time calls AladynPaintingEngineFacade directly. Use engine-internal telemetry for the core comparison."
+  },
+  "lifecycle": {
+    "wasm": {
+      "runtime": "rust-wasm",
+      "beforeCancelHash": "b0ec9dc5",
+      "afterCancelHash": "b0ec9dc5",
+      "cancelRestored": true,
+      "committedHash": "b0cba79d",
+      "undoSucceeded": true,
+      "undoneHash": "b0ec9dc5",
+      "undoRestored": true,
+      "redoSucceeded": true,
+      "redoneHash": "b0cba79d",
+      "redoRestored": true,
+      "exportBytes": 350596,
+      "exportPath": "wasm-core-lifecycle.lumen",
+      "closedAfterClose": true,
+      "reopenSucceeded": true,
+      "reopenedHash": "b0cba79d",
+      "reopenRestored": true,
+      "allLifecycleChecksPassed": true
+    },
+    "native": {
+      "afterCancelHash": "b0ec9dc5",
+      "allLifecycleChecksPassed": true,
+      "beforeCancelHash": "b0ec9dc5",
+      "cancelRestored": true,
+      "closedAfterClose": true,
+      "committedHash": "b0cba79d",
+      "exportBytes": 350596,
+      "exportPath": "native-core-lifecycle.lumen",
+      "redoRestored": true,
+      "redoSucceeded": true,
+      "redoneHash": "b0cba79d",
+      "reopenRestored": true,
+      "reopenSucceeded": true,
+      "reopenedHash": "b0cba79d",
+      "runtime": "native-rust-core",
+      "undoRestored": true,
+      "undoSucceeded": true,
+      "undoneHash": "b0ec9dc5"
+    },
+    "allChecksPassed": true,
+    "sameBeforeCancelHash": true,
+    "sameCommittedHash": true,
+    "sameUndoHash": true,
+    "sameRedoHash": true
+  },
+  "lumenPackage": {
+    "wasmBytes": 350596,
+    "nativeBytes": 350596,
+    "byteIdentical": false,
+    "canonicalizedSemanticEqual": true,
+    "canonicalization": "Sort layers by uid and tiles by (ty, tx) before structured comparison.",
+    "rawWasmTileOrder": [
+      {
+        "uid": 1,
+        "tiles": [
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ]
+        ]
+      }
+    ],
+    "rawNativeTileOrder": [
+      {
+        "uid": 1,
+        "tiles": [
+          [
+            2,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    ],
+    "differences": []
+  },
+  "architectureLimits": [
+    "This compares the WebAssembly Rust core in a Node harness with the native AladynPaintingEngineFacade used by Tauri AppState.",
+    "It does not execute the UI in WebView2 or exercise Tauri command dispatch/IPC.",
+    "The observed core-runtime advantage cannot decide ownership/cutover without transport, UI scheduling, WebView/GPU, cold-start and full-document lifecycle measurements."
+  ]
+}

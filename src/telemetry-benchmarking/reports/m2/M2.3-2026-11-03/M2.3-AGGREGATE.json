@@ -1,0 +1,368 @@
+{
+  "schema": "aladyn.m2.3-aggregate.v1",
+  "generatedAt": "2026-11-03T09:25:18.163Z",
+  "sourceSessions": [
+    "M2.3-webview-session-run1.json",
+    "M2.3-webview-session-run2.json"
+  ],
+  "sessionValidity": {
+    "run1": {
+      "success": true,
+      "order": [
+        "rust-wasm-webview",
+        "rust-native-host"
+      ],
+      "benchmarkPixelParityExact": true,
+      "lifecyclePixelParityExact": true,
+      "wasmLifecyclePassed": true,
+      "nativeLifecyclePassed": true,
+      "productionSingletonRuntime": "rust-wasm",
+      "productionSingletonHasOpenDocument": true,
+      "firstNativeMeasuredFrameDirtyBytes": 131072
+    },
+    "run2": {
+      "success": true,
+      "order": [
+        "rust-native-host",
+        "rust-wasm-webview"
+      ],
+      "benchmarkPixelParityExact": true,
+      "lifecyclePixelParityExact": true,
+      "wasmLifecyclePassed": true,
+      "nativeLifecyclePassed": true,
+      "productionSingletonRuntime": "rust-wasm",
+      "productionSingletonHasOpenDocument": true,
+      "firstNativeMeasuredFrameDirtyBytes": 131072
+    }
+  },
+  "runtimes": {
+    "wasm": {
+      "wallMs": {
+        "n": 20,
+        "median": 1091.4499999955297,
+        "p95": 1110.515000003949,
+        "mean": 1081.1149999979884,
+        "max": 1114.5999999940395
+      },
+      "producerDurationMs": {
+        "n": 20,
+        "median": 1075.1999999955297,
+        "p95": 1104.3149999972434,
+        "mean": 1069.0749999985098,
+        "max": 1104.60000000149
+      },
+      "engineStrokeTelemetryMs": {
+        "n": 20,
+        "median": 8.75,
+        "p95": 9.805000000000001,
+        "mean": 8.705000000000002,
+        "max": 9.9
+      },
+      "hostCoreFrameSumMsPerStroke": {
+        "n": 20,
+        "median": 8.75,
+        "p95": 9.805000000000001,
+        "mean": 8.705000000000002,
+        "max": 9.9
+      },
+      "dirtyRegionCopyMsPerStroke": {
+        "n": 20,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "webglSubmitCpuMsPerStroke": {
+        "n": 20,
+        "median": 5.3000000230968,
+        "p95": 6.885000040009619,
+        "mean": 5.205000008642673,
+        "max": 8.50000000745058
+      },
+      "dirtyBytesPerStroke": {
+        "n": 20,
+        "median": 5832704,
+        "p95": 6029312,
+        "mean": 5829427.2,
+        "max": 6029312
+      },
+      "responseBytesPerStroke": {
+        "n": 20,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "frameCountPerStroke": {
+        "n": 20,
+        "median": 65.5,
+        "p95": 66.05,
+        "mean": 65.05,
+        "max": 67
+      },
+      "samplesPerFrame": {
+        "n": 1301,
+        "median": 2,
+        "p95": 2,
+        "mean": 1.8447348193697155,
+        "max": 3
+      },
+      "inputSampleIntervalMs": {
+        "n": 2380,
+        "median": 8.900000005960464,
+        "p95": 10.099999994039536,
+        "mean": 8.983739495784546,
+        "max": 24.899999998509884
+      },
+      "requestAnimationFrameIntervalMs": {
+        "n": 1281,
+        "median": 16.699999999999818,
+        "p95": 16.80000000000109,
+        "mean": 16.72279469164726,
+        "max": 33.30000000000291
+      },
+      "frameQueueWaitMs": {
+        "n": 1301,
+        "median": 12.399999998509884,
+        "p95": 16.100000001490116,
+        "mean": 12.289162182886953,
+        "max": 20.399999998509884
+      },
+      "frameIpcRoundTripMs": {
+        "n": 1301,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "frameHostCoreMs": {
+        "n": 1301,
+        "median": 0.6000000014901161,
+        "p95": 1.100000001490116,
+        "mean": 0.6803228285487206,
+        "max": 10.199999995529652
+      },
+      "frameMutexWaitMs": {
+        "n": 1301,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "frameDirtyCopyMs": {
+        "n": 1301,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "frameWebglSubmitCpuMs": {
+        "n": 1301,
+        "median": 0.10000000149011612,
+        "p95": 0.20000000298023224,
+        "mean": 0.08001537292302342,
+        "max": 0.30000000447034836
+      },
+      "dirtyBytesPerFrame": {
+        "n": 1301,
+        "median": 65536,
+        "p95": 131072,
+        "mean": 89614.56110684089,
+        "max": 262144
+      },
+      "ipcResponseBytesPerFrame": {
+        "n": 1301,
+        "median": 0,
+        "p95": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "maxOutstandingFrameRequests": 0,
+      "lostSamples": 0,
+      "processedSamples": 2400,
+      "orderingPreserved": true,
+      "allTrialsSuccessful": true,
+      "finalPixelHashes": [
+        "dbe222c5"
+      ],
+      "finalRgbaSha256": [
+        "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+      ],
+      "firstNativeMeasuredFrameDirtyBytes": null
+    },
+    "native": {
+      "wallMs": {
+        "n": 20,
+        "median": 1068.199999999255,
+        "p95": 1106.9750000026077,
+        "mean": 1074.570000000298,
+        "max": 1140.6999999955297
+      },
+      "producerDurationMs": {
+        "n": 20,
+        "median": 1049.1000000014901,
+        "p95": 1087.2599999997765,
+        "mean": 1056.210000000149,
+        "max": 1120.6999999955297
+      },
+      "engineStrokeTelemetryMs": {
+        "n": 20,
+        "median": 6.8423,
+        "p95": 8.113825,
+        "mean": 6.972455000000001,
+        "max": 8.6235
+      },
+      "hostCoreFrameSumMsPerStroke": {
+        "n": 20,
+        "median": 13.317,
+        "p95": 15.31985,
+        "mean": 13.4262,
+        "max": 16.438000000000002
+      },
+      "dirtyRegionCopyMsPerStroke": {
+        "n": 20,
+        "median": 2.069,
+        "p95": 2.7512,
+        "mean": 2.1406999999999994,
+        "max": 2.8689999999999993
+      },
+      "webglSubmitCpuMsPerStroke": {
+        "n": 20,
+        "median": 3.6499999947845936,
+        "p95": 4.409999997913838,
+        "mean": 3.649999998509884,
+        "max": 4.599999986588955
+      },
+      "dirtyBytesPerStroke": {
+        "n": 20,
+        "median": 5636096,
+        "p95": 5839257.6,
+        "mean": 5665587.2,
+        "max": 5963776
+      },
+      "responseBytesPerStroke": {
+        "n": 20,
+        "median": 5639708,
+        "p95": 5842903.2,
+        "mean": 5669179.6,
+        "max": 5967528
+      },
+      "frameCountPerStroke": {
+        "n": 20,
+        "median": 64,
+        "p95": 65.1,
+        "mean": 64.15,
+        "max": 67
+      },
+      "samplesPerFrame": {
+        "n": 1283,
+        "median": 2,
+        "p95": 2,
+        "mean": 1.8706157443491815,
+        "max": 3
+      },
+      "inputSampleIntervalMs": {
+        "n": 2380,
+        "median": 8.799999997019768,
+        "p95": 10,
+        "mean": 8.875588235296622,
+        "max": 35.600000001490116
+      },
+      "requestAnimationFrameIntervalMs": {
+        "n": 1263,
+        "median": 16.700000000000273,
+        "p95": 16.80000000000109,
+        "mean": 16.776354711005617,
+        "max": 33.30000000000109
+      },
+      "frameQueueWaitMs": {
+        "n": 1283,
+        "median": 12.799999997019768,
+        "p95": 16.100000001490116,
+        "mean": 12.514653156812733,
+        "max": 19.19999999552965
+      },
+      "frameIpcRoundTripMs": {
+        "n": 1283,
+        "median": 3.100000001490116,
+        "p95": 5.189999996125684,
+        "mean": 3.426812159113836,
+        "max": 19.600000001490116
+      },
+      "frameHostCoreMs": {
+        "n": 1283,
+        "median": 0.196,
+        "p95": 0.389,
+        "mean": 0.20929384255650815,
+        "max": 1.001
+      },
+      "frameMutexWaitMs": {
+        "n": 1283,
+        "median": 0,
+        "p95": 0,
+        "mean": 0.00006703039750584569,
+        "max": 0.012
+      },
+      "frameDirtyCopyMs": {
+        "n": 1283,
+        "median": 0.029,
+        "p95": 0.081,
+        "mean": 0.03337022603273584,
+        "max": 0.208
+      },
+      "frameWebglSubmitCpuMs": {
+        "n": 1283,
+        "median": 0.09999999403953552,
+        "p95": 0.18999999612568447,
+        "mean": 0.05689789553405898,
+        "max": 0.20000000298023224
+      },
+      "dirtyBytesPerFrame": {
+        "n": 1283,
+        "median": 65536,
+        "p95": 131072,
+        "mean": 88317.80514419329,
+        "max": 262144
+      },
+      "ipcResponseBytesPerFrame": {
+        "n": 1283,
+        "median": 65592,
+        "p95": 131128,
+        "mean": 88373.80514419329,
+        "max": 262200
+      },
+      "maxOutstandingFrameRequests": 2,
+      "lostSamples": 0,
+      "processedSamples": 2400,
+      "orderingPreserved": true,
+      "allTrialsSuccessful": true,
+      "finalPixelHashes": [
+        "dbe222c5"
+      ],
+      "finalRgbaSha256": [
+        "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+      ],
+      "firstNativeMeasuredFrameDirtyBytes": null
+    }
+  },
+  "comparison": {
+    "nativeMinusWasmWallMedianMs": -23.24999999627471,
+    "nativeWallMedianRelativeToWasmPercent": -2.130193778585362,
+    "nativeHasLowerMedianWallTime": true,
+    "nativeHasLowerP95WallTime": true,
+    "exactBenchmarkPixelParity": true,
+    "exactLifecyclePixelParity": true,
+    "allTwentyMeasurementsPerRuntimeProcessed120Samples": true,
+    "zeroLostSamples": true,
+    "architectureApproved": false,
+    "arc09Approved": false,
+    "arc12Approved": false,
+    "reason": "The probe compares isolated owners; production pointer input and document ownership have not been cut over."
+  },
+  "limitations": [
+    "The two corrected sessions follow alternating runtime order; preliminary initial-damage runs are excluded.",
+    "Input is synthetic at an 8 ms target interval; no physical stylus was used.",
+    "WebGL timing is CPU-side submission timing, not GPU completion timing.",
+    "The production CanvasViewport handlers were not redirected; ARC-09 and ARC-12 remain unapproved."
+  ]
+}

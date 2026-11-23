@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4b",
+  "date": "2026-11-03",
+  "head": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "status": "NATIVE_SESSION_CONTRACT_AND_HOST_CANDIDATE_VALIDATED_NO_UI_CUTOVER",
+  "apiInventory": {
+    "engineBridgeClientPublicMethods": 70,
+    "operationVariants": 16,
+    "exportCommand": "native_session_export_lumen",
+    "remainingSurface": [
+      "layer/group tree mutations",
+      "selection mutations",
+      "fill/clear/invert/flip/rotate/resize/flatten",
+      "preset dynamics/curves and pressure calibration",
+      "color space and ICC profile changes",
+      "thumbnail and pixel sampling reads",
+      "active-stroke catch-up/telemetry",
+      "state/damage subscriptions for UI",
+      "rendered export buffer"
+    ]
+  },
+  "tests": {
+    "rustNativeSession": { "passed": 7, "failed": 0 },
+    "rustCopyCompositedRegion": { "passed": 3, "failed": 0 },
+    "rustCopyCompositedBuffer": { "passed": 1, "failed": 0 },
+    "typescriptProtocolAndClient": { "passed": 14, "failed": 0 },
+    "fullNodeTypeScript": { "passed": 65, "failed": 0 }
+  },
+  "builds": {
+    "cargoCheck": "PASS",
+    "viteProduction": { "result": "PASS", "modules": 1725 },
+    "tauriRelease": "PASS",
+    "msi": "PASS",
+    "nsis": "PASS",
+    "tauriStartupSmoke": "PASS",
+    "typescriptTypecheck": {
+      "result": "FAIL",
+      "diagnostics": 28,
+      "scope": "src/engine/engine-arccc.test.ts",
+      "newM24bDiagnostics": 0
+    },
+    "gitDiffCheck": "PASS"
+  },
+  "smoke": {
+    "windowResponsive": true,
+    "webview2Version": "156.0.4314.58",
+    "setupHook": true,
+    "tauriReady": true,
+    "liveNativeCommandInvocation": false
+  },
+  "architecture": {
+    "nativeSessionOwnerInTauriAppState": true,
+    "legacyUnsequencedStrokeUndoRedoCommandsRemoved": true,
+    "uiEngineBridgeClientStillWasm": true,
+    "canvasViewportHandlersMigrated": false,
+    "arc09": "NC",
+    "arc12": "NC",
+    "adrCreated": false,
+    "cutover": false
+  },
+  "integrity": {
+    "snapshottedFiles": 10,
+    "unchanged": 5,
+    "intentionalChanges": 5,
+    "unexpectedChanges": 0,
+    "newCodeFiles": 5,
+    "gitHeadUnchanged": true,
+    "branch": "master",
+    "stagedOrCommitted": false
+  }
+}

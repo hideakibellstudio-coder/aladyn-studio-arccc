@@ -13,6 +13,7 @@ import {
   ColorSpaceMode,
   ICCProfileId,
   PixelFormat,
+  Point2D,
   PointerSample,
   Rect,
   SymmetryMode,
@@ -36,8 +37,15 @@ import {
   SparseTileGrid,
   StabilizerState,
   StrokeEngine,
+  PressureCalibration,
+  PressureCalibrationSpec,
+  BezierLutCurve,
+  CurvePresetId,
   TILE_SIZE,
   TileCoord,
+  StrokeInkLedger,
+  BrushMaterialFactory,
+  EngineType,
 } from '../core';
 
 export interface ActiveStrokeSession {
@@ -47,10 +55,28 @@ export interface ActiveStrokeSession {
   readonly scratchGrid: SparseTileGrid;
   readonly stabilizer: StabilizerState;
   readonly preStrokeSnapshot: LayerStackSnapshot;
+  readonly ledger: StrokeInkLedger;
+  readonly baseLayerGrid: SparseTileGrid;
   lastEmittedSample: PointerSample | null;
   dabsCount: number;
-  accumulatedRasterMs: number;
+  accumulatedProcessingMs: number;
   accumulatedDamage: Rect | null;
+  unrecompositedDamage?: Rect | null;
+}
+
+export function isDirectCloneScratchSession(preset: BrushPreset, alphaLock: boolean): boolean {
+  if (preset.isEraser || preset.engineType === 'eraser' || alphaLock || preset.wetMix > 0.01) {
+    return true;
+  }
+  const t = preset.engineType;
+  return (
+    t === 'standard' ||
+    t === 'marker' ||
+    t === 'watercolor' ||
+    t === 'oil_impasto' ||
+    t === 'smudge' ||
+    t === 'blur'
+  );
 }
 
 export interface CreateDocumentSpec {
@@ -93,6 +119,7 @@ export class EngineDocumentContext {
   public activeColor: ColorRGBA = { r: 30, g: 41, b: 59, a: 255 };
   public secondaryColor: ColorRGBA = { r: 226, g: 109, b: 92, a: 255 };
   public activeHsv: ColorHSV;
+  public pressureCalibration: PressureCalibration = new PressureCalibration();
 
   public activeStroke: ActiveStrokeSession | null = null;
   public compositedBuffer: Uint8ClampedArray;
@@ -113,6 +140,7 @@ export class EngineDocumentContext {
 
 export class AladynPaintingEngineFacade {
   private _ctx: EngineDocumentContext;
+  private _globalPressureCalibration: PressureCalibration = new PressureCalibration();
 
   constructor(
     width: number = 1024,
@@ -121,6 +149,7 @@ export class AladynPaintingEngineFacade {
     startWithOpenDocument: boolean = true
   ) {
     this._ctx = new EngineDocumentContext(width, height);
+    this._ctx.pressureCalibration = this._globalPressureCalibration;
     if (startWithOpenDocument) {
       this._ctx.hasOpenDocument = true;
       if (seedStarterArtwork) {
@@ -144,6 +173,7 @@ export class AladynPaintingEngineFacade {
     const w = Math.max(64, Math.min(4096, Math.round(spec.width)));
     const h = Math.max(64, Math.min(4096, Math.round(spec.height)));
     this._ctx = new EngineDocumentContext(w, h);
+    this._ctx.pressureCalibration = this._globalPressureCalibration;
     this._ctx.hasOpenDocument = true;
     this._ctx.documentName =
       spec.name && spec.name.trim().length > 0 ? spec.name.trim() : 'Sem Título';
@@ -201,9 +231,12 @@ export class AladynPaintingEngineFacade {
    * so artists and reviewers immediately see layers, shading, and sparse tiles in action.
    */
   public seedStarterStudioIllustration(): void {
+    if (this._ctx.layerStack.layers.length < 2) {
+      this._ctx.layerStack.addLayer('Layer 2');
+    }
     const layers = this._ctx.layerStack.layers;
-    const colorLayer = layers[0]; // "Base Colors"
-    const inkLayer = layers[1];   // "Lineart & Ink"
+    const colorLayer = layers[0];
+    const inkLayer = layers[1];
 
     const cx = this._ctx.width * 0.5;
     const cy = this._ctx.height * 0.5;
@@ -294,7 +327,7 @@ export class AladynPaintingEngineFacade {
     // Paint crisp botanical/geometric ink lineart on Lineart & Ink layer
     this._ctx.layerStack.activeLayerUid = inkLayer.uid;
     const inkColor: ColorRGBA = { r: 28, g: 35, b: 49, a: 255 };
-    const steps = 600;
+    const steps = 90;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const theta = t * Math.PI * 2;
@@ -328,7 +361,7 @@ export class AladynPaintingEngineFacade {
   public beginStroke(sample: PointerSample): void {
     if (!this._ctx.hasOpenDocument) return;
     const activeLayer = this._ctx.layerStack.getActiveLayer();
-    if (!activeLayer.visible || activeLayer.locked) {
+    if (!activeLayer.visible || activeLayer.locked || activeLayer.isGroup()) {
       return;
     }
 
@@ -340,14 +373,21 @@ export class AladynPaintingEngineFacade {
     const t0 = performance.now();
     const preset = this._ctx.presetEngine.getPreset(this._ctx.activePresetId);
     const stabilizer = StrokeEngine.createState();
-    const smoothed = StrokeEngine.stabilizeSample(stabilizer, sample, preset.stabilizer);
+    const calSample: PointerSample = {
+      ...sample,
+      pressure: this._ctx.pressureCalibration.apply(sample.pressure),
+    };
+    const effectiveStabilizer = preset.stabilizerEnabled ? preset.stabilizer : 0.0;
+    const smoothed = StrokeEngine.stabilizeSample(stabilizer, calSample, effectiveStabilizer);
+    stabilizer.knotHistory = [smoothed];
 
-    // For true Eraser or Alpha Lock or Wet Mix, operate on a COW clone of the active layer's grid as scratch
-    // so WYSIWYG preview shows real erasing/mixing and Esc can still discard cleanly!
-    const useDirectCloneScratch = preset.isEraser || activeLayer.alphaLock || preset.wetMix > 0.01;
+    // Determine scratch mode and initialize StrokeInkLedger & baseLayerGrid snapshot
+    const useDirectCloneScratch = isDirectCloneScratchSession(preset, activeLayer.alphaLock);
+    const baseLayerGrid = activeLayer.grid.cloneCow();
     const scratchGrid = useDirectCloneScratch
       ? activeLayer.grid.cloneCow()
       : new SparseTileGrid(this._ctx.pixelFormat);
+    const ledger = new StrokeInkLedger();
 
     const session: ActiveStrokeSession = {
       targetLayerUid: activeLayer.uid,
@@ -356,13 +396,31 @@ export class AladynPaintingEngineFacade {
       scratchGrid,
       stabilizer,
       preStrokeSnapshot,
+      ledger,
+      baseLayerGrid,
       lastEmittedSample: smoothed,
       dabsCount: 0,
-      accumulatedRasterMs: 0,
+      accumulatedProcessingMs: 0,
       accumulatedDamage: null,
+      unrecompositedDamage: null,
     };
 
     this._ctx.activeStroke = session;
+
+    // Trigger material-specific onBeginStroke hook (e.g. smudge carried pigment reset)
+    const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
+    const material = BrushMaterialFactory.getEngine(preset.engineType);
+    material.onBeginStroke?.(preset, {
+      grid: session.scratchGrid,
+      canvasWidth: this._ctx.width,
+      canvasHeight: this._ctx.height,
+      alphaLock: activeLayer.alphaLock,
+      selection: this._ctx.selection,
+      ledger: session.ledger,
+      scratchGrid: session.scratchGrid,
+      baseGrid: session.baseLayerGrid,
+      paperColor: effectivePaperColor,
+    });
 
     const dabs = BrushEngine.buildDabsForSample(
       smoothed,
@@ -382,21 +440,26 @@ export class AladynPaintingEngineFacade {
         this._ctx.width,
         this._ctx.height,
         activeLayer.alphaLock,
-        this._ctx.selection
+        this._ctx.selection,
+        preset,
+        session.ledger,
+        session.scratchGrid,
+        session.baseLayerGrid,
+        effectivePaperColor
       );
       stepDamage = unionRect(stepDamage, dmg);
       session.dabsCount++;
     }
 
     session.accumulatedDamage = unionRect(session.accumulatedDamage, stepDamage);
-    session.accumulatedRasterMs += performance.now() - t0;
+    session.accumulatedProcessingMs += performance.now() - t0;
 
     if (stepDamage) {
       this.recompositeRegion(stepDamage, false);
     }
   }
 
-  public moveStroke(sample: PointerSample): void {
+  public moveStroke(sample: PointerSample, deferRecomposite: boolean = false): void {
     const session = this._ctx.activeStroke;
     if (!session) return;
 
@@ -404,22 +467,194 @@ export class AladynPaintingEngineFacade {
     if (!activeLayer) return;
 
     const t0 = performance.now();
+    const calSample: PointerSample = {
+      ...sample,
+      pressure: this._ctx.pressureCalibration.apply(sample.pressure),
+    };
+    const effectiveStabilizer = session.preset.stabilizerEnabled ? session.preset.stabilizer : 0.0;
     const smoothed = StrokeEngine.stabilizeSample(
       session.stabilizer,
-      sample,
-      session.preset.stabilizer
+      calSample,
+      effectiveStabilizer
     );
 
-    const stepPx = Math.max(1.0, session.preset.sizePx * session.preset.spacingRatio);
+    const mappedPressure = session.preset.pressureSizeCurve
+      ? session.preset.pressureSizeCurve.sample(smoothed.pressure)
+      : smoothed.pressure;
+    const minSize = typeof session.preset.minSizeRatio === 'number'
+      ? session.preset.minSizeRatio
+      : 0.0;
+    const currentSizeRatio = session.preset.pressureSize
+      ? minSize + (1.0 - minSize) * mappedPressure
+      : 1.0;
+    const currentRadius = (session.preset.sizePx * currentSizeRatio) * 0.5;
+
+    const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
+    const effectiveDiameter = Math.max(0.5, currentRadius * 2.0);
+    let stepPx: number;
+    if (session.preset.engineType === 'inker') {
+      stepPx = Math.max(0.25, effectiveDiameter * spacingRatio);
+    } else {
+      const LARGE_BRUSH_RADIUS_THRESHOLD = 48.0;
+      const MAX_REASONABLE_RADIUS = 250.0;
+      const MAX_SPACING_RATIO = 0.35; // overlap >= 65%
+
+      const baseStep = Math.max(0.35, effectiveDiameter * spacingRatio);
+      if (currentRadius <= LARGE_BRUSH_RADIUS_THRESHOLD) {
+        stepPx = baseStep;
+      } else {
+        const t = Math.min(1.0, (currentRadius - LARGE_BRUSH_RADIUS_THRESHOLD) / (MAX_REASONABLE_RADIUS - LARGE_BRUSH_RADIUS_THRESHOLD));
+        const smoothT = t * t * (3.0 - 2.0 * t);
+        const targetRatio = 0.18; // 18% of diameter
+        const baseRatio = baseStep / effectiveDiameter;
+        const effectiveRatio = Math.min(MAX_SPACING_RATIO, baseRatio + (targetRatio - baseRatio) * smoothT);
+        stepPx = Math.max(baseStep, effectiveRatio * effectiveDiameter);
+      }
+    }
+
+    // Continuous 1-knot lookahead spline is ALWAYS active to guarantee true C^1 tangent continuity and zero angular kinks
+    const useLookahead = true;
     const { samples, angles } = StrokeEngine.emitSpacedSamples(
       session.stabilizer,
       session.lastEmittedSample,
       smoothed,
-      stepPx
+      stepPx,
+      useLookahead
     );
 
     if (samples.length === 0) return;
 
+    // Rigid Dab Cap (LargeBrushOptimizer::getMaxDabsPerSegment):
+    // Prevents mouse flick spikes or delayed input events from bursting 80+ giant dabs at once
+    const maxDabs = currentRadius >= 250 ? 32 : (currentRadius >= 100 ? 64 : 128);
+    let effectiveSamples = samples;
+    let effectiveAngles = angles;
+    if (samples.length > maxDabs) {
+      const stride = samples.length / maxDabs;
+      effectiveSamples = [];
+      effectiveAngles = [];
+      for (let k = 0; k < maxDabs; k++) {
+        const idx = Math.min(samples.length - 1, Math.floor(k * stride));
+        effectiveSamples.push(samples[idx]);
+        effectiveAngles.push(angles[idx]);
+      }
+    }
+
+    const lastSample = session.lastEmittedSample;
+    const segLen = lastSample ? Math.hypot(smoothed.x - lastSample.x, smoothed.y - lastSample.y) : 0;
+    const dt = lastSample ? Math.max(1, smoothed.timestampMs - lastSample.timestampMs) : 16;
+    const velocityPxMs = segLen / dt;
+
+    const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
+    let stepDamage: Rect | null = null;
+    for (let i = 0; i < effectiveSamples.length; i++) {
+      const dabs = BrushEngine.buildDabsForSample(
+        effectiveSamples[i],
+        effectiveAngles[i],
+        session.preset,
+        session.color,
+        this._ctx.width,
+        this._ctx.height,
+        this._ctx.symmetryMode,
+        velocityPxMs
+      );
+      for (const dab of dabs) {
+        const dmg = BrushEngine.rasterizeDab(
+          session.scratchGrid,
+          dab,
+          this._ctx.width,
+          this._ctx.height,
+          activeLayer.alphaLock,
+          this._ctx.selection,
+          session.preset,
+          session.ledger,
+          session.scratchGrid,
+          session.baseLayerGrid,
+          effectivePaperColor
+        );
+        stepDamage = unionRect(stepDamage, dmg);
+        session.dabsCount++;
+      }
+      session.lastEmittedSample = effectiveSamples[i];
+    }
+
+    if (stepDamage) {
+      session.accumulatedDamage = unionRect(session.accumulatedDamage, stepDamage);
+      session.accumulatedProcessingMs += performance.now() - t0;
+    }
+
+    if (!deferRecomposite) {
+      // Union only accumulated deferred damage from earlier coalesced events in this active stroke
+      // without contaminating with viewport-level pendingBlitRect (eliminating full-canvas poisoning)!
+      const dirtyToRecomposite = unionRect(session.unrecompositedDamage ?? null, stepDamage);
+      session.unrecompositedDamage = null;
+      if (dirtyToRecomposite) {
+        this.recompositeRegion(dirtyToRecomposite, false);
+      }
+    } else if (stepDamage) {
+      session.unrecompositedDamage = unionRect(session.unrecompositedDamage ?? null, stepDamage);
+    }
+  }
+
+  public flushPendingRecomposite(): void {
+    const session = this._ctx.activeStroke;
+    if (session && session.unrecompositedDamage) {
+      const dirty = session.unrecompositedDamage;
+      session.unrecompositedDamage = null;
+      this.recompositeRegion(dirty, false);
+    }
+  }
+
+  /**
+   * Advances the stabilized tip towards the stationary pen during a stroke pause.
+   * Called by the CanvasViewport RAF loop to eliminate event-driven freeze.
+   */
+  public tickStrokeCatchup(currentTimeMs: number): boolean {
+    const session = this._ctx.activeStroke;
+    if (!session) return false;
+    const effectiveStabilizer = session.preset.stabilizerEnabled ? session.preset.stabilizer : 0.0;
+    if (effectiveStabilizer <= 0.01) return false;
+
+    const activeLayer = this._ctx.layerStack.getLayerByUid(session.targetLayerUid);
+    if (!activeLayer) return false;
+
+    const rawHistory = session.stabilizer.rawHistory;
+    if (rawHistory.length === 0) return false;
+    const lastRaw = rawHistory[rawHistory.length - 1];
+    const smoothed = session.stabilizer.smoothedSample;
+    if (!smoothed) return false;
+
+    const dist = Math.hypot(lastRaw.x - smoothed.x, lastRaw.y - smoothed.y);
+    if (dist < 0.4) return false;
+
+    const t0 = performance.now();
+    const nextSmoothed = StrokeEngine.catchupSample(
+      session.stabilizer,
+      lastRaw,
+      currentTimeMs,
+      effectiveStabilizer
+    );
+
+    const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
+    let stepPx: number;
+    if (session.preset.engineType === 'inker') {
+      const currentRadius = session.preset.sizePx * 0.5;
+      stepPx = Math.max(0.75, Math.min(session.preset.sizePx * spacingRatio, currentRadius * 2.0 * spacingRatio));
+    } else {
+      stepPx = Math.max(0.40, session.preset.sizePx * spacingRatio);
+    }
+
+    const { samples, angles } = StrokeEngine.emitSpacedSamples(
+      session.stabilizer,
+      session.lastEmittedSample,
+      nextSmoothed,
+      stepPx,
+      true
+    );
+
+    if (samples.length === 0) return false;
+
+    const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
     let stepDamage: Rect | null = null;
     for (let i = 0; i < samples.length; i++) {
       const dabs = BrushEngine.buildDabsForSample(
@@ -429,7 +664,8 @@ export class AladynPaintingEngineFacade {
         session.color,
         this._ctx.width,
         this._ctx.height,
-        this._ctx.symmetryMode
+        this._ctx.symmetryMode,
+        0
       );
       for (const dab of dabs) {
         const dmg = BrushEngine.rasterizeDab(
@@ -438,7 +674,12 @@ export class AladynPaintingEngineFacade {
           this._ctx.width,
           this._ctx.height,
           activeLayer.alphaLock,
-          this._ctx.selection
+          this._ctx.selection,
+          session.preset,
+          session.ledger,
+          session.scratchGrid,
+          session.baseLayerGrid,
+          effectivePaperColor
         );
         stepDamage = unionRect(stepDamage, dmg);
         session.dabsCount++;
@@ -447,11 +688,28 @@ export class AladynPaintingEngineFacade {
     }
 
     session.accumulatedDamage = unionRect(session.accumulatedDamage, stepDamage);
-    session.accumulatedRasterMs += performance.now() - t0;
+    session.accumulatedProcessingMs += performance.now() - t0;
 
     if (stepDamage) {
       this.recompositeRegion(stepDamage, false);
+      return true;
     }
+    return false;
+  }
+
+  /**
+   * Returns current stabilized deposit point of the active stroke,
+   * or null if no stroke is active or stabilization is disabled.
+   */
+  public getActiveStrokeTipPos(): Point2D | null {
+    const session = this._ctx.activeStroke;
+    if (!session || !session.stabilizer.smoothedSample) return null;
+    const effectiveStabilizer = session.preset.stabilizerEnabled ? session.preset.stabilizer : 0.0;
+    if (effectiveStabilizer <= 0.01) return null;
+    return {
+      x: session.stabilizer.smoothedSample.x,
+      y: session.stabilizer.smoothedSample.y,
+    };
   }
 
   public endStroke(): void {
@@ -460,15 +718,209 @@ export class AladynPaintingEngineFacade {
 
     const t0 = performance.now();
     const activeLayer = this._ctx.layerStack.getLayerByUid(session.targetLayerUid);
+    let liftoffDamage: Rect | null = session.unrecompositedDamage ?? null;
+    session.unrecompositedDamage = null;
+
     if (activeLayer && session.dabsCount > 0) {
+      const effectiveStabilizer = session.preset.stabilizerEnabled ? session.preset.stabilizer : 0.0;
+
+      // 1. Flush remaining buffered lookahead segment with adaptive spacing
+      const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
+      const pLastPressure = session.lastEmittedSample ? session.lastEmittedSample.pressure : 1.0;
+      const mappedP = session.preset.pressureSizeCurve
+        ? session.preset.pressureSizeCurve.sample(pLastPressure)
+        : pLastPressure;
+      const minS = typeof session.preset.minSizeRatio === 'number' ? session.preset.minSizeRatio : 0.0;
+      const lastEffSize = session.preset.pressureSize
+        ? Math.max(0.5, session.preset.sizePx * (minS + (1.0 - minS) * mappedP))
+        : session.preset.sizePx;
+      const stepPx = session.preset.engineType === 'inker'
+        ? Math.max(0.25, lastEffSize * spacingRatio)
+        : Math.max(0.35, lastEffSize * spacingRatio);
+      const flush = StrokeEngine.flushLookaheadRemaining(session.stabilizer, stepPx);
+      if (flush.samples.length > 0) {
+        let flushDamage: Rect | null = null;
+        for (let i = 0; i < flush.samples.length; i++) {
+          const dabs = BrushEngine.buildDabsForSample(
+            flush.samples[i],
+            flush.angles[i],
+            session.preset,
+            session.color,
+            this._ctx.width,
+            this._ctx.height,
+            this._ctx.symmetryMode
+          );
+          const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
+          for (const dab of dabs) {
+            const dmg = BrushEngine.rasterizeDab(
+              session.scratchGrid,
+              dab,
+              this._ctx.width,
+              this._ctx.height,
+              activeLayer.alphaLock,
+              this._ctx.selection,
+              session.preset,
+              session.ledger,
+              session.scratchGrid,
+              session.baseLayerGrid,
+              effectivePaperColor
+            );
+            flushDamage = unionRect(flushDamage, dmg);
+            session.dabsCount++;
+          }
+          session.lastEmittedSample = flush.samples[i];
+        }
+        session.accumulatedDamage = unionRect(session.accumulatedDamage, flushDamage);
+        liftoffDamage = unionRect(liftoffDamage, flushDamage);
+      }
+
+      // 2. Natural Subpixel Needle Micro-Taper on Pen/Mouse Liftoff
+      // Emits a smooth Hermite decaying feathering along the exit tangent decaying pressure & radius to true subpixel zero (<= 0.25px).
+      // Eliminates blunt / squared cutoff completely!
+      if (session.lastEmittedSample && session.lastEmittedSample.pressure > 0.02) {
+        const pLast = session.lastEmittedSample;
+        const knots = session.stabilizer.knotHistory;
+        let exitAngle = 0;
+        if (knots.length >= 2) {
+          const kPrev = knots[knots.length - 2];
+          exitAngle = Math.atan2(pLast.y - kPrev.y, pLast.x - kPrev.x);
+        }
+        const currentRadius = session.preset.sizePx * 0.5;
+        // Natural taper length scaled with brush size (8px minimum, up to 45px for large brushes)
+        const microDist = Math.max(8.0, Math.min(45.0, currentRadius * 0.45));
+        const numMicroSteps = Math.max(6, Math.min(16, Math.ceil(microDist / 3.0)));
+        const microStepPx = microDist / numMicroSteps;
+        let microDamage: Rect | null = null;
+        let curX = pLast.x;
+        let curY = pLast.y;
+        const startP = pLast.pressure;
+
+        for (let i = 1; i <= numMicroSteps; i++) {
+          const t = i / numMicroSteps;
+          curX += microStepPx * Math.cos(exitAngle);
+          curY += microStepPx * Math.sin(exitAngle);
+          // Quadratic decay factor
+          const decayFactor = Math.pow(1.0 - t, 2.0);
+          const decP = startP * decayFactor;
+
+          const microSample: PointerSample = {
+            x: curX,
+            y: curY,
+            pressure: Math.max(0.005, decP),
+            tiltX: pLast.tiltX,
+            tiltY: pLast.tiltY,
+            timestampMs: pLast.timestampMs + i * 2,
+          };
+
+          const dabs = BrushEngine.buildDabsForSample(
+            microSample,
+            exitAngle,
+            session.preset,
+            session.color,
+            this._ctx.width,
+            this._ctx.height,
+            this._ctx.symmetryMode
+          );
+          const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
+          for (const rawDab of dabs) {
+            const dab = {
+              ...rawDab,
+              // Taper radius continuously down to subpixel needle tip <= 0.25px
+              radius: Math.max(0.25, rawDab.radius * decayFactor),
+              opacity: rawDab.opacity * (1.0 - t),
+            };
+            const dmg = BrushEngine.rasterizeDab(
+              session.scratchGrid,
+              dab,
+              this._ctx.width,
+              this._ctx.height,
+              activeLayer.alphaLock,
+              this._ctx.selection,
+              session.preset,
+              session.ledger,
+              session.scratchGrid,
+              session.baseLayerGrid,
+              effectivePaperColor
+            );
+            microDamage = unionRect(microDamage, dmg);
+            session.dabsCount++;
+          }
+        }
+        session.accumulatedDamage = unionRect(session.accumulatedDamage, microDamage);
+        liftoffDamage = unionRect(liftoffDamage, microDamage);
+      }
+
+      // 3. Drain remaining stabilizer lag according to endTaperMode (if explicitly enabled)
+      const taperMode = session.preset.endTaperMode ?? 'none';
+      if (taperMode !== 'none' && effectiveStabilizer > 0.05) {
+        const stepPx = session.preset.engineType === 'inker'
+          ? 0.35
+          : Math.max(0.35, session.preset.sizePx * session.preset.spacingRatio);
+        const drainSamples = StrokeEngine.drainStabilizer(
+          session.stabilizer,
+          stepPx,
+          taperMode,
+          session.preset.endTaperLength
+        );
+        if (drainSamples.length > 0) {
+          let drainDamage: Rect | null = null;
+          for (let i = 0; i < drainSamples.length; i++) {
+            const dabs = BrushEngine.buildDabsForSample(
+              drainSamples[i],
+              0,
+              session.preset,
+              session.color,
+              this._ctx.width,
+              this._ctx.height,
+              this._ctx.symmetryMode
+            );
+            const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
+            for (const dab of dabs) {
+              const dmg = BrushEngine.rasterizeDab(
+                session.scratchGrid,
+                dab,
+                this._ctx.width,
+                this._ctx.height,
+                activeLayer.alphaLock,
+                this._ctx.selection,
+                session.preset,
+                session.ledger,
+                session.scratchGrid,
+                session.baseLayerGrid,
+                effectivePaperColor
+              );
+              drainDamage = unionRect(drainDamage, dmg);
+              session.dabsCount++;
+            }
+          }
+          if (drainDamage) {
+            session.accumulatedDamage = unionRect(session.accumulatedDamage, drainDamage);
+            liftoffDamage = unionRect(liftoffDamage, drainDamage);
+          }
+        }
+      }
+
       // Commit pre-stroke snapshot to HistoryEngine only when the stroke is finalized
       this._ctx.history.pushSnapshot(
         `Stroke (${session.preset.defaultName})`,
         session.preStrokeSnapshot
       );
 
-      const useDirectCloneScratch =
-        session.preset.isEraser || activeLayer.alphaLock || session.preset.wetMix > 0.01;
+      // Notify material engine of stroke completion and clear transient StrokeInkLedger
+      const material = BrushMaterialFactory.getEngine(session.preset.engineType);
+      material.onEndStroke?.(session.preset, {
+        grid: session.scratchGrid,
+        canvasWidth: this._ctx.width,
+        canvasHeight: this._ctx.height,
+        alphaLock: activeLayer.alphaLock,
+        selection: this._ctx.selection,
+        ledger: session.ledger,
+        scratchGrid: session.scratchGrid,
+        baseGrid: session.baseLayerGrid,
+      });
+      session.ledger.clear();
+
+      const useDirectCloneScratch = isDirectCloneScratchSession(session.preset, activeLayer.alphaLock);
 
       if (useDirectCloneScratch) {
         session.scratchGrid.pruneEmptyTiles();
@@ -508,13 +960,15 @@ export class AladynPaintingEngineFacade {
       }
     }
 
-    const totalStrokeRasterMs = Math.max(0.05, session.accumulatedRasterMs + (performance.now() - t0));
+    const totalStrokeProcessingMs = Math.max(0, session.accumulatedProcessingMs + (performance.now() - t0));
     const dmg = session.accumulatedDamage;
     this._ctx.lastDamageRect = dmg;
     this._ctx.activeStroke = null;
 
-    EngineTelemetryCollector.recordStroke(session.dabsCount, totalStrokeRasterMs);
-    this.recompositeRegion(dmg, true);
+    EngineTelemetryCollector.recordStroke(session.dabsCount, totalStrokeProcessingMs);
+    if (liftoffDamage) {
+      this.recompositeRegion(liftoffDamage, true);
+    }
   }
 
   /**
@@ -569,14 +1023,29 @@ export class AladynPaintingEngineFacade {
 
   public recompositeRegion(dirtyRect: Rect | null, computeHash: boolean = true): void {
     const t0 = performance.now();
-    this._ctx.lastDamageRect = dirtyRect;
-    this._ctx.pendingBlitRect = unionRect(this._ctx.pendingBlitRect, dirtyRect);
+    // Snap dirty damage rect to 128x128 sparse tile boundaries to ensure integer tile compositing and eliminate fractional seam tears
+    const snappedDirtyRect = dirtyRect
+      ? {
+          x: Math.max(0, Math.floor(dirtyRect.x / 128) * 128),
+          y: Math.max(0, Math.floor(dirtyRect.y / 128) * 128),
+          width:
+            Math.min(this._ctx.width, Math.ceil((dirtyRect.x + dirtyRect.width) / 128) * 128) -
+            Math.max(0, Math.floor(dirtyRect.x / 128) * 128),
+          height:
+            Math.min(this._ctx.height, Math.ceil((dirtyRect.y + dirtyRect.height) / 128) * 128) -
+            Math.max(0, Math.floor(dirtyRect.y / 128) * 128),
+        }
+      : null;
+
+    this._ctx.lastDamageRect = snappedDirtyRect;
+    this._ctx.pendingBlitRect = unionRect(
+      this._ctx.pendingBlitRect,
+      snappedDirtyRect ?? { x: 0, y: 0, width: this._ctx.width, height: this._ctx.height }
+    );
     const session = this._ctx.activeStroke;
+    const targetLayer = session ? this._ctx.layerStack.getLayerByUid(session.targetLayerUid) : null;
     const useDirectCloneScratch =
-      session &&
-      (session.preset.isEraser ||
-        this._ctx.layerStack.getLayerByUid(session.targetLayerUid)?.alphaLock ||
-        session.preset.wetMix > 0.01);
+      session && isDirectCloneScratchSession(session.preset, !!targetLayer?.alphaLock);
 
     const layersForDisplay =
       session && useDirectCloneScratch
@@ -605,12 +1074,12 @@ export class AladynPaintingEngineFacade {
       this._ctx.height,
       this._ctx.colorSpace,
       this._ctx.compositedBuffer,
-      dirtyRect,
+      snappedDirtyRect,
       this._ctx.layerStack.paperTextureId,
       this._ctx.layerStack.paperTextureStrength
     );
 
-    const compMs = Math.max(0.05, performance.now() - t0);
+    const compMs = Math.max(0, performance.now() - t0);
     let totalTiles = 0;
     let totalBytes = 0;
     for (const l of this._ctx.layerStack.layers) {
@@ -957,9 +1426,9 @@ export class AladynPaintingEngineFacade {
   }
 
   public consumePendingDamageRect(): Rect | null {
-    const rect = this._ctx.pendingBlitRect;
+    const r = this._ctx.pendingBlitRect;
     this._ctx.pendingBlitRect = null;
-    return rect;
+    return r;
   }
 
   public getTelemetrySnapshot(): EngineTelemetrySnapshot {
@@ -1020,6 +1489,7 @@ export class AladynPaintingEngineFacade {
     const w = Math.max(16, Math.min(4096, Math.round(width)));
     const h = Math.max(16, Math.min(4096, Math.round(height)));
     this._ctx = new EngineDocumentContext(w, h);
+    this._ctx.pressureCalibration = this._globalPressureCalibration;
     this._ctx.hasOpenDocument = true;
     this._ctx.documentName = documentName.replace(/\.(png|lumen|jpg|jpeg|webp)$/i, '') || 'Imagem Importada';
     this._ctx.dpi = 300;
@@ -1104,6 +1574,17 @@ export class AladynPaintingEngineFacade {
     }
 
     return { width: dstW, height: dstH, buffer: scaledBuffer };
+  }
+
+  public getPressureCalibration(): PressureCalibrationSpec {
+    return this._globalPressureCalibration.toSpec();
+  }
+
+  public setPressureCalibration(floor: number, ceiling: number, gamma: number): void {
+    this._globalPressureCalibration = new PressureCalibration(floor, ceiling, gamma);
+    if (this._ctx) {
+      this._ctx.pressureCalibration = this._globalPressureCalibration;
+    }
   }
 
   public static getBuiltinTextures() {

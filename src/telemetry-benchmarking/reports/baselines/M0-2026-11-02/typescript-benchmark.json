@@ -1,0 +1,213 @@
+{
+  "schema": "aladyn-m0-runtime-benchmark/1.0",
+  "capturedUtc": "2026-11-02T13:17:06.161Z",
+  "workload": {
+    "id": "technical-spiral-stroke-120",
+    "description": "Deterministic 120-sample G-Pen spiral stroke",
+    "canvasWidth": 1024,
+    "canvasHeight": 768,
+    "warmupIterations": 2,
+    "measuredIterations": 10,
+    "strokeSamples": 120
+  },
+  "runtime": {
+    "selected": "typescript-fallback",
+    "isWasmAccelerated": false,
+    "node": "v24.16.0",
+    "platform": "win32",
+    "architecture": "x64"
+  },
+  "artifacts": {
+    "width": 1024,
+    "height": 768,
+    "bytesRgba": 3145728,
+    "bytesPng": 13121,
+    "rgbaFile": "typescript-golden.rgba",
+    "pngFile": "typescript-golden.png",
+    "rgbaSha256": "91f0f4b571562c87506ca5aa2d125fac09d861b6b567568fd3edfecee1d620bb",
+    "pngSha256": "d23b776ebf371420c296a5a9c642388b8ed3c30d721fa41104548e7d99f60feb"
+  },
+  "statistics": {
+    "wallMs": {
+      "min": 23.7431,
+      "median": 24.4959,
+      "p95": 26.0323,
+      "max": 26.6404
+    },
+    "engineStrokeMs": {
+      "min": 4.71,
+      "median": 5.3475,
+      "p95": 5.7985,
+      "max": 6.033
+    },
+    "averageMsPerDab": {
+      "min": 0.0021,
+      "median": 0.00245,
+      "p95": 0.00261,
+      "max": 0.0027
+    },
+    "compositingMs": {
+      "min": 0.198,
+      "median": 0.2015,
+      "p95": 0.2136,
+      "max": 0.219
+    },
+    "deterministicHashes": [
+      "46cfaa28"
+    ],
+    "allHashesIdentical": true,
+    "allGatesPassed": true
+  },
+  "samples": [
+    {
+      "iteration": 1,
+      "phase": "warmup",
+      "wallMs": 49.4307,
+      "engineStrokeMs": 13.688,
+      "averageMsPerDab": 0.0062,
+      "compositingMs": 1.064,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 2,
+      "phase": "warmup",
+      "wallMs": 30.7996,
+      "engineStrokeMs": 7.497,
+      "averageMsPerDab": 0.0034,
+      "compositingMs": 0.197,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 3,
+      "phase": "measured",
+      "wallMs": 26.6404,
+      "engineStrokeMs": 6.033,
+      "averageMsPerDab": 0.0027,
+      "compositingMs": 0.198,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 4,
+      "phase": "measured",
+      "wallMs": 24.8778,
+      "engineStrokeMs": 5.512,
+      "averageMsPerDab": 0.0025,
+      "compositingMs": 0.219,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 5,
+      "phase": "measured",
+      "wallMs": 25.289,
+      "engineStrokeMs": 5.422,
+      "averageMsPerDab": 0.0025,
+      "compositingMs": 0.205,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 6,
+      "phase": "measured",
+      "wallMs": 25.0775,
+      "engineStrokeMs": 5.271,
+      "averageMsPerDab": 0.0024,
+      "compositingMs": 0.198,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 7,
+      "phase": "measured",
+      "wallMs": 24.4338,
+      "engineStrokeMs": 5.276,
+      "averageMsPerDab": 0.0024,
+      "compositingMs": 0.205,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 8,
+      "phase": "measured",
+      "wallMs": 23.7652,
+      "engineStrokeMs": 5.093,
+      "averageMsPerDab": 0.0023,
+      "compositingMs": 0.198,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 9,
+      "phase": "measured",
+      "wallMs": 24.558,
+      "engineStrokeMs": 5.472,
+      "averageMsPerDab": 0.0025,
+      "compositingMs": 0.203,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 10,
+      "phase": "measured",
+      "wallMs": 23.986,
+      "engineStrokeMs": 4.71,
+      "averageMsPerDab": 0.0021,
+      "compositingMs": 0.2,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 11,
+      "phase": "measured",
+      "wallMs": 23.7431,
+      "engineStrokeMs": 4.873,
+      "averageMsPerDab": 0.0022,
+      "compositingMs": 0.207,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    },
+    {
+      "iteration": 12,
+      "phase": "measured",
+      "wallMs": 24.2622,
+      "engineStrokeMs": 5.419,
+      "averageMsPerDab": 0.0025,
+      "compositingMs": 0.2,
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "pixelHash": "46cfaa28",
+      "gatePass": true
+    }
+  ],
+  "limitations": [
+    "This is the TypeScript bridge runtime selected by EngineBridgeClient in a fresh Node process.",
+    "It does not measure Rust/WASM or the Tauri native host.",
+    "Cold process startup is excluded; two in-process warmups precede ten measured runs.",
+    "Results are specific to the captured host and are not cross-machine performance claims."
+  ]
+}

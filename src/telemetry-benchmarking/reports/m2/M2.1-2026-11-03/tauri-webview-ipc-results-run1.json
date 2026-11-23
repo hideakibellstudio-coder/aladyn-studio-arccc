@@ -1,0 +1,2019 @@
+{
+  "capturedAt": "2026-11-03T03:52:25.181Z",
+  "environment": {
+    "devicePixelRatio": 1,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0",
+    "userAgentData": "Windows",
+    "webViewViewport": {
+      "height": 900,
+      "width": 1440
+    }
+  },
+  "limitations": [
+    "Executed in the actual packaged Tauri WebView session; host IPC is real Tauri invoke, not a simulated transport.",
+    "Native batch uses one invoke for 120 samples; per-sample mode uses 121 sequential invokes including down/up.",
+    "Pixel readback measures the IPC response transfer of a copied 3 MiB RGBA buffer; this probe does not upload those pixels to WebGL.",
+    "The existing production UI event handlers are not redirected to these temporary commands; no cutover is performed."
+  ],
+  "nativeBatch": {
+    "finalMetrics": {
+      "activeTiles": 7,
+      "hasOpenDocument": true,
+      "height": 768,
+      "telemetry": {
+        "activeTilesCount": 7,
+        "allocatedMemoryKiB": 448,
+        "avgMsPerDab": 0.002433,
+        "canvasPixelHash": "04875c77",
+        "cowDetachments": 0,
+        "lastCompositingMs": 0.0895,
+        "lastStrokeMs": 5.3615,
+        "totalDabs": 2203,
+        "totalStrokes": 1
+      },
+      "width": 1024
+    },
+    "hostCoreWallMs": {
+      "max": 23.7792,
+      "median": 13.71715,
+      "min": 13.224,
+      "p95": 20.18972999999999,
+      "samples": 10
+    },
+    "ipcRequestsPerStroke": 1,
+    "samples": [
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 14.9957,
+        "iteration": 1,
+        "phase": "warmup",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002691,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0957,
+          "lastStrokeMs": 5.9295,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 35.29999999701977
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 15.0492,
+        "iteration": 2,
+        "phase": "warmup",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002716,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0909,
+          "lastStrokeMs": 5.9838,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 20.700000002980232
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.224,
+        "iteration": 3,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002375,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0922,
+          "lastStrokeMs": 5.2326,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 17.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.7221,
+        "iteration": 4,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002542,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.1068,
+          "lastStrokeMs": 5.6016,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 18.19999999552965
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.499,
+        "iteration": 5,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.00247,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0952,
+          "lastStrokeMs": 5.4431,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 17.900000005960464
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 23.7792,
+        "iteration": 6,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.004293,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.1645,
+          "lastStrokeMs": 9.4594,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 28.099999994039536
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 15.0849,
+        "iteration": 7,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002763,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.1014,
+          "lastStrokeMs": 6.0884,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 21.200000002980232
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 15.8026,
+        "iteration": 8,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002919,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.1505,
+          "lastStrokeMs": 6.4327,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 20.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 14.8029,
+        "iteration": 9,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002709,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0919,
+          "lastStrokeMs": 5.9696,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 18.600000001490116
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.7122,
+        "iteration": 10,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002508,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0925,
+          "lastStrokeMs": 5.5273,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 17.100000001490116
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.5029,
+        "iteration": 11,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002447,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.095,
+          "lastStrokeMs": 5.3911,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 17.299999997019768
+      },
+      {
+        "activeTiles": 7,
+        "hostCoreWallMs": 13.2417,
+        "iteration": 12,
+        "phase": "measured",
+        "telemetry": {
+          "activeTilesCount": 7,
+          "allocatedMemoryKiB": 448,
+          "avgMsPerDab": 0.002433,
+          "canvasPixelHash": "04875c77",
+          "cowDetachments": 0,
+          "lastCompositingMs": 0.0895,
+          "lastStrokeMs": 5.3615,
+          "totalDabs": 2203,
+          "totalStrokes": 1
+        },
+        "webviewRoundTripWallMs": 17.700000002980232
+      }
+    ],
+    "webviewRoundTripWallMs": {
+      "max": 28.099999994039536,
+      "median": 18.050000000745055,
+      "min": 17.100000001490116,
+      "p95": 24.99499999806284,
+      "samples": 10
+    }
+  },
+  "nativeChunkedIpc": [
+    {
+      "batchSize": 2,
+      "ipcRequestsPerStroke": 60,
+      "samples": [
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002774,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1044,
+              "lastStrokeMs": 6.1126,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 1,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 14.914800000000003,
+          "webviewRoundTripWallMs": 120.39999999850988
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002638,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0957,
+              "lastStrokeMs": 5.8129,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 2,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 14.3162,
+          "webviewRoundTripWallMs": 111.30000000447036
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002583,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0994,
+              "lastStrokeMs": 5.6917,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 3,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.0812,
+          "webviewRoundTripWallMs": 106
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002711,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0961,
+              "lastStrokeMs": 5.9732,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 4,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.6728,
+          "webviewRoundTripWallMs": 115.59999999403954
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002644,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0965,
+              "lastStrokeMs": 5.8269,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 5,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.454499999999996,
+          "webviewRoundTripWallMs": 114.5
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002715,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0995,
+              "lastStrokeMs": 5.9815,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 6,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.646099999999995,
+          "webviewRoundTripWallMs": 119.80000000447036
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002939,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1129,
+              "lastStrokeMs": 6.4752,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 7,
+          "phase": "measured",
+          "summedHostCoreWallMs": 15.7304,
+          "webviewRoundTripWallMs": 147.60000000149012
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00294,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0995,
+              "lastStrokeMs": 6.4774,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 8,
+          "phase": "measured",
+          "summedHostCoreWallMs": 16.1881,
+          "webviewRoundTripWallMs": 139.69999999552965
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002963,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1005,
+              "lastStrokeMs": 6.5276,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 9,
+          "phase": "measured",
+          "summedHostCoreWallMs": 16.024800000000003,
+          "webviewRoundTripWallMs": 143.60000000149012
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.003165,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1277,
+              "lastStrokeMs": 6.9737,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 10,
+          "phase": "measured",
+          "summedHostCoreWallMs": 17.210499999999996,
+          "webviewRoundTripWallMs": 163.29999999701977
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002874,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1532,
+              "lastStrokeMs": 6.3332,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 11,
+          "phase": "measured",
+          "summedHostCoreWallMs": 15.9073,
+          "webviewRoundTripWallMs": 147.20000000298023
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002637,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0952,
+              "lastStrokeMs": 5.8113,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 60,
+          "iteration": 12,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.64,
+          "webviewRoundTripWallMs": 127.39999999850988
+        }
+      ],
+      "summedHostCoreWallMs": {
+        "max": 17.210499999999996,
+        "median": 15.2016,
+        "min": 14.0812,
+        "p95": 16.750419999999995,
+        "samples": 10
+      },
+      "webviewRoundTripWallMs": {
+        "max": 163.29999999701977,
+        "median": 133.54999999701977,
+        "min": 106,
+        "p95": 156.2349999990314,
+        "samples": 10
+      }
+    },
+    {
+      "batchSize": 4,
+      "ipcRequestsPerStroke": 30,
+      "samples": [
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002513,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0932,
+              "lastStrokeMs": 5.5381,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 1,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 13.8083,
+          "webviewRoundTripWallMs": 68.79999999701977
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002824,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1886,
+              "lastStrokeMs": 6.2219,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 2,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 15.4098,
+          "webviewRoundTripWallMs": 81.70000000298023
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002755,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0934,
+              "lastStrokeMs": 6.0694,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 3,
+          "phase": "measured",
+          "summedHostCoreWallMs": 15.345200000000002,
+          "webviewRoundTripWallMs": 94
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002443,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0926,
+              "lastStrokeMs": 5.3827,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 4,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.3707,
+          "webviewRoundTripWallMs": 61.39999999850989
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00246,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0952,
+              "lastStrokeMs": 5.4204,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 5,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.473400000000002,
+          "webviewRoundTripWallMs": 61.70000000298023
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002475,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0934,
+              "lastStrokeMs": 5.4533,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 6,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.5547,
+          "webviewRoundTripWallMs": 63.79999999701977
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002469,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.092,
+              "lastStrokeMs": 5.4402,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 7,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.6656,
+          "webviewRoundTripWallMs": 65.80000000447035
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002461,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0912,
+              "lastStrokeMs": 5.4233,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 8,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.3166,
+          "webviewRoundTripWallMs": 56.19999999552965
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002418,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0941,
+              "lastStrokeMs": 5.3279,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 9,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.2815,
+          "webviewRoundTripWallMs": 56.10000000149011
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002481,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0953,
+              "lastStrokeMs": 5.4668,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 10,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.415999999999997,
+          "webviewRoundTripWallMs": 55.29999999701977
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002792,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1511,
+              "lastStrokeMs": 6.1519,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 11,
+          "phase": "measured",
+          "summedHostCoreWallMs": 15.284100000000002,
+          "webviewRoundTripWallMs": 71.30000000447035
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002491,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0943,
+              "lastStrokeMs": 5.4891,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 30,
+          "iteration": 12,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.7048,
+          "webviewRoundTripWallMs": 64.89999999850988
+        }
+      ],
+      "summedHostCoreWallMs": {
+        "max": 15.345200000000002,
+        "median": 13.51405,
+        "min": 13.2815,
+        "p95": 15.317705000000002,
+        "samples": 10
+      },
+      "webviewRoundTripWallMs": {
+        "max": 94,
+        "median": 62.75,
+        "min": 55.29999999701977,
+        "p95": 83.78500000201163,
+        "samples": 10
+      }
+    },
+    {
+      "batchSize": 8,
+      "ipcRequestsPerStroke": 15,
+      "samples": [
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002419,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0937,
+              "lastStrokeMs": 5.3308,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 1,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 13.3788,
+          "webviewRoundTripWallMs": 39.5
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002407,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0919,
+              "lastStrokeMs": 5.3037,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 2,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 13.1734,
+          "webviewRoundTripWallMs": 37.20000000298023
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002536,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0925,
+              "lastStrokeMs": 5.5871,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 3,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.8997,
+          "webviewRoundTripWallMs": 44.89999999850989
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002388,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0908,
+              "lastStrokeMs": 5.2621,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 4,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.1865,
+          "webviewRoundTripWallMs": 37.60000000149011
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002394,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0912,
+              "lastStrokeMs": 5.274,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 5,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.047200000000002,
+          "webviewRoundTripWallMs": 34.69999999552965
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002395,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0941,
+              "lastStrokeMs": 5.2776,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 6,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.1165,
+          "webviewRoundTripWallMs": 36
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002372,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0923,
+              "lastStrokeMs": 5.2258,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 7,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.064899999999998,
+          "webviewRoundTripWallMs": 34.600000001490116
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002403,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0912,
+              "lastStrokeMs": 5.2954,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 8,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.1865,
+          "webviewRoundTripWallMs": 35.899999998509884
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00242,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0915,
+              "lastStrokeMs": 5.3331,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 9,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.107400000000002,
+          "webviewRoundTripWallMs": 34.5
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002417,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0942,
+              "lastStrokeMs": 5.3258,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 10,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.2998,
+          "webviewRoundTripWallMs": 36.60000000149011
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002408,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0906,
+              "lastStrokeMs": 5.3049,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 11,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.1278,
+          "webviewRoundTripWallMs": 36.10000000149011
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002405,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0921,
+              "lastStrokeMs": 5.3004,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 15,
+          "iteration": 12,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.2376,
+          "webviewRoundTripWallMs": 35.29999999701977
+        }
+      ],
+      "summedHostCoreWallMs": {
+        "max": 13.8997,
+        "median": 13.157149999999998,
+        "min": 13.047200000000002,
+        "p95": 13.629745,
+        "samples": 10
+      },
+      "webviewRoundTripWallMs": {
+        "max": 44.89999999850989,
+        "median": 35.94999999925494,
+        "min": 34.5,
+        "p95": 41.61499999985098,
+        "samples": 10
+      }
+    },
+    {
+      "batchSize": 16,
+      "ipcRequestsPerStroke": 8,
+      "samples": [
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002384,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0927,
+              "lastStrokeMs": 5.2524,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 1,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 13.0105,
+          "webviewRoundTripWallMs": 25.100000001490116
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002356,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0925,
+              "lastStrokeMs": 5.1924,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 2,
+          "phase": "warmup",
+          "summedHostCoreWallMs": 13.0686,
+          "webviewRoundTripWallMs": 26.899999998509884
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002349,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0984,
+              "lastStrokeMs": 5.1755,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 3,
+          "phase": "measured",
+          "summedHostCoreWallMs": 12.9707,
+          "webviewRoundTripWallMs": 26
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002457,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1346,
+              "lastStrokeMs": 5.4129,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 4,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.523700000000002,
+          "webviewRoundTripWallMs": 29.100000001490116
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00253,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0925,
+              "lastStrokeMs": 5.5741,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 5,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.7008,
+          "webviewRoundTripWallMs": 29.5
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002387,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0944,
+              "lastStrokeMs": 5.2586,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 6,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.0669,
+          "webviewRoundTripWallMs": 25.399999998509884
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002378,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0895,
+              "lastStrokeMs": 5.2408,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 7,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.1435,
+          "webviewRoundTripWallMs": 27.600000001490116
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00237,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0916,
+              "lastStrokeMs": 5.2217,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 8,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.0892,
+          "webviewRoundTripWallMs": 26.799999997019768
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002382,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.099,
+              "lastStrokeMs": 5.2495,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 9,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.139499999999998,
+          "webviewRoundTripWallMs": 28.400000005960464
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00237,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1208,
+              "lastStrokeMs": 5.2219,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 10,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.0547,
+          "webviewRoundTripWallMs": 27.19999999552965
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.002394,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.0946,
+              "lastStrokeMs": 5.2741,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 11,
+          "phase": "measured",
+          "summedHostCoreWallMs": 13.2191,
+          "webviewRoundTripWallMs": 50.10000000149011
+        },
+        {
+          "finalMetrics": {
+            "activeTiles": 7,
+            "hasOpenDocument": true,
+            "height": 768,
+            "telemetry": {
+              "activeTilesCount": 7,
+              "allocatedMemoryKiB": 448,
+              "avgMsPerDab": 0.00252,
+              "canvasPixelHash": "04875c77",
+              "cowDetachments": 0,
+              "lastCompositingMs": 0.1006,
+              "lastStrokeMs": 5.5534,
+              "totalDabs": 2203,
+              "totalStrokes": 1
+            },
+            "width": 1024
+          },
+          "ipcRequests": 8,
+          "iteration": 12,
+          "phase": "measured",
+          "summedHostCoreWallMs": 14.9042,
+          "webviewRoundTripWallMs": 35.20000000298023
+        }
+      ],
+      "summedHostCoreWallMs": {
+        "max": 14.9042,
+        "median": 13.1415,
+        "min": 12.9707,
+        "p95": 14.362669999999998,
+        "samples": 10
+      },
+      "webviewRoundTripWallMs": {
+        "max": 50.10000000149011,
+        "median": 28.00000000372529,
+        "min": 25.399999998509884,
+        "p95": 43.39500000216065,
+        "samples": 10
+      }
+    }
+  ],
+  "nativePerSampleIpc": {
+    "ipcRequestsPerStroke": 121,
+    "samples": [
+      {
+        "ipcRequests": 121,
+        "iteration": 1,
+        "phase": "warmup",
+        "webviewRoundTripWallMs": 193.60000000149012
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 2,
+        "phase": "warmup",
+        "webviewRoundTripWallMs": 196.89999999850988
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 3,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 233.5
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 4,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 191.5999999940395
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 5,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 165
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 6,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 203.89999999850988
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 7,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 206.10000000149012
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 8,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 241.60000000149012
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 9,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 234.10000000149012
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 10,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 213.60000000149012
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 11,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 205.80000000447035
+      },
+      {
+        "ipcRequests": 121,
+        "iteration": 12,
+        "phase": "measured",
+        "webviewRoundTripWallMs": 256.3999999985099
+      }
+    ],
+    "webviewRoundTripWallMs": {
+      "max": 256.3999999985099,
+      "median": 209.85000000149012,
+      "min": 165,
+      "p95": 249.73999999985097,
+      "samples": 10
+    }
+  },
+  "nativeReadback": {
+    "calculatedPixelHash": "04875c77",
+    "hostMetrics": {
+      "activeTiles": 7,
+      "hasOpenDocument": true,
+      "height": 768,
+      "telemetry": {
+        "activeTilesCount": 7,
+        "allocatedMemoryKiB": 448,
+        "avgMsPerDab": 0.00252,
+        "canvasPixelHash": "04875c77",
+        "cowDetachments": 0,
+        "lastCompositingMs": 0.1006,
+        "lastStrokeMs": 5.5534,
+        "totalDabs": 2203,
+        "totalStrokes": 1
+      },
+      "width": 1024
+    },
+    "metricsRoundTripMs": {
+      "max": 3.299999997019768,
+      "median": 1.7000000029802322,
+      "min": 1.399999998509884,
+      "p95": 2.714999998360871,
+      "samples": 10
+    },
+    "pixelBufferRoundTripMs": {
+      "max": 31.200000002980232,
+      "median": 28.900000002235178,
+      "min": 26.5,
+      "p95": 31.15500000230968,
+      "samples": 10
+    },
+    "rgbaBytes": 3145728,
+    "rgbaSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+  },
+  "pixelParity": {
+    "differingBytes": 0,
+    "differingPixels": 0,
+    "exactByteParity": true,
+    "lengthsEqual": true,
+    "maxChannelDelta": 0,
+    "nativeBytes": 3145728,
+    "nativeSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+    "wasmBytes": 3145728,
+    "wasmSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+  },
+  "productionUiSingleton": {
+    "allGatesPassed": true,
+    "allHashesIdentical": true,
+    "engineStrokeMs": {
+      "max": 6.5,
+      "median": 5.6,
+      "min": 4.1,
+      "p95": 6.41,
+      "samples": 10
+    },
+    "final": {
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "calculatedPixelHash": "04875c77",
+      "pixelHash": "04875c77",
+      "rgbaBytes": 3145728,
+      "rgbaSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+    },
+    "runtimeAtSingletonConstruction": "typescript-fallback",
+    "samples": [
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 1,
+        "engineStrokeMs": 14.3,
+        "iteration": 1,
+        "judgePassed": true,
+        "phase": "warmup",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 48.39999999850989
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 6.7,
+        "iteration": 2,
+        "judgePassed": true,
+        "phase": "warmup",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 28.5
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 5.8,
+        "iteration": 3,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 21.200000002980232
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 4.1,
+        "iteration": 4,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 18.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 5.1,
+        "iteration": 5,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 19.5
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.1,
+        "engineStrokeMs": 5.5,
+        "iteration": 6,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 18.69999999552965
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.1,
+        "engineStrokeMs": 5.7,
+        "iteration": 7,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 22.100000001490116
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.3,
+        "engineStrokeMs": 5.9,
+        "iteration": 8,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 20.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.4,
+        "engineStrokeMs": 6.3,
+        "iteration": 9,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 23.80000000447035
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 6.5,
+        "iteration": 10,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 23.799999997019768
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.1,
+        "engineStrokeMs": 5.5,
+        "iteration": 11,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 19.700000002980232
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 4.6,
+        "iteration": 12,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 20.799999997019768
+      }
+    ],
+    "wallMs": {
+      "max": 23.80000000447035,
+      "median": 20.599999997764822,
+      "min": 18.399999998509884,
+      "p95": 23.80000000111759,
+      "samples": 10
+    },
+    "wasmMemoryAvailableAtSingletonProbeStart": false
+  },
+  "schema": "aladyn.m2.1-tauri-webview-ipc/1.0",
+  "singletonVsWasmParity": {
+    "differingBytes": 0,
+    "differingPixels": 0,
+    "exactByteParity": true,
+    "maxChannelDelta": 0,
+    "singletonBytes": 3145728,
+    "singletonSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc",
+    "wasmBytes": 3145728,
+    "wasmSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+  },
+  "success": true,
+  "uiHostOwnershipSnapshot": {
+    "freshProbeBridgeRuntime": "rust-wasm",
+    "hostHasOpenDocument": true,
+    "hostRuntime": "native-rust-appstate",
+    "singletonCreatedBeforeWasmInitialization": true,
+    "studioBridgeHasOpenDocument": false,
+    "studioBridgeRuntime": "typescript-fallback",
+    "wasmModuleMemoryAvailableAfterInitialization": true
+  },
+  "wasmWebView": {
+    "available": true,
+    "final": {
+      "activeTiles": 7,
+      "allocatedKiB": 448,
+      "calculatedPixelHash": "04875c77",
+      "pixelHash": "04875c77",
+      "rgbaBytes": 3145728,
+      "rgbaSha256": "e9079d4312a5cf7df965070cd7e8b3e799dc2e1dc0d17f7ada2ef49ef9fe62dc"
+    },
+    "initializationWaitMs": 63.80000000447035,
+    "isWasmAccelerated": true,
+    "samples": [
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 8.3,
+        "iteration": 1,
+        "judgePassed": true,
+        "phase": "warmup",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 21.799999997019768
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.5,
+        "engineStrokeMs": 13.6,
+        "iteration": 2,
+        "judgePassed": true,
+        "phase": "warmup",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 37.10000000149011
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 10.7,
+        "iteration": 3,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 31.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.3,
+        "engineStrokeMs": 8.4,
+        "iteration": 4,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 24.5
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.3,
+        "engineStrokeMs": 10,
+        "iteration": 5,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 26.299999997019768
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 7.4,
+        "iteration": 6,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 19.80000000447035
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 8.8,
+        "iteration": 7,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 22.899999998509884
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.1,
+        "engineStrokeMs": 8.5,
+        "iteration": 8,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 20.100000001490116
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.3,
+        "engineStrokeMs": 8.5,
+        "iteration": 9,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 27.099999994039536
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.2,
+        "engineStrokeMs": 7.2,
+        "iteration": 10,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 21.399999998509884
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.1,
+        "engineStrokeMs": 8.4,
+        "iteration": 11,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 22.100000001490116
+      },
+      {
+        "activeTiles": 7,
+        "allocatedKiB": 448,
+        "compositingMs": 0.3,
+        "engineStrokeMs": 7.4,
+        "iteration": 12,
+        "judgePassed": true,
+        "phase": "measured",
+        "pixelHash": "04875c77",
+        "totalDabsDelta": 2203,
+        "wallMs": 20.600000001490116
+      }
+    ],
+    "selectedRuntime": "rust-wasm",
+    "wallMs": {
+      "max": 31.399999998509884,
+      "median": 22.5,
+      "min": 19.80000000447035,
+      "p95": 29.46499999649822,
+      "samples": 10
+    }
+  },
+  "workload": {
+    "canvasHeight": 768,
+    "canvasWidth": 1024,
+    "colorRgba": [
+      217,
+      83,
+      79,
+      255
+    ],
+    "id": "technical-spiral-stroke-120",
+    "measuredIterations": 10,
+    "presetId": "g-pen-ink",
+    "strokeSamples": 120,
+    "warmupIterations": 2
+  },
+  "initializationEvidence": {
+    "singletonRuntimeAtModuleEvaluation": "typescript-fallback",
+    "wasmMemoryAvailableAtSingletonProbeStart": false,
+    "wasmInitializationWaitMs": 63.80000000447035,
+    "wasmMemoryAvailableAfterWait": true,
+    "conclusion": "Production bridge singleton was created before WASM memory became available; a new bridge after WASM initialization selected rust-wasm."
+  }
+}

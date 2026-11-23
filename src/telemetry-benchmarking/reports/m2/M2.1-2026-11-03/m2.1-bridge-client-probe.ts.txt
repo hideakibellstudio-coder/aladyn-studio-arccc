@@ -1,0 +1,655 @@
+/**
+ * ARCcC Pillar 2 - UI Infrastructure: Bridge Client Singleton & Hook
+ * Rule 15.4: Single exit point from UI (Pillar 2) to Bridge (Pillar 3).
+ * UI components never import from `src/engine` directly.
+ */
+
+import { useEffect, useState } from 'react';
+import { getWasmMemory } from '../../../engine-wasm/aladyn_engine.js';
+import {
+  ARCCC_MODULE_CATALOG,
+  ColorEngine,
+  EngineBridgeClient,
+  StudioStateSnapshot,
+} from '../../../bridge';
+import {
+  PracticalFlowExecutionReport,
+  PracticalSimulationCommand,
+  mcpExecutePracticalFlow,
+} from '../../../mcp-practical-vision';
+import {
+  PERFORMANCE_BASELINE,
+  TelemetryBenchmarkJudge,
+  TelemetryJudgeVerdict,
+} from '../../../telemetry-benchmarking';
+
+// Studio UI starts with no document open (startWithOpenDocument = false)
+export const studioBridgeInstance = new EngineBridgeClient(1024, 768, false, false);
+
+if (typeof window !== 'undefined') {
+  (window as any).__STUDIO_BRIDGE__ = studioBridgeInstance;
+}
+
+export function useStudioBridge(): {
+  snapshot: StudioStateSnapshot;
+  bridge: EngineBridgeClient;
+} {
+  const [snapshot, setSnapshot] = useState<StudioStateSnapshot>(() =>
+    studioBridgeInstance.getSnapshot()
+  );
+
+  useEffect(() => {
+    return studioBridgeInstance.subscribe(() => {
+      setSnapshot(studioBridgeInstance.getSnapshot());
+    });
+  }, []);
+
+  return {
+    snapshot,
+    bridge: studioBridgeInstance,
+  };
+}
+
+export {
+  ARCCC_MODULE_CATALOG,
+  ColorEngine,
+  PERFORMANCE_BASELINE,
+  TelemetryBenchmarkJudge,
+  mcpExecutePracticalFlow,
+};
+export type {
+  PracticalFlowExecutionReport,
+  PracticalSimulationCommand,
+  TelemetryJudgeVerdict,
+};
+export * from '../../../bridge';
+
+// -----------------------------------------------------------------------------
+// TEMPORARY M2.1 Tauri IPC benchmark probe.
+// Removed after the measurement; this does not route production UI input.
+// -----------------------------------------------------------------------------
+type M2IpcProbeWindow = Window & {
+  __TAURI_INTERNALS__?: {
+    invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+  };
+  __M2_1_IPC_PROBE_STARTED__?: boolean;
+  __M2_1_IPC_REPORT__?: Record<string, unknown>;
+};
+
+type M2IpcPointerSample = {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX: number;
+  tiltY: number;
+  timestampMs: number;
+};
+
+function m2IpcCreateSamples(): M2IpcPointerSample[] {
+  const samples: M2IpcPointerSample[] = [];
+  const centerX = 512;
+  const centerY = 384;
+  const count = 120;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const angle = t * Math.PI * 4;
+    const radius = 20 + t * 140;
+    samples.push({
+      x: centerX + Math.cos(angle) * radius,
+      y: centerY + Math.sin(angle) * radius,
+      pressure: 0.35 + 0.6 * Math.sin(t * Math.PI),
+      tiltX: 0,
+      tiltY: 0,
+      timestampMs: i * 8,
+    });
+  }
+
+  return samples;
+}
+
+function m2IpcPercentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  const index = (sorted.length - 1) * p;
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  if (lower === upper) return sorted[lower];
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+}
+
+function m2IpcStats(values: number[]) {
+  return {
+    min: Math.min(...values),
+    median: m2IpcPercentile(values, 0.5),
+    p95: m2IpcPercentile(values, 0.95),
+    max: Math.max(...values),
+    samples: values.length,
+  };
+}
+
+function m2IpcAsBytes(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value);
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView;
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  if (Array.isArray(value)) {
+    return Uint8Array.from(value as number[]);
+  }
+  const possible = value as { data?: unknown; buffer?: unknown } | null;
+  if (possible && possible.data !== undefined) return m2IpcAsBytes(possible.data);
+  if (possible && possible.buffer !== undefined) return m2IpcAsBytes(possible.buffer);
+  throw new TypeError('Tauri binary response could not be converted to Uint8Array.');
+}
+
+function m2IpcFnv1a(buffer: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  const stride = buffer.length > 1048576 ? Math.floor(buffer.length / 262144) : 1;
+  for (let i = 0; i < buffer.length; i += stride) {
+    hash ^= buffer[i];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+async function m2IpcSha256(buffer: Uint8Array): Promise<string> {
+  const digest = await window.crypto.subtle.digest(
+    'SHA-256',
+    buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function runM2TauriIpcProbe(
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
+): Promise<void> {
+  const output: Record<string, unknown> = {
+    schema: 'aladyn.m2.1-tauri-webview-ipc/1.0',
+    capturedAt: new Date().toISOString(),
+    environment: {
+      userAgent: navigator.userAgent,
+      devicePixelRatio: window.devicePixelRatio,
+      webViewViewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      },
+      userAgentData: (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? null,
+    },
+    workload: {
+      id: 'technical-spiral-stroke-120',
+      canvasWidth: 1024,
+      canvasHeight: 768,
+      warmupIterations: 2,
+      measuredIterations: 10,
+      strokeSamples: 120,
+      presetId: 'g-pen-ink',
+      colorRgba: [217, 83, 79, 255],
+    },
+  };
+
+  try {
+    const samples = m2IpcCreateSamples();
+    const warmups = 2;
+    const measured = 10;
+
+    // A0 — Benchmark the actual production singleton exactly as the UI created it at module evaluation.
+    const singletonRuntime = studioBridgeInstance.isWasmAccelerated ? 'rust-wasm' : 'typescript-fallback';
+    const singletonTimes: number[] = [];
+    const singletonStrokeTimes: number[] = [];
+    const singletonSamples: Record<string, unknown>[] = [];
+    let finalSingletonPixels = new Uint8Array();
+    let singletonFinalMetrics: ReturnType<typeof studioBridgeInstance.getSnapshot> | null = null;
+
+    for (let iteration = 0; iteration < warmups + measured; iteration++) {
+      studioBridgeInstance.createDocument({
+        name: 'M2.1 Core Runtime Benchmark',
+        width: 1024,
+        height: 768,
+        dpi: 300,
+        seedStarterArtwork: false,
+      });
+      const before = studioBridgeInstance.getSnapshot().telemetry;
+      const started = performance.now();
+      const flow = mcpExecutePracticalFlow(
+        studioBridgeInstance,
+        'src/engine',
+        'simulate-120-sample-spiral-stroke'
+      );
+      const wallMs = performance.now() - started;
+      const snapshot = studioBridgeInstance.getSnapshot();
+      singletonSamples.push({
+        iteration: iteration + 1,
+        phase: iteration < warmups ? 'warmup' : 'measured',
+        wallMs,
+        engineStrokeMs: snapshot.telemetry.lastStrokeMs,
+        compositingMs: snapshot.telemetry.lastCompositingMs,
+        totalDabsDelta: snapshot.telemetry.totalDabs - before.totalDabs,
+        activeTiles: snapshot.activeTiles.length,
+        allocatedKiB: snapshot.telemetry.allocatedMemoryKiB,
+        pixelHash: snapshot.telemetry.canvasPixelHash,
+        judgePassed: flow.judgeVerdict.allGatesPassed,
+      });
+      if (iteration >= warmups) {
+        singletonTimes.push(wallMs);
+        singletonStrokeTimes.push(snapshot.telemetry.lastStrokeMs);
+      }
+      if (iteration === warmups + measured - 1) {
+        finalSingletonPixels = Uint8Array.from(studioBridgeInstance.getCompositedPixels());
+        singletonFinalMetrics = snapshot;
+      }
+    }
+
+    const singletonResult = {
+      runtimeAtSingletonConstruction: singletonRuntime,
+      wasmMemoryAvailableAfterModuleInitialization: Boolean(getWasmMemory()),
+      wallMs: m2IpcStats(singletonTimes),
+      engineStrokeMs: m2IpcStats(singletonStrokeTimes),
+      samples: singletonSamples,
+      final: singletonFinalMetrics ? {
+        pixelHash: singletonFinalMetrics.telemetry.canvasPixelHash,
+        calculatedPixelHash: m2IpcFnv1a(finalSingletonPixels),
+        rgbaBytes: finalSingletonPixels.byteLength,
+        rgbaSha256: await m2IpcSha256(finalSingletonPixels),
+        activeTiles: singletonFinalMetrics.activeTiles.length,
+        allocatedKiB: singletonFinalMetrics.telemetry.allocatedMemoryKiB,
+      } : null,
+    };
+    // Leave the production UI singleton in its original empty-document state after the probe.
+    studioBridgeInstance.closeDocument();
+
+    // A — Observe the app's initialization order, then benchmark a fresh WASM bridge
+    // only after the same generated module has completed its asynchronous bootstrap.
+    const wasmWaitStarted = performance.now();
+    while (!getWasmMemory() && performance.now() - wasmWaitStarted < 15000) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+    }
+    const wasmInitializationWaitMs = performance.now() - wasmWaitStarted;
+    const wasmTimes: number[] = [];
+    const wasmSamples: Record<string, unknown>[] = [];
+    let finalWasmPixels = new Uint8Array();
+    let wasmPixelsSha256: string | null = null;
+    let wasmResult: Record<string, unknown>;
+
+    if (getWasmMemory()) {
+      const wasmClient = new EngineBridgeClient(1024, 768, false, true);
+      if (!wasmClient.isWasmAccelerated) {
+        throw new Error('WASM memory exists but a fresh EngineBridgeClient did not select WASM.');
+      }
+
+      for (let iteration = 0; iteration < warmups + measured; iteration++) {
+        wasmClient.createDocument({
+          name: 'M2.1 Core Runtime Benchmark',
+          width: 1024,
+          height: 768,
+          dpi: 300,
+          seedStarterArtwork: false,
+        });
+        const before = wasmClient.getSnapshot().telemetry;
+        const started = performance.now();
+        const flow = mcpExecutePracticalFlow(
+          wasmClient,
+          'src/engine',
+          'simulate-120-sample-spiral-stroke'
+        );
+        const wallMs = performance.now() - started;
+        const snapshot = wasmClient.getSnapshot();
+        const item = {
+          iteration: iteration + 1,
+          phase: iteration < warmups ? 'warmup' : 'measured',
+          wallMs,
+          engineStrokeMs: snapshot.telemetry.lastStrokeMs,
+          compositingMs: snapshot.telemetry.lastCompositingMs,
+          totalDabsDelta: snapshot.telemetry.totalDabs - before.totalDabs,
+          activeTiles: snapshot.activeTiles.length,
+          allocatedKiB: snapshot.telemetry.allocatedMemoryKiB,
+          pixelHash: snapshot.telemetry.canvasPixelHash,
+          judgePassed: flow.judgeVerdict.allGatesPassed,
+        };
+        wasmSamples.push(item);
+        if (iteration >= warmups) wasmTimes.push(wallMs);
+        if (iteration === warmups + measured - 1) {
+          finalWasmPixels = Uint8Array.from(wasmClient.getCompositedPixels());
+        }
+      }
+
+      const wasmMetrics = wasmClient.getSnapshot();
+      wasmPixelsSha256 = await m2IpcSha256(finalWasmPixels);
+      wasmResult = {
+        available: true,
+        selectedRuntime: 'rust-wasm',
+        isWasmAccelerated: wasmClient.isWasmAccelerated,
+        initializationWaitMs: wasmInitializationWaitMs,
+        wallMs: m2IpcStats(wasmTimes),
+        samples: wasmSamples,
+        final: {
+          pixelHash: wasmMetrics.telemetry.canvasPixelHash,
+          calculatedPixelHash: m2IpcFnv1a(finalWasmPixels),
+          rgbaBytes: finalWasmPixels.byteLength,
+          rgbaSha256: wasmPixelsSha256,
+          activeTiles: wasmMetrics.activeTiles.length,
+          allocatedKiB: wasmMetrics.telemetry.allocatedMemoryKiB,
+        },
+      };
+    } else {
+      wasmResult = {
+        available: false,
+        selectedRuntime: 'unavailable',
+        initializationWaitMs: wasmInitializationWaitMs,
+        reason: 'getWasmMemory() remained null for 15 seconds after WebView load.',
+      };
+    }
+
+    // B1 — one IPC request carries the full sample batch to the AppState Engine.
+    const batchTimes: number[] = [];
+    const batchCoreTimes: number[] = [];
+    const batchSamples: Record<string, unknown>[] = [];
+    let finalBatchMetrics: any = null;
+
+    for (let iteration = 0; iteration < warmups + measured; iteration++) {
+      const started = performance.now();
+      const response = await invoke('m2_spike_run_batch', { samples });
+      const wallMs = performance.now() - started;
+      const result = response as {
+        hostCoreWallMs: number;
+        sampleCount: number;
+        metrics: {
+          telemetry: Record<string, unknown>;
+          activeTiles: number;
+          width: number;
+          height: number;
+          hasOpenDocument: boolean;
+        };
+      };
+      if (result.sampleCount !== 120) {
+        throw new Error('Native batch reported an unexpected sample count.');
+      }
+      batchSamples.push({
+        iteration: iteration + 1,
+        phase: iteration < warmups ? 'warmup' : 'measured',
+        webviewRoundTripWallMs: wallMs,
+        hostCoreWallMs: result.hostCoreWallMs,
+        telemetry: result.metrics.telemetry,
+        activeTiles: result.metrics.activeTiles,
+      });
+      if (iteration >= warmups) {
+        batchTimes.push(wallMs);
+        batchCoreTimes.push(result.hostCoreWallMs);
+      }
+      if (iteration === warmups + measured - 1) finalBatchMetrics = result.metrics;
+    }
+
+    // B2 — pointer down, 119 moves, pointer up, each sent as a separate sequential IPC call.
+    const streamTimes: number[] = [];
+    const streamSamples: Record<string, unknown>[] = [];
+    for (let iteration = 0; iteration < warmups + measured; iteration++) {
+      await invoke('m2_spike_reset_document');
+      const started = performance.now();
+      await invoke('m2_spike_pointer_down', { sample: samples[0] });
+      for (let i = 1; i < samples.length; i++) {
+        await invoke('m2_spike_pointer_move', { sample: samples[i] });
+      }
+      await invoke('m2_spike_pointer_up');
+      const wallMs = performance.now() - started;
+      const phase = iteration < warmups ? 'warmup' : 'measured';
+      streamSamples.push({
+        iteration: iteration + 1,
+        phase,
+        webviewRoundTripWallMs: wallMs,
+        ipcRequests: samples.length + 1,
+      });
+      if (iteration >= warmups) streamTimes.push(wallMs);
+    }
+
+    // B3 — send frame-sized chunks while preserving one active native stroke across invokes.
+    const chunkSizes = [2, 4, 8, 16];
+    const chunkResults: Record<string, unknown>[] = [];
+    for (const batchSize of chunkSizes) {
+      const roundTripTimes: number[] = [];
+      const coreTimes: number[] = [];
+      const samplesByIteration: Record<string, unknown>[] = [];
+
+      for (let iteration = 0; iteration < warmups + measured; iteration++) {
+        const started = performance.now();
+        let hostCoreMs = 0;
+        let ipcRequests = 0;
+        let finalChunkMetrics: unknown = null;
+
+        for (let offset = 0; offset < samples.length; offset += batchSize) {
+          const end = Math.min(samples.length, offset + batchSize);
+          const response = await invoke('m2_spike_run_chunk', {
+            samples: samples.slice(offset, end),
+            beginsStroke: offset === 0,
+            endsStroke: end === samples.length,
+          }) as {
+            hostCoreWallMs: number;
+            sampleCount: number;
+            metrics: unknown;
+          };
+          if (response.sampleCount !== end - offset) {
+            throw new Error('Native chunk reported an unexpected sample count.');
+          }
+          hostCoreMs += response.hostCoreWallMs;
+          ipcRequests++;
+          finalChunkMetrics = response.metrics;
+        }
+
+        const wallMs = performance.now() - started;
+        const phase = iteration < warmups ? 'warmup' : 'measured';
+        samplesByIteration.push({
+          iteration: iteration + 1,
+          phase,
+          webviewRoundTripWallMs: wallMs,
+          summedHostCoreWallMs: hostCoreMs,
+          ipcRequests,
+          finalMetrics: finalChunkMetrics,
+        });
+        if (iteration >= warmups) {
+          roundTripTimes.push(wallMs);
+          coreTimes.push(hostCoreMs);
+        }
+      }
+
+      chunkResults.push({
+        batchSize,
+        ipcRequestsPerStroke: Math.ceil(samples.length / batchSize),
+        webviewRoundTripWallMs: m2IpcStats(roundTripTimes),
+        summedHostCoreWallMs: m2IpcStats(coreTimes),
+        samples: samplesByIteration,
+      });
+    }
+
+    // Repeat host metrics and 3 MiB pixel readback with the same 2+10 protocol.
+    const metricsReadTimes: number[] = [];
+    let hostMetrics = await invoke('m2_spike_get_metrics') as {
+      telemetry: Record<string, unknown>;
+      activeTiles: number;
+      width: number;
+      height: number;
+      hasOpenDocument: boolean;
+    };
+    for (let iteration = 0; iteration < warmups + measured; iteration++) {
+      const started = performance.now();
+      hostMetrics = await invoke('m2_spike_get_metrics') as typeof hostMetrics;
+      const wallMs = performance.now() - started;
+      if (iteration >= warmups) metricsReadTimes.push(wallMs);
+    }
+
+    const pixelReadTimes: number[] = [];
+    let hostPixelResponse: unknown = null;
+    for (let iteration = 0; iteration < warmups + measured; iteration++) {
+      const started = performance.now();
+      hostPixelResponse = await invoke('m2_spike_read_pixels');
+      const wallMs = performance.now() - started;
+      if (iteration >= warmups) pixelReadTimes.push(wallMs);
+    }
+    const metricsReadMs = m2IpcStats(metricsReadTimes);
+    const pixelReadMs = m2IpcStats(pixelReadTimes);
+    const hostPixels = m2IpcAsBytes(hostPixelResponse);
+    const hostPixelsSha256 = await m2IpcSha256(hostPixels);
+    let differingBytes = 0;
+    let differingPixels = 0;
+    let maxChannelDelta = 0;
+    const comparableLength = Math.min(hostPixels.byteLength, finalWasmPixels.byteLength);
+    for (let i = 0; i < comparableLength; i++) {
+      if (hostPixels[i] !== finalWasmPixels[i]) {
+        differingBytes++;
+        maxChannelDelta = Math.max(maxChannelDelta, Math.abs(hostPixels[i] - finalWasmPixels[i]));
+      }
+    }
+    for (let i = 0; i + 3 < comparableLength; i += 4) {
+      if (
+        hostPixels[i] !== finalWasmPixels[i] ||
+        hostPixels[i + 1] !== finalWasmPixels[i + 1] ||
+        hostPixels[i + 2] !== finalWasmPixels[i + 2] ||
+        hostPixels[i + 3] !== finalWasmPixels[i + 3]
+      ) differingPixels++;
+    }
+
+    let singletonWasmDifferingBytes = 0;
+    let singletonWasmDifferingPixels = 0;
+    let singletonWasmMaxChannelDelta = 0;
+    const singletonWasmComparableLength = Math.min(finalSingletonPixels.byteLength, finalWasmPixels.byteLength);
+    for (let i = 0; i < singletonWasmComparableLength; i++) {
+      if (finalSingletonPixels[i] !== finalWasmPixels[i]) {
+        singletonWasmDifferingBytes++;
+        singletonWasmMaxChannelDelta = Math.max(
+          singletonWasmMaxChannelDelta,
+          Math.abs(finalSingletonPixels[i] - finalWasmPixels[i])
+        );
+      }
+    }
+    for (let i = 0; i + 3 < singletonWasmComparableLength; i += 4) {
+      if (
+        finalSingletonPixels[i] !== finalWasmPixels[i] ||
+        finalSingletonPixels[i + 1] !== finalWasmPixels[i + 1] ||
+        finalSingletonPixels[i + 2] !== finalWasmPixels[i + 2] ||
+        finalSingletonPixels[i + 3] !== finalWasmPixels[i + 3]
+      ) singletonWasmDifferingPixels++;
+    }
+
+    const report = {
+      ...output,
+      success: true,
+      productionUiSingleton: {
+        ...singletonResult,
+        allHashesIdentical: new Set(singletonSamples.map((sample) => sample.pixelHash)).size === 1,
+        allGatesPassed: singletonSamples.slice(warmups).every((sample) => sample.judgePassed === true),
+      },
+      singletonVsWasmParity: {
+        singletonBytes: finalSingletonPixels.byteLength,
+        wasmBytes: finalWasmPixels.byteLength,
+        singletonSha256: singletonResult.final?.rgbaSha256 ?? null,
+        wasmSha256: wasmPixelsSha256,
+        differingBytes: singletonWasmDifferingBytes,
+        differingPixels: singletonWasmDifferingPixels,
+        maxChannelDelta: singletonWasmMaxChannelDelta,
+        exactByteParity:
+          finalSingletonPixels.byteLength === finalWasmPixels.byteLength &&
+          singletonWasmComparableLength === finalWasmPixels.byteLength &&
+          singletonWasmDifferingBytes === 0,
+      },
+      wasmWebView: wasmResult,
+      nativeBatch: {
+        webviewRoundTripWallMs: m2IpcStats(batchTimes),
+        hostCoreWallMs: m2IpcStats(batchCoreTimes),
+        samples: batchSamples,
+        finalMetrics: finalBatchMetrics,
+        ipcRequestsPerStroke: 1,
+      },
+      nativePerSampleIpc: {
+        webviewRoundTripWallMs: m2IpcStats(streamTimes),
+        samples: streamSamples,
+        ipcRequestsPerStroke: samples.length + 1,
+      },
+      nativeChunkedIpc: chunkResults,
+      nativeReadback: {
+        metricsRoundTripMs: metricsReadMs,
+        pixelBufferRoundTripMs: pixelReadMs,
+        rgbaBytes: hostPixels.byteLength,
+        rgbaSha256: hostPixelsSha256,
+        calculatedPixelHash: m2IpcFnv1a(hostPixels),
+        hostMetrics,
+      },
+      pixelParity: {
+        wasmBytes: finalWasmPixels.byteLength,
+        nativeBytes: hostPixels.byteLength,
+        lengthsEqual: finalWasmPixels.byteLength === hostPixels.byteLength,
+        wasmSha256: wasmPixelsSha256,
+        nativeSha256: hostPixelsSha256,
+        differingBytes,
+        differingPixels,
+        maxChannelDelta,
+        exactByteParity:
+          finalWasmPixels.byteLength === hostPixels.byteLength &&
+          comparableLength === hostPixels.byteLength &&
+          differingBytes === 0,
+      },
+      uiHostOwnershipSnapshot: {
+        studioBridgeHasOpenDocument: studioBridgeInstance.getSnapshot().hasOpenDocument,
+        hostHasOpenDocument: hostMetrics.hasOpenDocument,
+        studioBridgeRuntime: studioBridgeInstance.isWasmAccelerated ? 'rust-wasm' : 'typescript-fallback',
+        wasmModuleMemoryAvailableAfterInitialization: Boolean(getWasmMemory()),
+        singletonCreatedBeforeWasmInitialization: !studioBridgeInstance.isWasmAccelerated && Boolean(getWasmMemory()),
+        freshProbeBridgeRuntime: (wasmResult as any).selectedRuntime,
+        hostRuntime: 'native-rust-appstate',
+      },
+      limitations: [
+        'Executed in the actual packaged Tauri WebView session; host IPC is real Tauri invoke, not a simulated transport.',
+        'Native batch uses one invoke for 120 samples; per-sample mode uses 121 sequential invokes including down/up.',
+        'Pixel readback measures the IPC response transfer of a copied 3 MiB RGBA buffer; this probe does not upload those pixels to WebGL.',
+        'The existing production UI event handlers are not redirected to these temporary commands; no cutover is performed.',
+      ],
+    };
+
+    (window as M2IpcProbeWindow).__M2_1_IPC_REPORT__ = report;
+    await invoke('m2_spike_persist_report', { report });
+    console.info('[M2.1 IPC PROBE] persisted', {
+      wasmMedianMs: (report.wasmWebView as any).wallMs?.median ?? null,
+      nativeBatchMedianMs: (report.nativeBatch as any).webviewRoundTripWallMs.median,
+      nativeStreamingMedianMs: (report.nativePerSampleIpc as any).webviewRoundTripWallMs.median,
+      pixelParity: (report.pixelParity as any).exactByteParity,
+    });
+  } catch (error) {
+    const failed = {
+      ...output,
+      success: false,
+      error: error instanceof Error ? error.name + ': ' + error.message : String(error),
+      stack: error instanceof Error ? error.stack ?? null : null,
+    };
+    (window as M2IpcProbeWindow).__M2_1_IPC_REPORT__ = failed;
+    try {
+      await invoke('m2_spike_persist_report', { report: failed });
+    } catch (persistError) {
+      console.error('[M2.1 IPC PROBE] report persistence failed', persistError);
+    }
+    console.error('[M2.1 IPC PROBE] failed', error);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  const probeWindow = window as M2IpcProbeWindow;
+  const tauriInvoke = probeWindow.__TAURI_INTERNALS__?.invoke;
+  if (
+    typeof tauriInvoke === 'function' &&
+    !probeWindow.__M2_1_IPC_PROBE_STARTED__
+  ) {
+    probeWindow.__M2_1_IPC_PROBE_STARTED__ = true;
+    const invoke = tauriInvoke.bind(probeWindow.__TAURI_INTERNALS__);
+    const startProbe = () => {
+      void runM2TauriIpcProbe(invoke);
+    };
+    if (document.readyState === 'complete') {
+      window.setTimeout(startProbe, 500);
+    } else {
+      window.addEventListener('load', startProbe, { once: true });
+    }
+  }
+}

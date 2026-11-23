@@ -23,18 +23,10 @@ import {
 import { TranslationDictionary } from '../../utils/i18n';
 import { StudioThemeTokens } from '../../utils/theme';
 
-export interface TabletStatusInfo {
-  device: string;
-  pressure: number;
-  tiltX: number;
-  tiltY: number;
-}
-
 interface StatusBarProps {
   snapshot: StudioStateSnapshot;
   viewport: ViewportTransform;
   cursorDocPos: Point2D | null;
-  tabletInfo?: TabletStatusInfo | null;
   theme: StudioThemeTokens;
   t: TranslationDictionary;
   wireframeMode: boolean;
@@ -44,7 +36,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   snapshot,
   viewport,
   cursorDocPos,
-  tabletInfo,
   theme,
   t,
   wireframeMode,
@@ -92,20 +83,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   ? `X: ${Math.round(cursorDocPos.x)}, Y: ${Math.round(cursorDocPos.y)} px`
                   : '—'}
               </strong>
-              <span
-                data-testid="status-tablet-indicator"
-                title="Dica Huion Kamvas: No app 'Huion Tablet', marque 'Habilitar Windows Ink' na aba Caneta para sensibilidade máxima de 8192 níveis. No WinTab mouse, a dinâmica por velocidade é aplicada automaticamente."
-                className="ml-2 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono tracking-tight select-none inline-flex items-center gap-1"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                {tabletInfo
-                  ? `${tabletInfo.device}: ${tabletInfo.pressure > 0 ? `${Math.round(tabletInfo.pressure * 100)}%` : 'Pronta'}${
-                      (Math.abs(tabletInfo.tiltX) > 0 || Math.abs(tabletInfo.tiltY) > 0)
-                        ? ` · ${Math.round(Math.hypot(tabletInfo.tiltX, tabletInfo.tiltY))}°`
-                        : ''
-                    }`
-                  : 'Mesa / Stylus: Pronta (8192 Níveis)'}
-              </span>
             </span>
 
             <span className={theme.textMuted}>|</span>

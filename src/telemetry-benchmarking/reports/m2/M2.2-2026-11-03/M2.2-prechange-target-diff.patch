@@ -1,0 +1,131 @@
+﻿diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"
+index 724e5d6..d5ea469 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/package.json"	
+@@ -14,7 +14,7 @@
+     "lint": "tsc --noEmit",
+     "test": "tsx --test src/engine/*.test.ts src/bridge/*.test.ts",
+     "engine:test": "cargo test --manifest-path crates/aladyn-engine/Cargo.toml",
+-    "engine:build": "cargo build --manifest-path crates/aladyn-engine/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen crates/aladyn-engine/target/wasm32-unknown-unknown/release/aladyn_engine.wasm --out-dir src/engine-wasm --target web",
++    "engine:build": "cargo build --manifest-path crates/aladyn-engine/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen crates/aladyn-engine/target/wasm32-unknown-unknown/release/aladyn_engine.wasm --out-dir src/engine-wasm --target web && node scripts/append-wasm-memory-bridge.mjs",
+     "mcp:audit": "tsx src/mcp-practical-vision/runner.ts"
+   },
+   "dependencies": {
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"
+index a8cad73..1ac2a31 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/bridge/core/bindings/index.ts"	
+@@ -32,10 +32,58 @@ import {
+   ActiveToolId,
+   ArcccModuleRegistryEntry,
+   BRIDGE_CONTRACT_VERSION,
++  EngineTelemetrySnapshot,
+   StudioStateSnapshot,
+   ViewportTransform,
+ } from '../../boundary/contracts';
+ 
++const TELEMETRY_INTEGER_FIELDS = [
++  'totalStrokes',
++  'totalDabs',
++  'cowDetachments',
++  'activeTilesCount',
++] as const;
++
++const TELEMETRY_NUMBER_FIELDS = [
++  'lastStrokeMs',
++  'avgMsPerDab',
++  'lastCompositingMs',
++  'allocatedMemoryKiB',
++] as const;
++
++/**
++ * Parse the Rust/WASM telemetry boundary as untrusted runtime data.
++ * A malformed or old snake_case payload must fail here instead of leaking undefined
++ * values into UI, MCP flows, or the P5 judge.
++ */
++function parseEngineTelemetrySnapshot(json: string): EngineTelemetrySnapshot {
++  const parsed: unknown = JSON.parse(json);
++  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
++    throw new TypeError('[ARCcC Bridge] Invalid telemetry payload: expected an object.');
++  }
++
++  const record = parsed as Record<string, unknown>;
++  for (const field of TELEMETRY_INTEGER_FIELDS) {
++    const value = record[field];
++    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
++      throw new TypeError(`[ARCcC Bridge] Invalid telemetry field "${field}": expected a non-negative safe integer.`);
++    }
++  }
++
++  for (const field of TELEMETRY_NUMBER_FIELDS) {
++    const value = record[field];
++    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
++      throw new TypeError(`[ARCcC Bridge] Invalid telemetry field "${field}": expected a finite non-negative number.`);
++    }
++  }
++
++  if (typeof record.canvasPixelHash !== 'string' || !/^[0-9a-f]{8}$/i.test(record.canvasPixelHash)) {
++    throw new TypeError('[ARCcC Bridge] Invalid telemetry field "canvasPixelHash": expected an 8-digit hexadecimal hash.');
++  }
++
++  return record as unknown as EngineTelemetrySnapshot;
++}
++
+ export const ARCCC_MODULE_CATALOG: readonly ArcccModuleRegistryEntry[] = [
+   {
+     id: 'engine-utils',
+@@ -275,7 +323,7 @@ export class EngineBridgeClient {
+       const selectionRect: Rect | null = JSON.parse(this._wasmEngine.get_selection_rect_json());
+       const activeTiles = JSON.parse(this._wasmEngine.get_all_active_tiles_json());
+       const pressureCalibration = JSON.parse(this._wasmEngine.get_pressure_calibration_json());
+-      const telemetry = JSON.parse(this._wasmEngine.get_telemetry_snapshot_json());
++      const telemetry = parseEngineTelemetrySnapshot(this._wasmEngine.get_telemetry_snapshot_json());
+ 
+       return {
+         contractVersion: BRIDGE_CONTRACT_VERSION,
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.d.ts" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.d.ts"
+index 074231f..ede5a1f 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.d.ts"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.d.ts"	
+@@ -242,5 +242,4 @@ export function initSync(module: { module: SyncInitInput } | SyncInitInput): Ini
+ */
+ export default function __wbg_init (module_or_path?: { module_or_path: InitInput | Promise<InitInput> } | InitInput | Promise<InitInput>): Promise<InitOutput>;
+ 
+-export function getWasmMemory(): any;
+-
++export function getWasmMemory(): WebAssembly.Memory | null;
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.js" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.js"
+index 3acb0d6..d19c41a 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.js"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/src/engine-wasm/aladyn_engine.js"	
+@@ -1098,6 +1098,10 @@ async function __wbg_load(module, imports) {
+ function __wbg_get_imports() {
+     const imports = {};
+     imports.wbg = {};
++    imports.wbg.__wbg_now_496313d607efcdf3 = function() {
++        const ret = performance.now();
++        return ret;
++    };
+     imports.wbg.__wbindgen_init_externref_table = function() {
+         const table = wasm.__wbindgen_export_0;
+         const offset = table.grow(4);
+@@ -1191,4 +1195,3 @@ export { initSync };
+ export default __wbg_init;
+ 
+ export function getWasmMemory() { return wasm ? wasm.memory : null; }
+-
+diff --git "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json" "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"
+index 4333999..c90aa80 100644
+--- "a/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"	
++++ "b/Nova pasta/aladyn-studio-\342\200\224-arccc-digital-painting-engine/tsconfig.json"	
+@@ -24,5 +24,9 @@
+     "allowImportingTsExtensions": true,
+     "noEmit": true
+   },
+-  "exclude": ["dist", "src-tauri"]
++  "exclude": [
++    "dist",
++    "src-tauri",
++    "src/telemetry-benchmarking/reports/**/prechange-files/**"
++  ]
+ }

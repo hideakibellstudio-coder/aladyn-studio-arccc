@@ -24,5 +24,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist",
+    "src-tauri",
+    "src/telemetry-benchmarking/reports/**/prechange-files/**"
+  ]
 }

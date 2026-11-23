@@ -6,6 +6,8 @@
  */
 
 import {
+  BEZIER_CURVE_PRESETS,
+  BezierLutCurve,
   BlendMode,
   ColorSpaceMode,
   ICCProfileId,
@@ -14,14 +16,25 @@ import {
 } from '../../../engine';
 import type {
   BrushPreset,
+  DabInstance,
+  EngineType,
+  PencilParams,
+  MarkerParams,
+  WatercolorParams,
+  OilImpastoParams,
+  SmudgeParams,
+  BlurParams,
   ColorHSV,
   ColorRGBA,
   CreateDocumentSpec,
+  CurvePresetId,
   EngineTelemetrySnapshot,
   ExportRenderOptions,
   LayerMetadata,
+  LayerNodeType,
   Point2D,
   PointerSample,
+  PressureCalibrationSpec,
   Rect,
   TextureDescriptor,
   TileCoord,
@@ -29,6 +42,24 @@ import type {
 } from '../../../engine';
 
 export const BRIDGE_CONTRACT_VERSION = '1.3.0';
+
+export {
+  NATIVE_ENGINE_SESSION_FRAME_HEADER_BYTES,
+  NATIVE_ENGINE_SESSION_FRAME_MAGIC,
+  NATIVE_ENGINE_SESSION_MAX_OPERATIONS,
+  NATIVE_ENGINE_SESSION_MAX_POINTER_SAMPLES,
+  NATIVE_ENGINE_SESSION_PROTOCOL_VERSION,
+  NativeSessionFrameFlag,
+  NativeSessionProtocolError,
+  decodeNativeSessionFrame,
+  validateNativeSessionRequest,
+} from './native-session';
+export type {
+  NativeEngineSnapshot,
+  NativeSessionFrameResponse,
+  NativeSessionOperation,
+  NativeSessionRequest,
+} from './native-session';
 
 export type ActiveToolId =
   | 'brush'
@@ -71,6 +102,7 @@ export interface StudioStateSnapshot {
   readonly selectionRect: Rect | null;
   readonly selectionInverted: boolean;
   readonly activeTiles: readonly TileCoord[];
+  readonly pressureCalibration: PressureCalibrationSpec;
   readonly telemetry: EngineTelemetrySnapshot;
 }
 
@@ -94,16 +126,35 @@ export {
 
 export type {
   BrushPreset,
+  DabInstance,
+  EngineType,
+  PencilParams,
+  MarkerParams,
+  WatercolorParams,
+  OilImpastoParams,
+  SmudgeParams,
+  BlurParams,
   ColorHSV,
   ColorRGBA,
   CreateDocumentSpec,
   EngineTelemetrySnapshot,
   ExportRenderOptions,
   LayerMetadata,
+  LayerNodeType,
   Point2D,
   PointerSample,
+  PressureCalibrationSpec,
   Rect,
   TextureDescriptor,
   TileCoord,
   ViewportTransform,
+};
+
+export {
+  BezierLutCurve,
+  BEZIER_CURVE_PRESETS,
+};
+
+export type {
+  CurvePresetId,
 };

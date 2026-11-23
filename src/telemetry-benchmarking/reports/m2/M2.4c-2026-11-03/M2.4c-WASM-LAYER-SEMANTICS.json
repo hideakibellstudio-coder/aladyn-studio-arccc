@@ -1,0 +1,27 @@
+{
+  "runtime": "rust-wasm",
+  "initial": {
+    "canUndo": false,
+    "undoCount": 0,
+    "layers": 1
+  },
+  "afterAddGroup": {
+    "canUndo": false,
+    "undoCount": 0,
+    "layers": 2,
+    "groupUid": 2
+  },
+  "afterAddLayerAndParent": {
+    "canUndo": false,
+    "undoCount": 0,
+    "layers": 3,
+    "childUid": 3,
+    "parentResult": true
+  },
+  "beforeMergeUndo": 0,
+  "afterMerge": {
+    "canUndo": false,
+    "undoCount": 0,
+    "layers": 2
+  }
+}

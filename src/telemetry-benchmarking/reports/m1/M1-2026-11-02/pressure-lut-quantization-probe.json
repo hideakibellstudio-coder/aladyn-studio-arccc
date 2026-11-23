@@ -1,0 +1,40 @@
+{
+  "schema": "aladyn-m1-pressure-lut-quantization/1.0",
+  "capturedUtc": "2026-11-02T14:45:26.784Z",
+  "curve": {
+    "p1": {
+      "x": 0.33,
+      "y": 0.33
+    },
+    "p2": {
+      "x": 0.66,
+      "y": 0.66
+    },
+    "enabled": true,
+    "lutSize": 256
+  },
+  "grid": {
+    "samples": 65537,
+    "domain": [
+      0,
+      1
+    ]
+  },
+  "originalFloorSample": {
+    "maxAbsoluteErrorAgainstIdentity": 0.0039215087890625,
+    "atPressure": 0.0039215087890625,
+    "quantizationStep": 0.00392156862745098
+  },
+  "linearInterpolatedSample": {
+    "maxAbsoluteErrorAgainstIdentity": 2.659999154275283e-7,
+    "atPressure": 0.537261962890625
+  },
+  "pressure072": {
+    "input": 0.72,
+    "floorIndex": 183,
+    "floorSample": 0.7176473140716553,
+    "interpolatedSample": 0.7200002551078796,
+    "rawPressureUsedByRustWhenCurveIsNull": 0.72
+  },
+  "conclusion": "The enabled default linear TS curve floor-samples a 256-entry LUT. Rust has no curve and uses raw pressure. Interpolation makes the TS default curve agree with the raw-pressure identity path within the measured interpolation error."
+}

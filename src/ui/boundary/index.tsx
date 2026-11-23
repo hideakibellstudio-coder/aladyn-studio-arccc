@@ -40,6 +40,8 @@ import {
   DockLayoutManagerDialog,
   ExportDocumentDialog,
   NewDocumentDialog,
+  PenCalibrationDialog,
+  CurveLutDialog,
 } from '../core/dialogs';
 import { DockPanelRenderItem, DockWorkspaceSystem } from '../core/dock-workspace';
 import { CanvasFloatingToolbar } from '../core/floating-toolbar';
@@ -66,10 +68,10 @@ export const AladynStudioApp: React.FC = () => {
     color: true,
     brush: false,
     navigator: true,
-    layers: false,
+    layers: true,
   });
   const [leftDrawerOpen, setLeftDrawerOpen] = useState<boolean>(false);
-  const [rightDrawerOpen, setRightDrawerOpen] = useState<boolean>(false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState<boolean>(true);
   const [leftDrawerPinned, setLeftDrawerPinned] = useState<boolean>(false);
   const [rightDrawerPinned, setRightDrawerPinned] = useState<boolean>(false);
 
@@ -78,6 +80,8 @@ export const AladynStudioApp: React.FC = () => {
   const [exportDialogOpen, setExportDialogOpen] = useState<boolean>(false);
   const [dockManagerOpen, setDockManagerOpen] = useState<boolean>(false);
   const [brushStudioOpen, setBrushStudioOpen] = useState<boolean>(false);
+  const [penCalibrationOpen, setPenCalibrationOpen] = useState<boolean>(false);
+  const [curveLutOpen, setCurveLutOpen] = useState<boolean>(false);
 
   const [viewport, setViewport] = useState<ViewportTransform>({
     zoom: 0.85,
@@ -86,8 +90,10 @@ export const AladynStudioApp: React.FC = () => {
     rotationDeg: 0,
     flipX: false,
   });
+  const handleChangeViewport = useCallback((patch: Partial<ViewportTransform>) => {
+    setViewport((prev) => ({ ...prev, ...patch }));
+  }, []);
   const [cursorDocPos, setCursorDocPos] = useState<Point2D | null>(null);
-  const [tabletInfo, setTabletInfo] = useState<{ device: string; pressure: number; tiltX: number; tiltY: number } | null>(null);
 
   const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
   const [wireframeMode, setWireframeMode] = useState<boolean>(false);
@@ -571,6 +577,8 @@ export const AladynStudioApp: React.FC = () => {
         onToggleWireframe={() => setWireframeMode((w) => !w)}
         showTileGridOverlay={showTileGridOverlay}
         onToggleTileGridOverlay={() => setShowTileGridOverlay((g) => !g)}
+        onOpenPenCalibration={() => setPenCalibrationOpen(true)}
+        onOpenCurveLut={() => setCurveLutOpen(true)}
       />
 
       {/* Central Workspace: Empty Startup Screen OR Interactive Painting Viewport */}
@@ -641,9 +649,8 @@ export const AladynStudioApp: React.FC = () => {
           snapshot={snapshot}
           bridge={bridge}
           viewport={viewport}
-          onChangeViewport={(patch) => setViewport((prev) => ({ ...prev, ...patch }))}
+          onChangeViewport={handleChangeViewport}
           onCursorDocPosChange={setCursorDocPos}
-          onTabletTelemetryChange={setTabletInfo}
           theme={theme}
           showTileGridOverlay={showTileGridOverlay}
           showDamageOverlay={showTileGridOverlay}
@@ -787,6 +794,25 @@ export const AladynStudioApp: React.FC = () => {
         onClose={() => setBrushStudioOpen(false)}
       />
 
+      {/* Modal 5: Hardware Pen Calibration Dialog */}
+      <PenCalibrationDialog
+        isOpen={penCalibrationOpen}
+        theme={theme}
+        t={t}
+        bridge={bridge}
+        onClose={() => setPenCalibrationOpen(false)}
+      />
+
+      {/* Modal 6: Interactive 2D Bezier Dynamics & LUT Curves Dialog */}
+      <CurveLutDialog
+        isOpen={curveLutOpen}
+        snapshot={snapshot}
+        theme={theme}
+        t={t}
+        bridge={bridge}
+        onClose={() => setCurveLutOpen(false)}
+      />
+
       {/* Real-Time Developer Mode & ARCcC Inspector */}
       <DeveloperInspector
         open={devModeOpen}
@@ -809,7 +835,6 @@ export const AladynStudioApp: React.FC = () => {
         snapshot={snapshot}
         viewport={viewport}
         cursorDocPos={cursorDocPos}
-        tabletInfo={tabletInfo}
         theme={theme}
         t={t}
         wireframeMode={wireframeMode}

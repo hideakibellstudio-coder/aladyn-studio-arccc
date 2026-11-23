@@ -22,6 +22,8 @@ import { ColorEngine } from '../color';
 import { TextureEngine } from '../texture';
 import { SparseTileGrid, TILE_SIZE } from '../canvas';
 
+export type LayerNodeType = 'drawing' | 'group';
+
 export interface LayerMetadata {
   readonly uid: number;
   readonly name: string;
@@ -33,6 +35,10 @@ export interface LayerMetadata {
   readonly blendMode: BlendMode;
   readonly activeTileCount: number;
   readonly allocatedKiB: number;
+  readonly nodeType?: LayerNodeType;
+  readonly parentUid?: number | null;
+  readonly collapsed?: boolean;
+  readonly passThrough?: boolean;
 }
 
 export class RasterLayerNode {
@@ -45,15 +51,47 @@ export class RasterLayerNode {
   public opacity: number = 1.0;
   public blendMode: BlendMode = BlendMode.NORMAL;
   public grid: SparseTileGrid;
+  public nodeType: LayerNodeType = 'drawing';
+  public parentUid: number | null = null;
+  public collapsed: boolean = false;
 
-  constructor(uid: number, name: string, format: PixelFormat = PixelFormat.RGBA8, grid?: SparseTileGrid) {
+  constructor(
+    uid: number,
+    name: string,
+    format: PixelFormat = PixelFormat.RGBA8,
+    grid?: SparseTileGrid,
+    nodeType: LayerNodeType = 'drawing',
+    parentUid: number | null = null,
+    collapsed: boolean = false
+  ) {
     this.uid = uid;
     this.name = name;
     this.grid = grid ?? new SparseTileGrid(format);
+    this.nodeType = nodeType;
+    this.parentUid = parentUid;
+    this.collapsed = collapsed;
+  }
+
+  public static newGroup(uid: number, name: string, parentUid: number | null = null): RasterLayerNode {
+    const node = new RasterLayerNode(uid, name, PixelFormat.RGBA8, new SparseTileGrid(PixelFormat.RGBA8), 'group', parentUid, false);
+    node.blendMode = BlendMode.PASS_THROUGH;
+    return node;
+  }
+
+  public isGroup(): boolean {
+    return this.nodeType === 'group';
   }
 
   public cloneCow(): RasterLayerNode {
-    const clone = new RasterLayerNode(this.uid, this.name, this.grid.format, this.grid.cloneCow());
+    const clone = new RasterLayerNode(
+      this.uid,
+      this.name,
+      this.grid.format,
+      this.grid.cloneCow(),
+      this.nodeType,
+      this.parentUid,
+      this.collapsed
+    );
     clone.visible = this.visible;
     clone.locked = this.locked;
     clone.alphaLock = this.alphaLock;
@@ -75,6 +113,10 @@ export class RasterLayerNode {
       blendMode: this.blendMode,
       activeTileCount: this.grid.activeTileCount,
       allocatedKiB: Number((this.grid.allocatedBytes / 1024).toFixed(1)),
+      nodeType: this.nodeType,
+      parentUid: this.parentUid,
+      collapsed: this.collapsed,
+      passThrough: this.blendMode === BlendMode.PASS_THROUGH,
     };
   }
 }
@@ -87,8 +129,10 @@ export interface LayerStackSnapshot {
   paperTextureStrength?: number;
 }
 
+export const PAPER_LAYER_UID: number = 0;
+
 export class LayerStackEngine {
-  private _nextUid: number = 1;
+  private _nextUid: number = 2;
   private _layers: RasterLayerNode[] = [];
   private _activeLayerUid: number = 1;
   private _paperColor: ColorRGBA = { r: 248, g: 246, b: 240, a: 255 };
@@ -97,14 +141,15 @@ export class LayerStackEngine {
   private _paperTextureStrength: number = 0;
 
   constructor() {
-    const baseLayer = new RasterLayerNode(this._nextUid++, 'Lineart & Ink');
-    const colorLayer = new RasterLayerNode(this._nextUid++, 'Base Colors');
-    this._layers = [colorLayer, baseLayer];
-    this._activeLayerUid = baseLayer.uid;
+    // Layer 0 is Paper / Background (Papel / Fundo).
+    // First drawing layer is Layer 1.
+    const layer1 = new RasterLayerNode(1, 'Layer 1');
+    this._layers = [layer1];
+    this._activeLayerUid = 1;
   }
 
   /**
-   * Manifesto Section 7: validate_integrity checks unique UIDs and active layer existence.
+   * Manifesto Section 7: validate_integrity checks unique UIDs, active layer existence, and acyclic DAG.
    */
   public validateIntegrity(): { valid: boolean; reason?: string } {
     if (this._layers.length === 0) {
@@ -123,6 +168,21 @@ export class LayerStackEngine {
     }
     if (!activeFound) {
       return { valid: false, reason: `Active layer UID ${this._activeLayerUid} does not exist` };
+    }
+    for (const l of this._layers) {
+      let curr = l.parentUid;
+      const visited = new Set<number>([l.uid]);
+      while (curr !== null && curr !== undefined) {
+        if (visited.has(curr)) {
+          return { valid: false, reason: `Cycle detected involving layer UID ${curr}` };
+        }
+        visited.add(curr);
+        const parent = this._layers.find((p) => p.uid === curr);
+        if (!parent) {
+          return { valid: false, reason: `Parent UID ${curr} does not exist for layer ${l.uid}` };
+        }
+        curr = parent.parentUid;
+      }
     }
     return { valid: true };
   }
@@ -181,43 +241,498 @@ export class LayerStackEngine {
     this._paperTextureStrength = clamp(strength, 0, 1);
   }
 
-  public addLayer(name?: string): RasterLayerNode {
+  public addLayer(name?: string, parentUid?: number | null): RasterLayerNode {
     const uid = this._nextUid++;
-    const layer = new RasterLayerNode(uid, name ?? `Layer ${uid}`);
-    const activeIdx = this._layers.findIndex((l) => l.uid === this._activeLayerUid);
-    if (activeIdx >= 0) {
-      this._layers.splice(activeIdx + 1, 0, layer);
-    } else {
-      this._layers.push(layer);
+    const layer = new RasterLayerNode(uid, name ?? `Layer ${uid}`, PixelFormat.RGBA8, undefined, 'drawing', null);
+
+    let targetParent: number | null = parentUid ?? null;
+    if (targetParent === null) {
+      const active = this._layers.find((l) => l.uid === this._activeLayerUid);
+      if (active) {
+        if (active.isGroup()) {
+          targetParent = active.uid;
+        } else if (active.parentUid !== null) {
+          targetParent = active.parentUid;
+        }
+      }
     }
+
+    if (targetParent !== null) {
+      const parent = this.getLayerByUid(targetParent);
+      if (parent && parent.isGroup()) {
+        layer.parentUid = targetParent;
+        parent.collapsed = false;
+      }
+    }
+
+    let insertIdx: number;
+    if (layer.parentUid !== null) {
+      const p = layer.parentUid;
+      const activeIdx = this._layers.findIndex((l) => l.uid === this._activeLayerUid);
+      const activeIsSibling = activeIdx >= 0 && this._layers[activeIdx].parentUid === p;
+      if (activeIsSibling) {
+        insertIdx = activeIdx + 1;
+      } else {
+        const pIdx = this._layers.findIndex((l) => l.uid === p);
+        let lastDescendantIdx = pIdx >= 0 ? pIdx : this._layers.length - 1;
+        const descendantUids = new Set<number>([p]);
+        for (let i = pIdx + 1; i < this._layers.length; i++) {
+          const cP = this._layers[i].parentUid;
+          if (cP !== null && descendantUids.has(cP)) {
+            descendantUids.add(this._layers[i].uid);
+            lastDescendantIdx = i;
+          }
+        }
+        insertIdx = lastDescendantIdx + 1;
+      }
+    } else {
+      const activeIdx = this._layers.findIndex((l) => l.uid === this._activeLayerUid);
+      if (activeIdx >= 0) {
+        let lastDescendantIdx = activeIdx;
+        const descendantUids = new Set<number>([this._layers[activeIdx].uid]);
+        for (let i = activeIdx + 1; i < this._layers.length; i++) {
+          const cP = this._layers[i].parentUid;
+          if (cP !== null && descendantUids.has(cP)) {
+            descendantUids.add(this._layers[i].uid);
+            lastDescendantIdx = i;
+          }
+        }
+        insertIdx = lastDescendantIdx + 1;
+      } else {
+        insertIdx = this._layers.length;
+      }
+    }
+
+    const boundedIdx = Math.min(insertIdx, this._layers.length);
+    this._layers.splice(boundedIdx, 0, layer);
     this._activeLayerUid = layer.uid;
     return layer;
+  }
+
+  public addGroup(name?: string, parentUid?: number | null): RasterLayerNode {
+    const uid = this._nextUid++;
+    const group = RasterLayerNode.newGroup(uid, name ?? `Group ${uid}`, null);
+
+    let targetParent: number | null = parentUid ?? null;
+    if (targetParent === null) {
+      const active = this._layers.find((l) => l.uid === this._activeLayerUid);
+      if (active) {
+        if (active.isGroup()) {
+          targetParent = active.uid;
+        } else if (active.parentUid !== null) {
+          targetParent = active.parentUid;
+        }
+      }
+    }
+
+    if (targetParent !== null) {
+      const parent = this.getLayerByUid(targetParent);
+      if (parent && parent.isGroup()) {
+        group.parentUid = targetParent;
+        parent.collapsed = false;
+      }
+    }
+
+    let insertIdx: number;
+    if (group.parentUid !== null) {
+      const p = group.parentUid;
+      const activeIdx = this._layers.findIndex((l) => l.uid === this._activeLayerUid);
+      const activeIsSibling = activeIdx >= 0 && this._layers[activeIdx].parentUid === p;
+      if (activeIsSibling) {
+        insertIdx = activeIdx + 1;
+      } else {
+        const pIdx = this._layers.findIndex((l) => l.uid === p);
+        let lastDescendantIdx = pIdx >= 0 ? pIdx : this._layers.length - 1;
+        const descendantUids = new Set<number>([p]);
+        for (let i = pIdx + 1; i < this._layers.length; i++) {
+          const cP = this._layers[i].parentUid;
+          if (cP !== null && descendantUids.has(cP)) {
+            descendantUids.add(this._layers[i].uid);
+            lastDescendantIdx = i;
+          }
+        }
+        insertIdx = lastDescendantIdx + 1;
+      }
+    } else {
+      const activeIdx = this._layers.findIndex((l) => l.uid === this._activeLayerUid);
+      if (activeIdx >= 0) {
+        let lastDescendantIdx = activeIdx;
+        const descendantUids = new Set<number>([this._layers[activeIdx].uid]);
+        for (let i = activeIdx + 1; i < this._layers.length; i++) {
+          const cP = this._layers[i].parentUid;
+          if (cP !== null && descendantUids.has(cP)) {
+            descendantUids.add(this._layers[i].uid);
+            lastDescendantIdx = i;
+          }
+        }
+        insertIdx = lastDescendantIdx + 1;
+      } else {
+        insertIdx = this._layers.length;
+      }
+    }
+
+    const boundedIdx = Math.min(insertIdx, this._layers.length);
+    this._layers.splice(boundedIdx, 0, group);
+    this._activeLayerUid = group.uid;
+    return group;
+  }
+
+  public setLayerParent(uid: number, parentUid: number | null): boolean {
+    if (uid === parentUid) return false;
+    const layer = this.getLayerByUid(uid);
+    if (!layer) return false;
+    if (parentUid !== null && parentUid !== undefined) {
+      const parent = this.getLayerByUid(parentUid);
+      if (!parent || !parent.isGroup()) return false;
+      let curr: number | null | undefined = parentUid;
+      const visited = new Set<number>();
+      while (curr !== null && curr !== undefined) {
+        if (curr === uid) return false;
+        if (visited.has(curr)) break;
+        visited.add(curr);
+        const p = this.getLayerByUid(curr);
+        curr = p?.parentUid;
+      }
+    }
+    layer.parentUid = parentUid ?? null;
+    return true;
+  }
+
+  public setLayerCollapsed(uid: number, collapsed: boolean): boolean {
+    const layer = this.getLayerByUid(uid);
+    if (!layer) return false;
+    layer.collapsed = collapsed;
+    return true;
+  }
+
+  public setGroupPassThrough(uid: number, passThrough: boolean): boolean {
+    const layer = this.getLayerByUid(uid);
+    if (!layer || !layer.isGroup()) return false;
+    layer.blendMode = passThrough ? BlendMode.PASS_THROUGH : BlendMode.NORMAL;
+    return true;
+  }
+
+  public isGroup(uid: number): boolean {
+    return this.getLayerByUid(uid)?.isGroup() ?? false;
+  }
+
+  public getEffectiveOpacity(uid: number): number {
+    return LayerStackEngine.getEffectiveOpacityFromList(this._layers, uid);
+  }
+
+  public isEffectivelyVisible(uid: number): boolean {
+    return LayerStackEngine.isEffectivelyVisibleFromList(this._layers, uid);
+  }
+
+  public getIsolatedGroupAncestor(uid: number): number | null {
+    return LayerStackEngine.getIsolatedGroupAncestorFromList(this._layers, uid);
+  }
+
+  public getRelativeOpacity(uid: number, isolatedAncestorUid: number): number {
+    return LayerStackEngine.getRelativeOpacityFromList(this._layers, uid, isolatedAncestorUid);
+  }
+
+  public static getEffectiveOpacityFromList(layers: readonly RasterLayerNode[], uid: number): number {
+    const layer = layers.find((l) => l.uid === uid);
+    if (!layer || !layer.visible) return 0.0;
+    let eff = layer.opacity;
+    let curr = layer.parentUid;
+    const visited = new Set<number>([uid]);
+    while (curr !== null && curr !== undefined) {
+      if (visited.has(curr)) break;
+      visited.add(curr);
+      const parent = layers.find((l) => l.uid === curr);
+      if (!parent || !parent.visible) return 0.0;
+      eff *= parent.opacity;
+      curr = parent.parentUid;
+    }
+    return eff;
+  }
+
+  public static isEffectivelyVisibleFromList(layers: readonly RasterLayerNode[], uid: number): boolean {
+    const layer = layers.find((l) => l.uid === uid);
+    if (!layer || !layer.visible) return false;
+    let curr = layer.parentUid;
+    const visited = new Set<number>([uid]);
+    while (curr !== null && curr !== undefined) {
+      if (visited.has(curr)) break;
+      visited.add(curr);
+      const parent = layers.find((l) => l.uid === curr);
+      if (!parent || !parent.visible) return false;
+      curr = parent.parentUid;
+    }
+    return true;
+  }
+
+  public static getIsolatedGroupAncestorFromList(layers: readonly RasterLayerNode[], uid: number): number | null {
+    const layer = layers.find((l) => l.uid === uid);
+    if (!layer) return null;
+    let curr = layer.parentUid;
+    const visited = new Set<number>([uid]);
+    while (curr !== null && curr !== undefined) {
+      if (visited.has(curr)) break;
+      visited.add(curr);
+      const parent = layers.find((l) => l.uid === curr);
+      if (!parent) break;
+      if (parent.isGroup() && parent.blendMode !== BlendMode.PASS_THROUGH) {
+        return parent.uid;
+      }
+      curr = parent.parentUid;
+    }
+    return null;
+  }
+
+  public static getRelativeOpacityFromList(
+    layers: readonly RasterLayerNode[],
+    uid: number,
+    isolatedAncestorUid: number
+  ): number {
+    const layer = layers.find((l) => l.uid === uid);
+    if (!layer || !layer.visible) return 0.0;
+    let eff = layer.opacity;
+    let curr = layer.parentUid;
+    const visited = new Set<number>([uid]);
+    while (curr !== null && curr !== undefined && curr !== isolatedAncestorUid) {
+      if (visited.has(curr)) break;
+      visited.add(curr);
+      const parent = layers.find((l) => l.uid === curr);
+      if (!parent || !parent.visible) return 0.0;
+      eff *= parent.opacity;
+      curr = parent.parentUid;
+    }
+    return eff;
   }
 
   public duplicateLayer(uid: number): RasterLayerNode | null {
     const idx = this._layers.findIndex((l) => l.uid === uid);
     if (idx < 0) return null;
     const src = this._layers[idx];
-    const newUid = this._nextUid++;
-    const copy = new RasterLayerNode(newUid, `${src.name} Copy`, src.grid.format, src.grid.cloneCow());
-    copy.visible = src.visible;
-    copy.alphaLock = src.alphaLock;
-    copy.clippingMask = src.clippingMask;
-    copy.opacity = src.opacity;
-    copy.blendMode = src.blendMode;
-    this._layers.splice(idx + 1, 0, copy);
-    this._activeLayerUid = copy.uid;
-    return copy;
+
+    if (!src.isGroup()) {
+      const newUid = this._nextUid++;
+      const copy = new RasterLayerNode(
+        newUid,
+        `${src.name} Copy`,
+        src.grid.format,
+        src.grid.cloneCow(),
+        src.nodeType,
+        src.parentUid,
+        src.collapsed
+      );
+      copy.visible = src.visible;
+      copy.alphaLock = src.alphaLock;
+      copy.clippingMask = src.clippingMask;
+      copy.opacity = src.opacity;
+      copy.blendMode = src.blendMode;
+      this._layers.splice(idx + 1, 0, copy);
+      this._activeLayerUid = copy.uid;
+      return copy;
+    }
+
+    const descendantUids = new Set<number>();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const l of this._layers) {
+        if (l.parentUid !== null && l.parentUid !== undefined) {
+          if (l.parentUid === uid || descendantUids.has(l.parentUid)) {
+            if (!descendantUids.has(l.uid)) {
+              descendantUids.add(l.uid);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    const uidMap = new Map<number, number>();
+    const newGroupUid = this._nextUid++;
+    uidMap.set(uid, newGroupUid);
+
+    const groupCopy = new RasterLayerNode(
+      newGroupUid,
+      `${src.name} Copy`,
+      src.grid.format,
+      src.grid.cloneCow(),
+      'group',
+      src.parentUid,
+      src.collapsed
+    );
+    groupCopy.visible = src.visible;
+    groupCopy.opacity = src.opacity;
+    groupCopy.blendMode = src.blendMode;
+
+    const clonedLayers: RasterLayerNode[] = [groupCopy];
+
+    for (const child of this._layers) {
+      if (descendantUids.has(child.uid)) {
+        const childNewUid = this._nextUid++;
+        uidMap.set(child.uid, childNewUid);
+        const childParentUid = child.parentUid !== null && child.parentUid !== undefined
+          ? (uidMap.get(child.parentUid) ?? child.parentUid)
+          : null;
+        const childCopy = new RasterLayerNode(
+          childNewUid,
+          `${child.name} Copy`,
+          child.grid.format,
+          child.grid.cloneCow(),
+          child.nodeType,
+          childParentUid,
+          child.collapsed
+        );
+        childCopy.visible = child.visible;
+        childCopy.alphaLock = child.alphaLock;
+        childCopy.clippingMask = child.clippingMask;
+        childCopy.opacity = child.opacity;
+        childCopy.blendMode = child.blendMode;
+        clonedLayers.push(childCopy);
+      }
+    }
+
+    this._layers.splice(idx + 1, 0, ...clonedLayers);
+    this._activeLayerUid = newGroupUid;
+    return groupCopy;
   }
 
   public deleteLayer(uid: number): boolean {
     if (this._layers.length <= 1) return false;
     const idx = this._layers.findIndex((l) => l.uid === uid);
     if (idx < 0) return false;
-    this._layers.splice(idx, 1);
-    if (this._activeLayerUid === uid) {
-      const nextIdx = Math.max(0, idx - 1);
-      this._activeLayerUid = this._layers[nextIdx].uid;
+    const target = this._layers[idx];
+
+    const toDelete = new Set<number>([uid]);
+    if (target.isGroup()) {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const l of this._layers) {
+          if (l.parentUid !== null && l.parentUid !== undefined && toDelete.has(l.parentUid)) {
+            if (!toDelete.has(l.uid)) {
+              toDelete.add(l.uid);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (this._layers.length <= toDelete.size) {
+      return false;
+    }
+
+    this._layers = this._layers.filter((l) => !toDelete.has(l.uid));
+    if (toDelete.has(this._activeLayerUid)) {
+      const nextIdx = Math.min(idx, this._layers.length - 1);
+      this._activeLayerUid = this._layers[Math.max(0, nextIdx)].uid;
+    }
+    return true;
+  }
+
+  public flattenGroup(
+    groupUid: number,
+    _canvasWidth: number,
+    _canvasHeight: number,
+    colorSpace: ColorSpaceMode
+  ): boolean {
+    const grpIdx = this._layers.findIndex((l) => l.uid === groupUid);
+    if (grpIdx < 0) return false;
+    const grp = this._layers[grpIdx];
+    if (!grp.isGroup()) return false;
+
+    const descendantUids = new Set<number>();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const l of this._layers) {
+        if (l.parentUid !== null && l.parentUid !== undefined) {
+          if (l.parentUid === groupUid || descendantUids.has(l.parentUid)) {
+            if (!descendantUids.has(l.uid)) {
+              descendantUids.add(l.uid);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (descendantUids.size === 0) {
+      grp.nodeType = 'drawing';
+      if (grp.blendMode === BlendMode.PASS_THROUGH) {
+        grp.blendMode = BlendMode.NORMAL;
+      }
+      return true;
+    }
+
+    const mergedGrid = new SparseTileGrid(grp.grid.format);
+    const childLayers = this._layers.filter((l) => descendantUids.has(l.uid));
+
+    const tileCoords = new Set<string>();
+    for (const child of childLayers) {
+      for (const [, tile] of child.grid.entries()) {
+        tileCoords.add(`${tile.tx},${tile.ty}`);
+      }
+    }
+
+    const tileScratchBuf = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
+    for (const key of tileCoords) {
+      const [txStr, tyStr] = key.split(',');
+      const tx = parseInt(txStr, 10);
+      const ty = parseInt(tyStr, 10);
+      tileScratchBuf.fill(0);
+
+      for (const child of childLayers) {
+        if (!child.visible || child.isGroup()) continue;
+        const cTile = child.grid.getTile(tx, ty);
+        if (!cTile) continue;
+        const cBytes = cTile.view();
+        const effOp = this.getRelativeOpacity(child.uid, groupUid);
+        if (effOp <= 0.001) continue;
+
+        for (let i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
+          const off = i * 4;
+          const rawA = cBytes[off + 3];
+          if (rawA === 0) continue;
+          const srcA = (rawA / 255.0) * effOp;
+          const dstA = tileScratchBuf[off + 3] / 255.0;
+
+          LayerStackEngine.blendPixelRgba8Into(
+            tileScratchBuf,
+            off,
+            cBytes[off],
+            cBytes[off + 1],
+            cBytes[off + 2],
+            srcA,
+            tileScratchBuf[off],
+            tileScratchBuf[off + 1],
+            tileScratchBuf[off + 2],
+            dstA,
+            child.blendMode,
+            colorSpace
+          );
+        }
+      }
+
+      let hasAlpha = false;
+      for (let i = 3; i < tileScratchBuf.length; i += 4) {
+        if (tileScratchBuf[i] > 0) {
+          hasAlpha = true;
+          break;
+        }
+      }
+      if (hasAlpha) {
+        mergedGrid.getOrCreateMutableTile(tx, ty).set(tileScratchBuf);
+      }
+    }
+
+    grp.nodeType = 'drawing';
+    grp.grid = mergedGrid;
+    if (grp.blendMode === BlendMode.PASS_THROUGH) {
+      grp.blendMode = BlendMode.NORMAL;
+    }
+
+    this._layers = this._layers.filter((l) => !descendantUids.has(l.uid));
+    if (descendantUids.has(this._activeLayerUid)) {
+      this._activeLayerUid = grp.uid;
     }
     return true;
   }
@@ -254,7 +769,7 @@ export class LayerStackEngine {
       ? bottom.grid.cloneCow()
       : new SparseTileGrid(bottom.grid.format);
 
-    const tileCoordsMap = new Map<string, { tx: number; ty: number }>();
+    const tileCoordsMap = new Map<number, { tx: number; ty: number }>();
     if (!canReuseUntouchedBottomCow) {
       for (const [key, t] of bottom.grid.entries()) {
         tileCoordsMap.set(key, { tx: t.tx, ty: t.ty });
@@ -397,6 +912,7 @@ export class LayerStackEngine {
    */
   public static blendChannel(mode: BlendMode, src: number, dst: number): number {
     switch (mode) {
+      case BlendMode.PASS_THROUGH:
       case BlendMode.NORMAL:
         return src;
       case BlendMode.MULTIPLY:
@@ -491,6 +1007,55 @@ export class LayerStackEngine {
       return;
     }
     const invOutA = 1.0 / outA;
+
+    // Fast-path for Normal blend mode (most common pass in digital painting)
+    // Eliminates per-pixel function branching and 14-case switch overhead
+    if (mode === BlendMode.NORMAL) {
+      if (colorSpace === ColorSpaceMode.LINEAR_LIGHT) {
+        const sR = ColorEngine.srgb8ToLinear(sR8);
+        const sG = ColorEngine.srgb8ToLinear(sG8);
+        const sB = ColorEngine.srgb8ToLinear(sB8);
+
+        const dR = ColorEngine.srgb8ToLinear(dR8);
+        const dG = ColorEngine.srgb8ToLinear(dG8);
+        const dB = ColorEngine.srgb8ToLinear(dB8);
+
+        const effBR = dstA < 0.001 ? sR : dR + (sR - dR) * dstA;
+        const effBG = dstA < 0.001 ? sG : dG + (sG - dG) * dstA;
+        const effBB = dstA < 0.001 ? sB : dB + (sB - dB) * dstA;
+
+        const mixR = (effBR * srcA + dR * dstA * (1.0 - srcA)) * invOutA;
+        const mixG = (effBG * srcA + dG * dstA * (1.0 - srcA)) * invOutA;
+        const mixB = (effBB * srcA + dB * dstA * (1.0 - srcA)) * invOutA;
+
+        outBuffer[outOff] = ColorEngine.linearToSrgb8(mixR);
+        outBuffer[outOff + 1] = ColorEngine.linearToSrgb8(mixG);
+        outBuffer[outOff + 2] = ColorEngine.linearToSrgb8(mixB);
+        outBuffer[outOff + 3] = clamp(Math.round(outA * 255), 0, 255);
+      } else {
+        const sR = sR8 / 255.0;
+        const sG = sG8 / 255.0;
+        const sB = sB8 / 255.0;
+
+        const dR = dR8 / 255.0;
+        const dG = dG8 / 255.0;
+        const dB = dB8 / 255.0;
+
+        const effBR = dstA < 0.001 ? sR : dR + (sR - dR) * dstA;
+        const effBG = dstA < 0.001 ? sG : dG + (sG - dG) * dstA;
+        const effBB = dstA < 0.001 ? sB : dB + (sB - dB) * dstA;
+
+        const mixR = (effBR * srcA + dR * dstA * (1.0 - srcA)) * invOutA;
+        const mixG = (effBG * srcA + dG * dstA * (1.0 - srcA)) * invOutA;
+        const mixB = (effBB * srcA + dB * dstA * (1.0 - srcA)) * invOutA;
+
+        outBuffer[outOff] = clamp(Math.round(mixR * 255), 0, 255);
+        outBuffer[outOff + 1] = clamp(Math.round(mixG * 255), 0, 255);
+        outBuffer[outOff + 2] = clamp(Math.round(mixB * 255), 0, 255);
+        outBuffer[outOff + 3] = clamp(Math.round(outA * 255), 0, 255);
+      }
+      return;
+    }
 
     if (colorSpace === ColorSpaceMode.LINEAR_LIGHT) {
       const sR = ColorEngine.srgb8ToLinear(sR8);
@@ -656,8 +1221,88 @@ export class LayerStackEngine {
     const baseLayerAlpha = anyClippingMask ? new Uint8Array(regionW * regionH) : null;
     let clippingBaseVisible = false;
 
+    // GroupBlender: Track active isolated group
+    let activeIsolatedGroup: number | null = null;
+    let groupScratchBuffer: Uint8ClampedArray | null = null;
+
+    const flushActiveGroup = (activeGrpUid: number) => {
+      if (!groupScratchBuffer) return;
+      const grpLayer = layers.find((l) => l.uid === activeGrpUid);
+      if (!grpLayer) return;
+      const gEffOpacity = LayerStackEngine.getEffectiveOpacityFromList(layers, activeGrpUid);
+      if (gEffOpacity <= 0.001) return;
+
+      for (let py = regionY0; py <= regionY1; py++) {
+        const rowCanvasIdx = py * canvasWidth;
+        const rowRegionIdx = (py - regionY0) * regionW;
+        for (let px = regionX0; px <= regionX1; px++) {
+          const gOff = (rowRegionIdx + (px - regionX0)) * 4;
+          const gRawA = groupScratchBuffer[gOff + 3];
+          if (gRawA === 0) continue;
+
+          const srcA = (gRawA / 255.0) * gEffOpacity;
+          const outOff = (rowCanvasIdx + px) * 4;
+          const dstA = outBuffer[outOff + 3] / 255.0;
+
+          if (grpLayer.blendMode === BlendMode.ERASE) {
+            const nextA = dstA * (1.0 - srcA);
+            outBuffer[outOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
+            continue;
+          }
+
+          LayerStackEngine.blendPixelRgba8Into(
+            outBuffer,
+            outOff,
+            groupScratchBuffer[gOff],
+            groupScratchBuffer[gOff + 1],
+            groupScratchBuffer[gOff + 2],
+            srcA,
+            outBuffer[outOff],
+            outBuffer[outOff + 1],
+            outBuffer[outOff + 2],
+            dstA,
+            grpLayer.blendMode,
+            colorSpace
+          );
+        }
+      }
+    };
+
     for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
       const layer = layers[layerIdx];
+
+      if (layer.isGroup()) {
+        if (activeIsolatedGroup === layer.uid) {
+          flushActiveGroup(layer.uid);
+          activeIsolatedGroup = null;
+          if (groupScratchBuffer) groupScratchBuffer.fill(0);
+        }
+        continue;
+      }
+
+      const isoAncestor = LayerStackEngine.getIsolatedGroupAncestorFromList(layers, layer.uid);
+      if (isoAncestor !== activeIsolatedGroup) {
+        if (activeIsolatedGroup !== null) {
+          flushActiveGroup(activeIsolatedGroup);
+          if (groupScratchBuffer) groupScratchBuffer.fill(0);
+        }
+        if (isoAncestor !== null) {
+          activeIsolatedGroup = isoAncestor;
+          if (!groupScratchBuffer || groupScratchBuffer.length !== regionW * regionH * 4) {
+            groupScratchBuffer = new Uint8ClampedArray(regionW * regionH * 4);
+          } else {
+            groupScratchBuffer.fill(0);
+          }
+        } else {
+          activeIsolatedGroup = null;
+        }
+      }
+
+      const effectiveVisible = LayerStackEngine.isEffectivelyVisibleFromList(layers, layer.uid);
+      const effectiveOpacity = activeIsolatedGroup !== null
+        ? LayerStackEngine.getRelativeOpacityFromList(layers, layer.uid, activeIsolatedGroup)
+        : LayerStackEngine.getEffectiveOpacityFromList(layers, layer.uid);
+
       const nextLayerIsClipped =
         anyClippingMask && layerIdx + 1 < layers.length && layers[layerIdx + 1].clippingMask;
       const recordAsClippingBase = !layer.clippingMask && nextLayerIsClipped && baseLayerAlpha !== null;
@@ -666,33 +1311,37 @@ export class LayerStackEngine {
         if (recordAsClippingBase && baseLayerAlpha) {
           baseLayerAlpha.fill(0);
         }
-        clippingBaseVisible = layer.visible;
+        clippingBaseVisible = effectiveVisible;
       }
 
-      if (!layer.visible) continue;
+      if (!effectiveVisible) continue;
       if (layer.clippingMask && !clippingBaseVisible) continue;
 
       const hasScratchOverlay = Boolean(scratchGrid && layer.uid === scratchTargetLayerUid);
+      const isInIsolatedGroup = activeIsolatedGroup !== null;
 
       if (!hasScratchOverlay) {
-        if (layer.opacity <= 0.001) continue;
-        for (const [, tile] of layer.grid.entries()) {
-          const tileOriginX = tile.tx * TILE_SIZE;
-          const tileOriginY = tile.ty * TILE_SIZE;
-          if (
-            tileOriginX > regionX1 ||
-            tileOriginY > regionY1 ||
-            tileOriginX + TILE_SIZE - 1 < regionX0 ||
-            tileOriginY + TILE_SIZE - 1 < regionY0
-          ) {
-            continue;
-          }
+        if (effectiveOpacity <= 0.001) continue;
 
-          const x0 = Math.max(regionX0, tileOriginX);
-          const x1 = Math.min(regionX1, tileOriginX + TILE_SIZE - 1);
-          const y0 = Math.max(regionY0, tileOriginY);
-          const y1 = Math.min(regionY1, tileOriginY + TILE_SIZE - 1);
-          const tileBytes = tile.view();
+        // Direct bounded tile iteration (GroupBlender optimization from legacy C++ engine):
+        // Only inspect tiles strictly intersecting the dirty region [regionX0..regionX1, regionY0..regionY1]
+        const startTx = Math.max(0, Math.floor(regionX0 / TILE_SIZE));
+        const endTx = Math.min(Math.ceil(canvasWidth / TILE_SIZE) - 1, Math.floor(regionX1 / TILE_SIZE));
+        const startTy = Math.max(0, Math.floor(regionY0 / TILE_SIZE));
+        const endTy = Math.min(Math.ceil(canvasHeight / TILE_SIZE) - 1, Math.floor(regionY1 / TILE_SIZE));
+
+        for (let ty = startTy; ty <= endTy; ty++) {
+          for (let tx = startTx; tx <= endTx; tx++) {
+            const tile = layer.grid.getTile(tx, ty);
+            if (!tile) continue;
+
+            const tileOriginX = tx * TILE_SIZE;
+            const tileOriginY = ty * TILE_SIZE;
+            const x0 = Math.max(regionX0, tileOriginX);
+            const x1 = Math.min(regionX1, tileOriginX + TILE_SIZE - 1);
+            const y0 = Math.max(regionY0, tileOriginY);
+            const y1 = Math.min(regionY1, tileOriginY + TILE_SIZE - 1);
+            const tileBytes = tile.view();
 
           for (let py = y0; py <= y1; py++) {
             const ly = py - tileOriginY;
@@ -710,37 +1359,64 @@ export class LayerStackEngine {
               }
               if (rawSrcA === 0) continue;
 
-              let srcA = (rawSrcA / 255.0) * layer.opacity;
+              let srcA = (rawSrcA / 255.0) * effectiveOpacity;
               if (layer.clippingMask && baseLayerAlpha) {
                 srcA *= baseLayerAlpha[regionIdx] / 255.0;
                 if (srcA <= 0.001) continue;
               }
 
-              const outOff = (rowCanvasIdx + px) * 4;
-              const dstA = outBuffer[outOff + 3] / 255.0;
+              if (isInIsolatedGroup && groupScratchBuffer) {
+                const targetOff = regionIdx * 4;
+                const dstA = groupScratchBuffer[targetOff + 3] / 255.0;
 
-              if (layer.blendMode === BlendMode.ERASE) {
-                const nextA = dstA * (1.0 - srcA);
-                outBuffer[outOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
-                continue;
+                if (layer.blendMode === BlendMode.ERASE) {
+                  const nextA = dstA * (1.0 - srcA);
+                  groupScratchBuffer[targetOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
+                  continue;
+                }
+
+                LayerStackEngine.blendPixelRgba8Into(
+                  groupScratchBuffer,
+                  targetOff,
+                  tileBytes[tOff],
+                  tileBytes[tOff + 1],
+                  tileBytes[tOff + 2],
+                  srcA,
+                  groupScratchBuffer[targetOff],
+                  groupScratchBuffer[targetOff + 1],
+                  groupScratchBuffer[targetOff + 2],
+                  dstA,
+                  layer.blendMode,
+                  colorSpace
+                );
+              } else {
+                const outOff = (rowCanvasIdx + px) * 4;
+                const dstA = outBuffer[outOff + 3] / 255.0;
+
+                if (layer.blendMode === BlendMode.ERASE) {
+                  const nextA = dstA * (1.0 - srcA);
+                  outBuffer[outOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
+                  continue;
+                }
+
+                LayerStackEngine.blendPixelRgba8Into(
+                  outBuffer,
+                  outOff,
+                  tileBytes[tOff],
+                  tileBytes[tOff + 1],
+                  tileBytes[tOff + 2],
+                  srcA,
+                  outBuffer[outOff],
+                  outBuffer[outOff + 1],
+                  outBuffer[outOff + 2],
+                  dstA,
+                  layer.blendMode,
+                  colorSpace
+                );
               }
-
-              LayerStackEngine.blendPixelRgba8Into(
-                outBuffer,
-                outOff,
-                tileBytes[tOff],
-                tileBytes[tOff + 1],
-                tileBytes[tOff + 2],
-                srcA,
-                outBuffer[outOff],
-                outBuffer[outOff + 1],
-                outBuffer[outOff + 2],
-                dstA,
-                layer.blendMode,
-                colorSpace
-              );
             }
           }
+        }
         }
       } else if (scratchGrid) {
         // Direct bounded tile iteration: check only tiles that intersect [regionX0..regionX1, regionY0..regionY1]
@@ -807,42 +1483,72 @@ export class LayerStackEngine {
                 if (recordAsClippingBase && baseLayerAlpha) {
                   baseLayerAlpha[regionIdx] = uA;
                 }
-                if (uA === 0 || layer.opacity <= 0.001) continue;
+                if (uA === 0 || effectiveOpacity <= 0.001) continue;
 
-                let srcA = (uA / 255.0) * layer.opacity;
+                let srcA = (uA / 255.0) * effectiveOpacity;
                 if (layer.clippingMask && baseLayerAlpha) {
                   srcA *= baseLayerAlpha[regionIdx] / 255.0;
                   if (srcA <= 0.001) continue;
                 }
 
-                const outOff = (rowCanvasIdx + px) * 4;
-                const dstA = outBuffer[outOff + 3] / 255.0;
+                if (isInIsolatedGroup && groupScratchBuffer) {
+                  const targetOff = regionIdx * 4;
+                  const dstA = groupScratchBuffer[targetOff + 3] / 255.0;
 
-                if (layer.blendMode === BlendMode.ERASE) {
-                  const nextA = dstA * (1.0 - srcA);
-                  outBuffer[outOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
-                  continue;
+                  if (layer.blendMode === BlendMode.ERASE) {
+                    const nextA = dstA * (1.0 - srcA);
+                    groupScratchBuffer[targetOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
+                    continue;
+                  }
+
+                  LayerStackEngine.blendPixelRgba8Into(
+                    groupScratchBuffer,
+                    targetOff,
+                    uR,
+                    uG,
+                    uB,
+                    srcA,
+                    groupScratchBuffer[targetOff],
+                    groupScratchBuffer[targetOff + 1],
+                    groupScratchBuffer[targetOff + 2],
+                    dstA,
+                    layer.blendMode,
+                    colorSpace
+                  );
+                } else {
+                  const outOff = (rowCanvasIdx + px) * 4;
+                  const dstA = outBuffer[outOff + 3] / 255.0;
+
+                  if (layer.blendMode === BlendMode.ERASE) {
+                    const nextA = dstA * (1.0 - srcA);
+                    outBuffer[outOff + 3] = clamp(Math.round(nextA * 255), 0, 255);
+                    continue;
+                  }
+
+                  LayerStackEngine.blendPixelRgba8Into(
+                    outBuffer,
+                    outOff,
+                    uR,
+                    uG,
+                    uB,
+                    srcA,
+                    outBuffer[outOff],
+                    outBuffer[outOff + 1],
+                    outBuffer[outOff + 2],
+                    dstA,
+                    layer.blendMode,
+                    colorSpace
+                  );
                 }
-
-                LayerStackEngine.blendPixelRgba8Into(
-                  outBuffer,
-                  outOff,
-                  uR,
-                  uG,
-                  uB,
-                  srcA,
-                  outBuffer[outOff],
-                  outBuffer[outOff + 1],
-                  outBuffer[outOff + 2],
-                  dstA,
-                  layer.blendMode,
-                  colorSpace
-                );
               }
             }
           }
         }
       }
+    }
+
+    if (activeIsolatedGroup !== null) {
+      flushActiveGroup(activeIsolatedGroup);
     }
   }
 }

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4b",
+  "builtAt": "2026-11-03",
+  "command": "npm run desktop:build",
+  "result": "PASS",
+  "vite": {
+    "result": "PASS",
+    "version": "8.3.5",
+    "modulesTransformed": 1725,
+    "indexJsBytes": 237410,
+    "appJsBytes": 410590,
+    "wasmBytes": 555610
+  },
+  "tauri": {
+    "result": "PASS",
+    "target": "x64",
+    "releaseExecutable": {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "sizeBytes": 71233024,
+      "sha256": "AC0259F3E7AA8B9D47EEA36E4A45AA24EA6CA584BF3A720976FA6AE966AC6EFB"
+    },
+    "msi": {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "sizeBytes": 61825024,
+      "sha256": "72FAF4868AB7450E55607B9E356F95A71AA6A465820FB17FCF397FD857316A96"
+    },
+    "nsis": {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "sizeBytes": 60790729,
+      "sha256": "7538E0E7CC4B8CA49E18B5F0EE450503B47E6ABA7B38306749D6161F72983F9C"
+    }
+  },
+  "tauriConfig": {
+    "withGlobalTauri": true,
+    "sha256": "8094F61D09F612E9AC4F8AAAA591991A5EBD6E59A883ED7A616C076555D14B51"
+  },
+  "limits": [
+    "Production UI still uses the WASM EngineBridgeClient; the native session is not injected into CanvasViewport.",
+    "No live native_session_frame invocation was executed through the packaged WebView2. The startup smoke proves Tauri/WebView2 boot only.",
+    "No physical stylus test or host-vs-WASM benchmark was performed."
+  ]
+}

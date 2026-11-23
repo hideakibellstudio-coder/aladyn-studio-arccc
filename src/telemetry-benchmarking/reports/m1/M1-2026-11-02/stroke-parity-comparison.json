@@ -1,0 +1,178 @@
+{
+  "schema": "aladyn-m1-stroke-parity-comparison/1.0",
+  "capturedUtc": "2026-11-02T14:46:11.133Z",
+  "results": [
+    {
+      "scenario": "single-dab",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 0,
+      "differingPixelPercent": 0,
+      "differingBytes": 0,
+      "alphaDifferingPixels": 0,
+      "maxAbsoluteChannelDelta": 0,
+      "differingPixelBoundingBox": null,
+      "firstDifferences": []
+    },
+    {
+      "scenario": "single-dab-low-pressure",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 0,
+      "differingPixelPercent": 0,
+      "differingBytes": 0,
+      "alphaDifferingPixels": 0,
+      "maxAbsoluteChannelDelta": 0,
+      "differingPixelBoundingBox": null,
+      "firstDifferences": []
+    },
+    {
+      "scenario": "single-dab-fixed-size-no-taper",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 0,
+      "differingPixelPercent": 0,
+      "differingBytes": 0,
+      "alphaDifferingPixels": 0,
+      "maxAbsoluteChannelDelta": 0,
+      "differingPixelBoundingBox": null,
+      "firstDifferences": []
+    },
+    {
+      "scenario": "single-dab-fixed-size-taper",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 0,
+      "differingPixelPercent": 0,
+      "differingBytes": 0,
+      "alphaDifferingPixels": 0,
+      "maxAbsoluteChannelDelta": 0,
+      "differingPixelBoundingBox": null,
+      "firstDifferences": []
+    },
+    {
+      "scenario": "straight-stroke",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 2,
+      "differingPixelPercent": 0.000763,
+      "differingBytes": 2,
+      "alphaDifferingPixels": 2,
+      "maxAbsoluteChannelDelta": 1,
+      "differingPixelBoundingBox": {
+        "minX": 371,
+        "minY": 255,
+        "maxX": 371,
+        "maxY": 256,
+        "width": 1,
+        "height": 2
+      },
+      "firstDifferences": [
+        {
+          "x": 371,
+          "y": 255,
+          "ts": [
+            217,
+            83,
+            79,
+            9
+          ],
+          "wasm": [
+            217,
+            83,
+            79,
+            8
+          ],
+          "deltas": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "x": 371,
+          "y": 256,
+          "ts": [
+            217,
+            83,
+            79,
+            9
+          ],
+          "wasm": [
+            217,
+            83,
+            79,
+            8
+          ],
+          "deltas": [
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": "spiral-120",
+      "dimensions": {
+        "width": 512,
+        "height": 512,
+        "pixels": 262144
+      },
+      "differingPixels": 1,
+      "differingPixelPercent": 0.000381,
+      "differingBytes": 1,
+      "alphaDifferingPixels": 1,
+      "maxAbsoluteChannelDelta": 1,
+      "differingPixelBoundingBox": {
+        "minX": 203,
+        "minY": 261,
+        "maxX": 203,
+        "maxY": 261,
+        "width": 1,
+        "height": 1
+      },
+      "firstDifferences": [
+        {
+          "x": 203,
+          "y": 261,
+          "ts": [
+            217,
+            83,
+            79,
+            203
+          ],
+          "wasm": [
+            217,
+            83,
+            79,
+            202
+          ],
+          "deltas": [
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

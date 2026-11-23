@@ -46,6 +46,8 @@ export interface DockAssignmentState {
 }
 
 export { BrushStudioDialog } from './brush-studio-dialog';
+export { PenCalibrationDialog } from './pen-calibration-dialog';
+export { CurveLutDialog } from './curve-lut-dialog';
 
 interface NewDocumentDialogProps {
   readonly isOpen: boolean;

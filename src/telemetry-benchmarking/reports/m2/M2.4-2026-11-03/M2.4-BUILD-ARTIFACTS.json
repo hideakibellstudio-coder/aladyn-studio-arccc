@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "stage": "M2.4",
+  "builtAt": "2026-11-03",
+  "command": "npm run desktop:build",
+  "result": "PASS",
+  "vite": {
+    "result": "PASS",
+    "version": "8.3.5",
+    "modulesTransformed": 1723,
+    "indexJsBytes": 237410,
+    "appJsBytes": 410590,
+    "wasmBytes": 555610
+  },
+  "tauri": {
+    "result": "PASS",
+    "target": "x64",
+    "releaseExecutable": {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "sizeBytes": 70805504,
+      "sha256": "14CE4FD70E03CB59D9FC3D33F8E3702A8A523ADB19F01BAF799A4E05B14E60AF"
+    },
+    "msi": {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "sizeBytes": 61706240,
+      "sha256": "B304AA35109E6F50FE8BED00E325D84804780DD677D564DD3927E6AAAA8F7977"
+    },
+    "nsis": {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "sizeBytes": 60707204,
+      "sha256": "812C0EAB2E3AFF58194F986023FA8FF92A71D221DF3EB89AE5CCF33BAB80BFEF"
+    }
+  },
+  "sourceChanges": [
+    "src/ui/core/canvas-viewport/index.tsx",
+    "src/ui/core/canvas-viewport/pointer-input.ts",
+    "src/ui/core/canvas-viewport/pointer-input.test.ts",
+    "package.json"
+  ],
+  "notModifiedInM24": [
+    "src/ui/core/canvas-viewport/webgl-viewport-renderer.ts",
+    "src/ui/infrastructure/bridge-client/index.ts",
+    "src/bridge/core/bindings/index.ts",
+    "src/main.tsx",
+    "src/wasm-bootstrap.ts",
+    "src-tauri/src/main.rs",
+    "crates/aladyn-engine/src/boundary/mod.rs",
+    "crates/aladyn-engine/src/lib.rs",
+    "tsconfig.json"
+  ],
+  "limitations": [
+    "Automated integration test ran against production Vite bundle in Chrome, not packaged WebView2.",
+    "Synthetic PointerEvents were used; physical stylus was not tested.",
+    "Host Tauri AppState still contains a separate Engine instance; ARC-09 and ARC-12 remain NC."
+  ]
+}

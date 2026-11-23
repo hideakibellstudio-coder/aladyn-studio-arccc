@@ -1,0 +1,60 @@
+{
+  "schema": "aladyn.m2.3.probe-desktop-artifacts.v1",
+  "date": "2026-11-03",
+  "workspaceCommit": "3cfe1d39f46de33276f5693e95f785d46dc213fc",
+  "build": {
+    "command": "npm run desktop:build",
+    "exitCode": 0,
+    "correctedDirtyResetFix": true,
+    "typescriptSourceProbe": "src/telemetry-benchmarking/reports/m2/M2.3-2026-11-03/m2.3-webview-probe.ts.txt",
+    "vite": {
+      "version": "8.3.5",
+      "modulesTransformed": 1723,
+      "probeChunk": "m2.3-webview-probe-P-FUTO2Q.js",
+      "probeChunkBytes": 17470,
+      "probeChunkGzipBytes": 6070,
+      "mainIndexChunkBytes": 237560,
+      "appChunkBytes": 411840
+    }
+  },
+  "outputs": [
+    {
+      "path": "src-tauri/target/release/aladyn-studio-desktop.exe",
+      "bytes": 71079936,
+      "sha256": "3B7E55B45F2137DCEFB7A7672A3A88877B8C4FF233DF905D14AAAF524616B206",
+      "containsTemporaryM2_3ProbeCommands": true
+    },
+    {
+      "path": "src-tauri/target/release/bundle/msi/Aladyn Studio_2.2.0_x64_en-US.msi",
+      "bytes": 61788160,
+      "sha256": "1F87302D19490C71E02636123EE5E0E3E2BF98C5DF5541682108833268BFCC92",
+      "containsTemporaryM2_3ProbeCommands": true
+    },
+    {
+      "path": "src-tauri/target/release/bundle/nsis/Aladyn Studio_2.2.0_x64-setup.exe",
+      "bytes": 60761296,
+      "sha256": "ED9EA486F6097924FFC3718C20ACC314975D93095492ACFCBE0EEEF2A7DA3018",
+      "containsTemporaryM2_3ProbeCommands": true
+    }
+  ],
+  "sessions": [
+    {
+      "session": "run1",
+      "order": ["rust-wasm-webview", "rust-native-host"],
+      "report": "M2.3-webview-session-run1.json",
+      "success": true
+    },
+    {
+      "session": "run2",
+      "order": ["rust-native-host", "rust-wasm-webview"],
+      "report": "M2.3-webview-session-run2.json",
+      "success": true
+    }
+  ],
+  "restoration": {
+    "productionSourceFilesRestored": 10,
+    "productionSourceFilesHashMatched": 10,
+    "applicationCodeCutoverPerformed": false,
+    "desktopPackageIsProbeOnlyAndNotProductionRelease": true
+  }
+}

@@ -1,0 +1,241 @@
+{
+  "execution": {
+    "architecture": "x86_64",
+    "os": "windows",
+    "pointerWidth": 64,
+    "profile": "release"
+  },
+  "initialization": {
+    "documentCreateTimed": false,
+    "engineConstructorMs": 0.5357
+  },
+  "lifecycle": {
+    "afterCancelHash": "b0ec9dc5",
+    "allLifecycleChecksPassed": true,
+    "beforeCancelHash": "b0ec9dc5",
+    "cancelRestored": true,
+    "closedAfterClose": true,
+    "committedHash": "b0cba79d",
+    "exportBytes": 350596,
+    "exportPath": "native-core-lifecycle.lumen",
+    "redoRestored": true,
+    "redoSucceeded": true,
+    "redoneHash": "b0cba79d",
+    "reopenRestored": true,
+    "reopenSucceeded": true,
+    "reopenedHash": "b0cba79d",
+    "runtime": "native-rust-core",
+    "undoRestored": true,
+    "undoSucceeded": true,
+    "undoneHash": "b0ec9dc5"
+  },
+  "limitations": [
+    "Measures the same AladynPaintingEngineFacade implementation used by Tauri AppState, in a standalone native Rust process.",
+    "Does not include Tauri command dispatch, IPC serialization, WebView event scheduling, GPU upload, or full application startup.",
+    "Core call wall time is not directly equivalent to M1 Bridge flow wall time; engine-internal telemetry and pixel parity are the primary cross-runtime comparison points.",
+    "Memory is the Engine sparse-tile allocation metric; process RSS and total application memory are not measured here."
+  ],
+  "runtime": "native-rust-core",
+  "samples": [
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.00245,
+      "compositingMs": 0.0925,
+      "coreCallWallMs": 12.9817,
+      "engineStrokeMs": 5.3994,
+      "iteration": 1,
+      "phase": "warmup",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002256,
+      "compositingMs": 0.0906,
+      "coreCallWallMs": 12.3917,
+      "engineStrokeMs": 4.9714,
+      "iteration": 2,
+      "phase": "warmup",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.0023,
+      "compositingMs": 0.0941,
+      "coreCallWallMs": 12.512799999999999,
+      "engineStrokeMs": 5.068,
+      "iteration": 3,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.00249,
+      "compositingMs": 0.1019,
+      "coreCallWallMs": 13.9788,
+      "engineStrokeMs": 5.487,
+      "iteration": 4,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002331,
+      "compositingMs": 0.0905,
+      "coreCallWallMs": 12.8489,
+      "engineStrokeMs": 5.1368,
+      "iteration": 5,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002309,
+      "compositingMs": 0.0914,
+      "coreCallWallMs": 12.655700000000001,
+      "engineStrokeMs": 5.0877,
+      "iteration": 6,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002413,
+      "compositingMs": 0.1199,
+      "coreCallWallMs": 12.9051,
+      "engineStrokeMs": 5.3179,
+      "iteration": 7,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002516,
+      "compositingMs": 0.1013,
+      "coreCallWallMs": 13.5128,
+      "engineStrokeMs": 5.5435,
+      "iteration": 8,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002305,
+      "compositingMs": 0.0937,
+      "coreCallWallMs": 12.6277,
+      "engineStrokeMs": 5.0794,
+      "iteration": 9,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002279,
+      "compositingMs": 0.0941,
+      "coreCallWallMs": 12.699399999999999,
+      "engineStrokeMs": 5.0216,
+      "iteration": 10,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.00237,
+      "compositingMs": 0.091,
+      "coreCallWallMs": 12.9103,
+      "engineStrokeMs": 5.2215,
+      "iteration": 11,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    },
+    {
+      "activeTiles": 7,
+      "allocatedKiB": 448.0,
+      "averageMsPerDab": 0.002327,
+      "compositingMs": 0.0909,
+      "coreCallWallMs": 12.5609,
+      "engineStrokeMs": 5.1273,
+      "iteration": 12,
+      "phase": "measured",
+      "pixelHash": "04875c77",
+      "totalDabs": 2203,
+      "totalStrokes": 1
+    }
+  ],
+  "schema": "aladyn.m2.1-core-runtime-benchmark/1.0",
+  "statistics": {
+    "activeTiles": 7,
+    "allocatedKiB": 448.0,
+    "compositingMs": {
+      "max": 0.1199,
+      "median": 0.09390000000000001,
+      "min": 0.0905,
+      "p95": 0.11179999999999998
+    },
+    "coreCallWallMs": {
+      "max": 13.9788,
+      "median": 12.774149999999999,
+      "min": 12.512799999999999,
+      "p95": 13.7691
+    },
+    "engineStrokeMs": {
+      "max": 5.5435,
+      "median": 5.13205,
+      "min": 5.0216,
+      "p95": 5.518075
+    },
+    "pixelHash": "04875c77",
+    "rgbaBytes": 3145728,
+    "rgbaFile": "native-core-golden.rgba",
+    "totalDabs": 2203,
+    "totalStrokes": 1
+  },
+  "workload": {
+    "canvasHeight": 768,
+    "canvasWidth": 1024,
+    "colorRgba": [
+      217,
+      83,
+      79,
+      255
+    ],
+    "description": "M1 reference G-Pen spiral, same 120 samples and same document/preset/color inputs",
+    "id": "technical-spiral-stroke-120",
+    "measuredIterations": 10,
+    "presetId": "g-pen-ink",
+    "strokeSamples": 120,
+    "warmupIterations": 2
+  }
+}
