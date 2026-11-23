@@ -44,7 +44,7 @@ fn get_native_engine_stats(state: State<AppState>) -> EngineStats {
         layer_count,
         architecture: "ARCcC Native Engine Session protocol v2 (Rust)".to_string(),
         engine_status:
-            "Owner nativo versionado e isolado; integração do CanvasViewport ainda não cortada"
+            "Owner Rust único via NativeEngineSession protocol v2 e NativeStudioBridgeAdapter"
                 .to_string(),
     }
 }

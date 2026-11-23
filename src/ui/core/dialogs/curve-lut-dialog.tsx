@@ -10,7 +10,7 @@ import {
   BEZIER_CURVE_PRESETS,
   BezierLutCurve,
   CurvePresetId,
-  EngineBridgeClient,
+  StudioBridge,
   Point2D,
   StudioStateSnapshot,
 } from '../../infrastructure/bridge-client';
@@ -24,7 +24,7 @@ export interface CurveLutDialogProps {
   readonly snapshot: StudioStateSnapshot;
   readonly theme: StudioThemeTokens;
   readonly t: TranslationDictionary;
-  readonly bridge: EngineBridgeClient;
+  readonly bridge: StudioBridge;
   readonly onClose: () => void;
 }
 

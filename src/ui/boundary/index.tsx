@@ -273,7 +273,7 @@ export const AladynStudioApp: React.FC = () => {
   };
 
   // Unified File -> Open handler (.lumen JSON packages AND .PNG / raster images)
-  const handleUnifiedFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUnifiedFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -281,10 +281,10 @@ export const AladynStudioApp: React.FC = () => {
     const lower = file.name.toLowerCase();
     if (lower.endsWith('.lumen') || lower.endsWith('.json')) {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         if (typeof reader.result === 'string') {
           try {
-            bridge.importLumenJson(reader.result);
+            await bridge.importLumenJson(reader.result);
             handleResetViewport();
           } catch (err) {
             console.error('Failed to import .lumen package:', err);
@@ -298,7 +298,7 @@ export const AladynStudioApp: React.FC = () => {
       reader.onload = () => {
         if (typeof reader.result !== 'string') return;
         const img = new Image();
-        img.onload = () => {
+        img.onload = async () => {
           const w = Math.max(16, Math.min(4096, img.naturalWidth || img.width || 1024));
           const h = Math.max(16, Math.min(4096, img.naturalHeight || img.height || 768));
           const offCanvas = document.createElement('canvas');
@@ -308,8 +308,12 @@ export const AladynStudioApp: React.FC = () => {
           if (!ctx) return;
           ctx.drawImage(img, 0, 0, w, h);
           const imgData = ctx.getImageData(0, 0, w, h);
-          bridge.importRasterImageRgba(w, h, imgData.data, file.name);
-          handleResetViewport();
+          try {
+            await bridge.importRasterImageRgba(w, h, imgData.data, file.name);
+            handleResetViewport();
+          } catch (err) {
+            console.error('Failed to import raster image:', err);
+          }
         };
         img.src = reader.result;
       };
@@ -318,13 +322,14 @@ export const AladynStudioApp: React.FC = () => {
   };
 
   // Unified Save As / Export execution (.lumen and .png with backend renderExportBuffer)
-  const handleConfirmExport = (
+  const handleConfirmExport = async (
     format: 'lumen' | 'png',
     filename: string,
     options: ExportRenderOptions
   ) => {
-    if (format === 'lumen') {
-      const json = bridge.exportLumenJson();
+    try {
+      if (format === 'lumen') {
+      const json = await bridge.exportLumenJson();
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -332,8 +337,8 @@ export const AladynStudioApp: React.FC = () => {
       a.download = `${filename}.lumen`;
       a.click();
       URL.revokeObjectURL(url);
-    } else {
-      const rendered = bridge.renderExportBuffer(options);
+      } else {
+      const rendered = await bridge.renderExportBuffer(options);
       const offCanvas = document.createElement('canvas');
       offCanvas.width = rendered.width;
       offCanvas.height = rendered.height;
@@ -347,6 +352,9 @@ export const AladynStudioApp: React.FC = () => {
       a.href = dataUrl;
       a.download = `${filename}.png`;
       a.click();
+      }
+    } catch (error) {
+      console.error('[StudioIO] Native export failed:', error);
     }
   };
 

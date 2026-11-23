@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import {
   ColorSpaceMode,
-  EngineBridgeClient,
+  StudioBridge,
   ICCProfileId,
   StudioStateSnapshot,
   SymmetryMode,
@@ -48,7 +48,7 @@ export type WorkspaceLayoutMode = 'floating' | 'dock';
 
 interface TopBarProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   viewport: ViewportTransform;
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onResetViewport: () => void;

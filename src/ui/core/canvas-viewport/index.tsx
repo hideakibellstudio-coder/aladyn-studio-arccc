@@ -5,12 +5,12 @@
  * - Real-time GPU 2D affine vertex/fragment shader camera (pan, zoom, rotation, flipX at 144 FPS).
  * - Zero-copy surgical GPU texture streaming via `gl.texSubImage2D` with row stride offsets.
  * - Screen-sized overlay canvas for dual-tone circular cursor, symmetry guides & selection marquee.
- * - Maps pointer gestures into exact document coordinates via `EngineBridgeClient.screenToDocumentPoint`.
+ * - Maps pointer gestures into exact document coordinates via `StudioBridge.screenToDocumentPoint`.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  EngineBridgeClient,
+  StudioBridge,
   Point2D,
   StudioStateSnapshot,
   SymmetryMode,
@@ -25,7 +25,7 @@ import {
 
 interface CanvasViewportProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   viewport: ViewportTransform;
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onCursorDocPosChange?: (pt: Point2D | null) => void;
@@ -229,7 +229,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
 
   /**
    * Maps screen pointer coordinates (clientX, clientY) into exact document coordinates (x, y)
-   * using the invertible 2D affine matrix in `EngineBridgeClient.screenToDocumentPoint`
+   * using the invertible 2D affine matrix in `StudioBridge.screenToDocumentPoint`
    */
   const screenToDocumentPoint = (clientX: number, clientY: number): Point2D => {
     const container = viewportContainerRef.current;
@@ -397,20 +397,40 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   // Stable loop dependent only on bridge & activeTool - NEVER unmounts during mouse movements!
   useEffect(() => {
     let animId: number;
+    let catchupPending = false;
+    let disposed = false;
+
     const tickCatchup = () => {
-      if (isStrokeActiveRef.current && (snapshot.activeTool === 'brush' || snapshot.activeTool === 'eraser')) {
+      if (!catchupPending &&
+        isStrokeActiveRef.current &&
+        (snapshot.activeTool === 'brush' || snapshot.activeTool === 'eraser')) {
         const now = performance.now();
         if (now - lastPointerMoveTimeRef.current >= 20) {
-          const advanced = bridge.tickStrokeCatchup(now);
-          if (advanced || bridge.getActiveStrokeTipPos()) {
-            drawOverlaysRef.current();
-          }
+          catchupPending = true;
+          void Promise.resolve(bridge.tickStrokeCatchup(now))
+            .then((advanced) => {
+              if (!disposed && (advanced || bridge.getActiveStrokeTipPos())) {
+                drawOverlaysRef.current();
+              }
+            })
+            .catch((error: unknown) => {
+              if (!disposed) {
+                console.error('[CanvasViewport] Native stroke catch-up failed:', error);
+              }
+            })
+            .finally(() => {
+              catchupPending = false;
+            });
         }
       }
       animId = requestAnimationFrame(tickCatchup);
     };
+
     animId = requestAnimationFrame(tickCatchup);
-    return () => cancelAnimationFrame(animId);
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(animId);
+    };
   }, [bridge, snapshot.activeTool]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {

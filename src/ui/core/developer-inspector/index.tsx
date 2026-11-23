@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import {
   ARCCC_MODULE_CATALOG,
-  EngineBridgeClient,
+  StudioBridge,
   PracticalFlowExecutionReport,
   PracticalSimulationCommand,
   StudioStateSnapshot,
@@ -39,7 +39,7 @@ interface DeveloperInspectorProps {
   open: boolean;
   onClose: () => void;
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   panels: Record<FloatingPanelId, FloatingPanelGeometry>;
   onUpdatePanelGeometry: (id: FloatingPanelId, patch: Partial<FloatingPanelGeometry>) => void;
   onResetPanels: () => void;
@@ -76,9 +76,13 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   const liveVerdict = TelemetryBenchmarkJudge.evaluateSnapshot(snapshot.telemetry, 128);
   const integrity = bridge.validateArchitectureIntegrity();
 
-  const runSimulation = (cmd: PracticalSimulationCommand) => {
-    const report = mcpExecutePracticalFlow(bridge, 'src/engine', cmd);
-    setLastMcpReport(report);
+  const runSimulation = async (cmd: PracticalSimulationCommand) => {
+    try {
+      const report = await mcpExecutePracticalFlow(bridge, 'src/engine', cmd);
+      setLastMcpReport(report);
+    } catch (error) {
+      console.error('[DeveloperInspector] Native practical flow failed:', error);
+    }
   };
 
   return (

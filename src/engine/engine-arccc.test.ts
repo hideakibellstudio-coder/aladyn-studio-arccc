@@ -223,28 +223,28 @@ test('Achados 2, 5, 6, 7 (Core Level 9 Layer Engine): WYSIWYG Scratch, Luminosit
   assert.equal(outHiddenBase[idx + 3], 0);
 });
 
-test('Pillar 3, 4 & 5: Execute all 3 Technical Flows and all 3 User Profile Journeys with 100% Gate Pass', () => {
+test('Pillar 3, 4 & 5: Execute all 3 Technical Flows and all 3 User Profile Journeys with 100% Gate Pass', async () => {
   const bridge = new EngineBridgeClient(512, 512, false);
   assert.equal(bridge.getSnapshot().contractVersion, BRIDGE_CONTRACT_VERSION);
 
   // 1. Technical 120-sample spiral stroke
-  const spiralReport = mcpExecutePracticalFlow(bridge, 'src/engine', 'simulate-120-sample-spiral-stroke');
+  const spiralReport = await mcpExecutePracticalFlow(bridge, 'src/engine', 'simulate-120-sample-spiral-stroke');
   assert.deepEqual(spiralReport.judgeVerdict.gates.filter((g) => !g.passed), []);
 
   // 2. User Profile 1: Beginner Artist (Sketch, Esc Cancel preserving Redo, Selection Flood Fill)
-  const beginnerReport = mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-beginner-sketch-and-fill');
+  const beginnerReport = await mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-beginner-sketch-and-fill');
   assert.deepEqual(beginnerReport.judgeVerdict.gates.filter((g) => !g.passed), []);
 
   // 3. User Profile 2: Digital Illustrator (WYSIWYG Multiply 55% Scratch Parity & Sparse Merge Down)
-  const illustratorReport = mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-illustrator-layers-clipping-wysiwyg');
+  const illustratorReport = await mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-illustrator-layers-clipping-wysiwyg');
   assert.deepEqual(illustratorReport.judgeVerdict.gates.filter((g) => !g.passed), []);
 
   // 4. User Profile 3: Professional Painter (Rotated/Flipped Viewport Affine Accuracy & .lumen Roundtrip)
-  const proReport = mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-pro-painter-viewport-icc-io');
+  const proReport = await mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-pro-painter-viewport-icc-io');
   assert.deepEqual(proReport.judgeVerdict.gates.filter((g) => !g.passed), []);
 
   // 5. User Profile 4: Desktop UX, Error Resilience & Edge Cases
-  const edgeCasesReport = mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-desktop-user-edge-cases');
+  const edgeCasesReport = await mcpExecutePracticalFlow(bridge, 'src/engine', 'profile-desktop-user-edge-cases');
   assert.deepEqual(edgeCasesReport.judgeVerdict.gates.filter((g) => !g.passed), []);
 
   const modules = discoverSimulatableModules();

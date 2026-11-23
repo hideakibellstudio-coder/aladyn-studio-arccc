@@ -50,7 +50,7 @@ for (let iteration = 0; iteration < WARMUPS + MEASURED; iteration++) {
   bridge.resetNewDocument(1024, 768, false);
   const before = bridge.getSnapshot().telemetry;
   const started = performance.now();
-  const report = mcpExecutePracticalFlow(
+  const report = await mcpExecutePracticalFlow(
     bridge,
     'src/engine',
     'simulate-120-sample-spiral-stroke'

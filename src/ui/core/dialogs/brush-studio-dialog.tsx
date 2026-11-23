@@ -30,7 +30,7 @@ import {
 import {
   BUILTIN_TIP_SHAPES,
   BrushPreset,
-  EngineBridgeClient,
+  StudioBridge,
   EngineType,
   StudioStateSnapshot,
   TextureDescriptor,
@@ -46,7 +46,7 @@ import { CompactSlider } from '../panels/compact-slider';
 interface BrushStudioDialogProps {
   readonly isOpen: boolean;
   readonly snapshot: StudioStateSnapshot;
-  readonly bridge: EngineBridgeClient;
+  readonly bridge: StudioBridge;
   readonly leftOffset: number;
   readonly rightOffset: number;
   readonly theme: StudioThemeTokens;

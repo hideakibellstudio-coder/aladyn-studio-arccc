@@ -1,104 +1,93 @@
 @echo off
-setlocal enabledelayedexpansion
-title Aladyn Studio — ARCcC Digital Painting Desktop Host
+setlocal
+title Aladyn Studio - ARCcC Native Desktop
 
 if exist "C:\Program Files\nodejs\node.exe" (
-    set "PATH=C:\Program Files\nodejs;%APPDATA%\npm;!PATH!"
+    set "PATH=C:\Program Files\nodejs;%APPDATA%\npm;%PATH%"
 )
 if exist "%LOCALAPPDATA%\Programs\node\node.exe" (
-    set "PATH=%LOCALAPPDATA%\Programs\node;!PATH!"
+    set "PATH=%LOCALAPPDATA%\Programs\node;%PATH%"
 )
 if exist "%USERPROFILE%\.cargo\bin" (
-    set "PATH=%USERPROFILE%\.cargo\bin;!PATH!"
-)
-
-echo ========================================================
-echo       ALADYN STUDIO - ARCcC DIGITAL PAINTING SUITE
-echo ========================================================
-echo.
-
-where node >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [ERRO] O Node.js nao foi encontrado no sistema!
-    echo Para executar o Aladyn Studio, instale o Node.js em:
-    echo https://nodejs.org/
-    echo.
-    pause
-    exit /b 1
+    set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 )
 
 cd /d "%~dp0"
 
+echo ========================================================
+echo       ALADYN STUDIO - ARCcC NATIVE DESKTOP
+echo ========================================================
+echo.
+echo Este projeto executa exclusivamente pelo host Tauri v2.
+echo Vite e utilizado apenas internamente pelo Tauri.
+echo.
+
+where node >nul 2>nul
+if errorlevel 1 (
+    echo [ERRO] Node.js nao encontrado. Instale Node.js LTS.
+    pause
+    exit /b 1
+)
+
+where cargo >nul 2>nul
+if errorlevel 1 (
+    echo [ERRO] Rust/Cargo nao encontrado no PATH.
+    echo O modo web alternativo foi removido. O Aladyn exige Tauri.
+    echo Instale Rust pelo rustup: https://rustup.rs/
+    pause
+    exit /b 1
+)
+
 if not exist "node_modules\" (
     echo [INFO] Instalando dependencias do projeto...
     call npm install
-    if %errorlevel% neq 0 (
+    if errorlevel 1 (
         echo [ERRO] Falha ao instalar dependencias npm.
         pause
         exit /b 1
     )
 )
 
-echo Selecione o modo de execucao:
-echo [1] Executar no Navegador / Modo Web (Vite Port 3000)
-echo [2] Executar Aplicativo Desktop Nativo (Tauri v2 com Huion Direta)
-echo [3] Compilar Executavel .EXE de Producao (Tauri Build)
+echo Selecione a operacao Tauri:
+echo [1] Executar aplicativo desktop (desenvolvimento)
+echo [2] Compilar executavel desktop de producao
 echo.
-set /p OPCAO="Digite a opcao desejada (1, 2 ou 3) [padrao 2]: "
+set "OPCAO=1"
+set /p OPCAO="Digite 1 ou 2 [padrao 1]: "
 
-if "%OPCAO%"=="" set OPCAO=2
-if "%OPCAO%"=="1" goto RUN_WEB
-if "%OPCAO%"=="2" goto RUN_DESKTOP
-if "%OPCAO%"=="3" goto BUILD_DESKTOP
+if "%OPCAO%"=="1" goto RUN_DESKTOP
+if "%OPCAO%"=="2" goto BUILD_DESKTOP
 
-echo Opcao invalida, iniciando modo desktop...
-goto RUN_DESKTOP
-
-:RUN_WEB
-echo.
-echo [OK] Iniciando servidor web do motor...
-start /min "Aladyn Studio Server" cmd /c "npm run dev"
-ping -n 3 127.0.0.1 >nul
-start http://localhost:3000
-goto RUNNING
+echo [ERRO] Opcao invalida.
+pause
+exit /b 1
 
 :RUN_DESKTOP
 echo.
-echo [OK] Iniciando aplicativo desktop nativo...
-where cargo >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [AVISO] Rust/Cargo nao foi detectado no PATH do Windows.
-    echo Baixe o instalador do Rust em https://rustup.rs/ para compilar nativamente.
-    echo Alternando para inicializacao web segura...
-    goto RUN_WEB
-)
+echo [OK] Iniciando o Aladyn pelo host nativo Tauri...
 call npm run desktop:dev
-goto END
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" (
+    echo.
+    echo [ERRO] O host Tauri encerrou com codigo %RESULT%.
+    echo Nenhum runtime web ou motor alternativo sera iniciado.
+    pause
+)
+exit /b %RESULT%
 
 :BUILD_DESKTOP
 echo.
-echo [INFO] Compilando executavel .EXE standalone de producao...
-where cargo >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [ERRO] Rust/Cargo nao encontrado. Instale o Rust em https://rustup.rs/
-    pause
-    exit /b 1
-)
+echo [INFO] Compilando o executavel nativo Tauri...
 call npm run desktop:build
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" (
+    echo.
+    echo [ERRO] A compilacao Tauri falhou com codigo %RESULT%.
+    pause
+    exit /b %RESULT%
+)
 echo.
-echo [SUCESSO] O arquivo executavel foi gerado em:
+echo [SUCESSO] Executavel Tauri gerado em:
 echo src-tauri\target\release\aladyn-studio-desktop.exe
 pause
-goto END
-
-:RUNNING
-echo ========================================================
-echo  Aladyn Studio em execucao!
-echo  Para encerrar o servidor, feche esta janela.
-echo ========================================================
-echo.
-pause >nul
-taskkill /fi "WINDOWTITLE eq Aladyn Studio Server*" /f >nul 2>&1
-
-:END
 exit /b 0

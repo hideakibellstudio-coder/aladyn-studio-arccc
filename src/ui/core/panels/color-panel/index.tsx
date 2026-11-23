@@ -11,7 +11,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import {
   ColorEngine,
-  EngineBridgeClient,
+  StudioBridge,
   StudioStateSnapshot,
 } from '../../../infrastructure/bridge-client';
 import { FloatingPanelGeometry, FloatingPanelId, StudioThemeTokens } from '../../../utils/theme';
@@ -31,7 +31,7 @@ const INSCRIBED_HALF = 36;
 
 interface ColorPanelProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   geometry: FloatingPanelGeometry;
   theme: StudioThemeTokens;
   t: TranslationDictionary;

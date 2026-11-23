@@ -7,7 +7,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Gauge, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import {
-  EngineBridgeClient,
+  StudioBridge,
   PressureCalibration,
   suggestCalibrationFromSamples,
   summarizePressures,
@@ -19,7 +19,7 @@ export interface PenCalibrationDialogProps {
   readonly isOpen: boolean;
   readonly theme: StudioThemeTokens;
   readonly t: TranslationDictionary;
-  readonly bridge: EngineBridgeClient;
+  readonly bridge: StudioBridge;
   readonly onClose: () => void;
 }
 

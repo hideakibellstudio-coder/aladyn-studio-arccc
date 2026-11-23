@@ -1,53 +1,65 @@
-# Aladyn Studio — Motor Nativo Desktop Transcrito em Rust / C++ (Tauri v2)
+# Aladyn Studio — Guia de Build Desktop Nativo
 
-Todo o motor matemático de pintura **ARCcC (5 Pilares)** foi transcrito para código de máquina nativo em **Rust** dentro de `src-tauri/src/engine/`.
+## Plataforma oficial
 
-A interface visual rica e responsiva (HTML5 / CSS / Tailwind / React) permanece **100% idêntica e intacta**, enquanto o núcleo de processamento gráfico, cálculo de pinceladas e comunicação com a mesa digitalizadora roda nativamente no Windows.
+O único runtime de produto é Tauri v2 no Windows.
 
----
+A interface é React executada dentro de WebView2. Vite serve os assets localmente durante o desenvolvimento e gera os assets de produção consumidos pelo Tauri; não há modo de produto independente no navegador.
 
-## 🏛️ Módulos do Motor Transcritos em `src-tauri/src/engine/`
+A autoridade do documento está no host Rust:
 
-| Arquivo Rust | Pilar ARCcC | Função no PC / Desktop |
-|---|---|---|
-| `sparse_grid.rs` | **Pilar 1 (Nível 5)** | Grade esparsa de blocos 128x128 px (64 KiB) com *Copy-on-Write* (`Arc<[u8; 65536]>`) e alocação O(área pintada). |
-| `color_engine.rs` | **Pilar 1 (Nível 3)** | Espaço de cor Linear Light (gamma 1.0) via tabelas LUT de 12 bits para evitar bordas pretas ao mesclar cores. |
-| `math_engine.rs` | **Pilar 1 (Nível 1)** | Splines Catmull-Rom, matrizes afins de rotação/zoom/pan/espelho e 4 modos de simetria (Vertical, Horizontal, Quad, Radial-6). |
-| `texture_engine.rs` | **Pilar 1 (Nível 2)** | Texturas procedurais e dente de papel (Cold Press Watercolor, Tela de Linho, Carvão e Retícula de Mangá). |
-| `selection_engine.rs` | **Pilar 1 (Nível 6)** | Máscara de seleção com inversão, expansão/contração e teste de contenção de pixel. |
-| `stroke_engine.rs` | **Pilar 1 (Nível 4)** | Estabilizador inercial lazy-rope e emissor determinístico de amostras equidistantes para a caneta. |
-| `brush_engine.rs` | **Pilar 1 (Nível 8)** | Rasterizador de dabs com hardness hermite, sub-pixel distance field, wet mix e Flood Fill (Balde de Tinta). |
-| `layer_engine.rs` | **Pilar 1 (Nível 9)** | 14 modos de mesclagem (incluindo Rec. 601 Vector Luminosity), clipping masks, Paper Layer 0 e mescla sparse. |
-| `history_engine.rs` | **Pilar 1 (Nível 10)** | Pilha atômica de Undo/Redo com isolamento de snapshots por Copy-on-Write. |
-| `tablet_win32.rs` | **Hardware Host** | Leitura direta da API Win32 Pointer para mesas digitalizadoras (Huion Kamvas 13, Wacom, etc.). |
-| `document_engine.rs` | **Document Core** | Orquestrador nativo unificado que executa pinceladas, gerencia camadas e renderiza o buffer final. |
+- Engine: crates/aladyn-engine
+- Owner de sessão: src-tauri/src/native_session.rs
+- Host Tauri: src-tauri/src/main.rs
+- Cliente protocol v2: src/bridge/native-session-client.ts
+- Adapter entregue à UI: src/bridge/native-studio-bridge-adapter.ts
 
----
+O bootstrap exige sessão nativa válida, frame RGBA8 completo e versões de protocolo/contrato compatíveis antes de importar a aplicação React. A falha encerra a inicialização com mensagem recuperável; não muda para navegador, WASM ou engine TypeScript.
 
-## 🚀 Como Executar e Compilar no seu PC (Windows)
+## Requisitos no Windows
 
-Você tem um arquivo pronto na raiz chamado **`INICIAR.bat`**. Basta dar duplo clique nele no Windows para abrir o menu interativo:
-- **Opção 1**: Executar em modo Web leve
-- **Opção 2**: Executar em modo Desktop Nativo (Tauri v2 + Rust)
-- **Opção 3**: Gerar o executável final standalone `.exe`
+- Node.js
+- Rust toolchain (rustup, cargo)
+- Visual Studio C++ Build Tools
+- WebView2 Runtime
 
-### Manualmente pelo Terminal:
+O launcher INICIAR.bat valida Node e Cargo e oferece apenas:
 
-1. **Modo Desenvolvimento Desktop Nativo**:
-   ```bash
-   npm run desktop:dev
-   ```
+1. Executar o desktop em desenvolvimento com Tauri.
+2. Compilar o executável de produção com Tauri.
 
-2. **Gerar o `.exe` Standalone Portátil de Produção**:
-   ```bash
-   npm run desktop:build
-   ```
-   O arquivo final `.exe` será gerado em:
-   `src-tauri/target/release/aladyn-studio-desktop.exe`
+Não existe fallback web quando Cargo está ausente.
 
----
+## Comandos
 
-## ✍️ Calibração da Huion Kamvas 13 no Windows
+    npm install
+    npm start
+    npm run desktop:dev
+    npm run desktop:build
 
-1. No aplicativo da Huion, confirme que **"Habilitar Windows Ink"** está ativo.
-2. A caneta responderá com os **8192 níveis reais de pressão**, traço contínuo de alta precisão e sem travamento de gestos.
+npm start é um alias para tauri dev. O comando interno npm run dev inicia Vite em loopback e é utilizado pelo beforeDevCommand de Tauri.
+
+Build de produção:
+
+    npm run desktop:build
+
+Saída esperada:
+src-tauri/target/release/aladyn-studio-desktop.exe
+
+## Testes
+
+    npm test
+    npm run lint
+    cargo test --manifest-path crates/aladyn-engine/Cargo.toml
+    cargo test --manifest-path src-tauri/Cargo.toml
+    npm run build
+
+A suíte atual ainda inclui testes históricos de paridade TypeScript/WASM. Esses testes não representam um runtime alternativo do produto. O runner MCP de CLI que criava EngineBridgeClient diretamente foi desativado; reativá-lo exige um harness que exercite Rust/Tauri real.
+
+## Limites de validação de hardware
+
+O código de enumeração em src-tauri/src/tablet_win32.rs ainda contém dados estáticos e não comprova por si só captura física WM_POINTER. A aceitação de pressão, tilt, sequência de amostras e latência exige teste em mesa digitalizadora real; não inferir 8192 níveis reais a partir de metadados ou fixtures.
+
+## Princípio de migração
+
+Não remover o código de paridade TypeScript/WASM só por não fazer parte do bundle desktop. Primeiro, reproduzir seus invariantes contra o owner Rust e IPC nativo, demonstrar equivalência relevante e depois aposentar as implementações de referência em uma mudança isolada e verificável.

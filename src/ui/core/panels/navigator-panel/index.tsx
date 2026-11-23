@@ -9,7 +9,7 @@
 import React, { useEffect, useRef } from 'react';
 import { FlipHorizontal, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import {
-  EngineBridgeClient,
+  StudioBridge,
   StudioStateSnapshot,
   ViewportTransform,
 } from '../../../infrastructure/bridge-client';
@@ -19,7 +19,7 @@ import { FloatingPanelFrame } from '../floating-panel-frame';
 
 interface NavigatorPanelProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   viewport: ViewportTransform;
   onChangeViewport: (next: Partial<ViewportTransform>) => void;
   onResetViewport: () => void;

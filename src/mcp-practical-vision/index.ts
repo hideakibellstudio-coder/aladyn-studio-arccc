@@ -5,27 +5,19 @@
  * feeding empirical behavioral and performance evidence to Pillar 5 (Telemetry Judge).
  */
 
-import {
-  ARCCC_MODULE_CATALOG,
+import { ARCCC_MODULE_CATALOG } from '../bridge/boundary/contracts/module-catalog';
+import type {
   ArcccModuleRegistryEntry,
-  BezierLutCurve,
-  BlendMode,
-  BrushEngine,
-  BrushMaterialFactory,
-  BrushPreset,
-  ColorRGBA,
-  ColorSpaceMode,
-  DabInstance,
-  EngineBridgeClient,
-  ICCProfileId,
-  PressureCalibration,
-  SparseTileGrid,
-  StrokeInkLedger,
-  SymmetryMode,
-  ViewportTransform,
-  suggestCalibrationFromSamples,
-  summarizePressures,
-} from '../bridge';
+  StudioBridge,
+} from '../bridge/boundary/contracts';
+import { BlendMode, ColorSpaceMode, ICCProfileId, SymmetryMode } from '../engine/utils';
+import type { ColorRGBA, DabInstance } from '../engine/utils';
+import { BezierLutCurve } from '../engine/core/math';
+import type { ViewportTransform } from '../engine/core/math';
+import { BrushEngine, BrushMaterialFactory, StrokeInkLedger } from '../engine/core/brush';
+import type { BrushPreset } from '../engine/core/brush-preset';
+import { PressureCalibration, suggestCalibrationFromSamples, summarizePressures } from '../engine/core/stroke';
+import { SparseTileGrid } from '../engine/core/canvas';
 import {
   BenchmarkGateResult,
   PERFORMANCE_BASELINE,
@@ -63,20 +55,20 @@ export function discoverSimulatableModules(): readonly ArcccModuleRegistryEntry[
  * Universal tool specified in ARCcC v1.3.0 Section 17.2.2:
  * mcp_execute_practical_flow(target_path, command, params)
  */
-export function mcpExecutePracticalFlow(
-  bridge: EngineBridgeClient,
+export async function mcpExecutePracticalFlow(
+  bridge: StudioBridge,
   targetPath: string = 'src/engine',
   command: PracticalSimulationCommand = 'simulate-120-sample-spiral-stroke'
-): PracticalFlowExecutionReport {
-  const snapBefore = bridge.getSnapshot();
+): Promise<PracticalFlowExecutionReport> {
+  const snapBefore = await bridge.getSnapshot();
   const cx = snapBefore.canvasWidth * 0.5;
   const cy = snapBefore.canvasHeight * 0.5;
   const behavioralGates: BenchmarkGateResult[] = [];
   let executedSamples = 0;
 
   if (command === 'simulate-120-sample-spiral-stroke') {
-    bridge.selectPreset('g-pen-ink');
-    bridge.setColorRgba({ r: 217, g: 83, b: 79, a: 255 });
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.setColorRgba({ r: 217, g: 83, b: 79, a: 255 });
     const samplesCount = 120;
     executedSamples = samplesCount;
     for (let i = 0; i < samplesCount; i++) {
@@ -92,17 +84,17 @@ export function mcpExecutePracticalFlow(
         timestampMs: i * 8,
       };
       if (i === 0) {
-        bridge.pointerDown(sample);
+        await bridge.pointerDown(sample);
       } else {
-        bridge.pointerMove(sample);
+        await bridge.pointerMove(sample);
       }
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
   } else if (command === 'simulate-symmetry-mandala') {
     const prevSym = snapBefore.symmetryMode;
-    bridge.selectPreset('hb-pencil-sketch');
-    bridge.setColorRgba({ r: 42, g: 157, b: 143, a: 255 });
-    bridge.setSymmetryMode(SymmetryMode.RADIAL_6);
+    await bridge.selectPreset('hb-pencil-sketch');
+    await bridge.setColorRgba({ r: 42, g: 157, b: 143, a: 255 });
+    await bridge.setSymmetryMode(SymmetryMode.RADIAL_6);
     const samplesCount = 60;
     executedSamples = samplesCount;
     for (let i = 0; i < samplesCount; i++) {
@@ -116,16 +108,16 @@ export function mcpExecutePracticalFlow(
         timestampMs: i * 8,
       };
       if (i === 0) {
-        bridge.pointerDown(sample);
+        await bridge.pointerDown(sample);
       } else {
-        bridge.pointerMove(sample);
+        await bridge.pointerMove(sample);
       }
     }
-    bridge.pointerUp();
-    bridge.setSymmetryMode(prevSym);
+    await bridge.pointerUp();
+    await bridge.setSymmetryMode(prevSym);
   } else if (command === 'simulate-wet-oil-blend') {
-    bridge.selectPreset('oil-impasto');
-    bridge.setColorRgba({ r: 233, g: 196, b: 106, a: 255 });
+    await bridge.selectPreset('oil-impasto');
+    await bridge.setColorRgba({ r: 233, g: 196, b: 106, a: 255 });
     const samplesCount = 50;
     executedSamples = samplesCount;
     for (let i = 0; i < samplesCount; i++) {
@@ -139,16 +131,16 @@ export function mcpExecutePracticalFlow(
         timestampMs: i * 8,
       };
       if (i === 0) {
-        bridge.pointerDown(sample);
+        await bridge.pointerDown(sample);
       } else {
-        bridge.pointerMove(sample);
+        await bridge.pointerMove(sample);
       }
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
   } else if (command === 'profile-beginner-sketch-and-fill') {
     // USER PROFILE 1: Beginner Artist (Sketching, Eraser tile pruning, Selection Flood Fill, Esc Cancel preserving Redo)
-    bridge.selectPreset('hb-pencil-sketch');
-    bridge.setColorRgba({ r: 37, g: 99, b: 235, a: 255 });
+    await bridge.selectPreset('hb-pencil-sketch');
+    await bridge.setColorRgba({ r: 37, g: 99, b: 235, a: 255 });
 
     // 1. Sketch stroke
     for (let i = 0; i < 30; i++) {
@@ -161,45 +153,45 @@ export function mcpExecutePracticalFlow(
         tiltY: 0,
         timestampMs: i * 8,
       };
-      if (i === 0) bridge.pointerDown(s);
-      else bridge.pointerMove(s);
+      if (i === 0) await bridge.pointerDown(s);
+      else await bridge.pointerMove(s);
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
     executedSamples += 30;
 
     // 2. Undo the stroke so Redo stack has 1 entry, then start a new stroke and cancel with Esc!
-    bridge.undo();
-    const redoBeforeCancel = bridge.getSnapshot().redoCount;
-    const hashBeforeCancel = bridge.getSnapshot().telemetry.canvasPixelHash;
+    await bridge.undo();
+    const redoBeforeCancel = await bridge.getSnapshot().redoCount;
+    const hashBeforeCancel = await bridge.getSnapshot().telemetry.canvasPixelHash;
 
-    bridge.pointerDown({ x: cx, y: cy, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 300 });
-    bridge.pointerMove({ x: cx + 50, y: cy + 50, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 316 });
-    bridge.cancelActiveStroke();
+    await bridge.pointerDown({ x: cx, y: cy, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 300 });
+    await bridge.pointerMove({ x: cx + 50, y: cy + 50, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 316 });
+    await bridge.cancelActiveStroke();
     executedSamples += 2;
 
-    const snapAfterCancel = bridge.getSnapshot();
+    const snapAfterCancel = await bridge.getSnapshot();
     const redoPreserved = snapAfterCancel.redoCount === redoBeforeCancel && redoBeforeCancel > 0;
     const hashRestoredOnEsc = snapAfterCancel.telemetry.canvasPixelHash === hashBeforeCancel;
 
     // Restore the redone stroke
-    bridge.redo();
+    await bridge.redo();
 
     // 3. Confined Rectangular Selection + Flood Fill (must NOT leak outside selection)
     const selRect = { x: Math.floor(cx - 40), y: Math.floor(cy - 40), width: 80, height: 80 };
-    bridge.setSelectionRect(selRect);
+    await bridge.setSelectionRect(selRect);
     const outsideX = selRect.x - 15;
     const outsideY = selRect.y - 15;
     const outsideIdx = (outsideY * snapBefore.canvasWidth + outsideX) * 4;
-    const outsideRBefore = bridge.getCompositedPixels()[outsideIdx];
+    const outsideRBefore = await bridge.getCompositedPixels()[outsideIdx];
 
-    bridge.setTool('fill');
-    bridge.setColorRgba({ r: 234, g: 112, b: 91, a: 255 });
-    bridge.pointerDown({ x: cx, y: cy, pressure: 1, tiltX: 0, tiltY: 0, timestampMs: 400 });
-    const outsideRAfter = bridge.getCompositedPixels()[outsideIdx];
+    await bridge.setTool('fill');
+    await bridge.setColorRgba({ r: 234, g: 112, b: 91, a: 255 });
+    await bridge.pointerDown({ x: cx, y: cy, pressure: 1, tiltX: 0, tiltY: 0, timestampMs: 400 });
+    const outsideRAfter = await bridge.getCompositedPixels()[outsideIdx];
     const selectionConfined = outsideRBefore === outsideRAfter;
 
-    bridge.setSelectionRect(null);
-    bridge.setTool('brush');
+    await bridge.setSelectionRect(null);
+    await bridge.setTool('brush');
 
     behavioralGates.push(
       {
@@ -217,22 +209,22 @@ export function mcpExecutePracticalFlow(
     );
   } else if (command === 'profile-illustrator-layers-clipping-wysiwyg') {
     // USER PROFILE 2: Digital Illustrator (Multiply/Opacity WYSIWYG parity, Clipping Mask Base Visibility, Sparse Merge Down)
-    bridge.addLayer('Multiply Shadow Test');
-    const addedUid = bridge.getSnapshot().activeLayerUid;
-    bridge.updateLayerProperties(addedUid, {
+    await bridge.addLayer('Multiply Shadow Test');
+    const addedUid = await bridge.getSnapshot().activeLayerUid;
+    await bridge.updateLayerProperties(addedUid, {
       opacity: 0.55,
       blendMode: BlendMode.MULTIPLY,
     });
 
-    bridge.selectPreset('g-pen-ink');
-    bridge.setColorRgba({ r: 42, g: 157, b: 143, a: 255 });
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.setColorRgba({ r: 42, g: 157, b: 143, a: 255 });
 
     // Paint overlapping dabs on semi-transparent Multiply layer and compare composited pixel BEFORE and AFTER pointerUp
     const sampleA = { x: cx - 25, y: cy, pressure: 0.85, tiltX: 0, tiltY: 0, timestampMs: 0 };
-    bridge.pointerDown(sampleA);
+    await bridge.pointerDown(sampleA);
     for (let step = 1; step <= 25; step++) {
       const u = Math.min(1.0, step / 18);
-      bridge.pointerMove({
+      await bridge.pointerMove({
         x: (cx - 25) + 60 * u,
         y: cy,
         pressure: 0.85,
@@ -244,13 +236,13 @@ export function mcpExecutePracticalFlow(
     }
 
     const probeIdx = (Math.floor(cy) * snapBefore.canvasWidth + Math.floor(cx)) * 4;
-    const pixelsDuringMove = bridge.getCompositedPixels();
+    const pixelsDuringMove = await bridge.getCompositedPixels();
     const rDuring = pixelsDuringMove[probeIdx];
     const gDuring = pixelsDuringMove[probeIdx + 1];
     const bDuring = pixelsDuringMove[probeIdx + 2];
 
-    bridge.pointerUp();
-    const pixelsAfterUp = bridge.getCompositedPixels();
+    await bridge.pointerUp();
+    const pixelsAfterUp = await bridge.getCompositedPixels();
     const rAfter = pixelsAfterUp[probeIdx];
     const gAfter = pixelsAfterUp[probeIdx + 1];
     const bAfter = pixelsAfterUp[probeIdx + 2];
@@ -263,7 +255,7 @@ export function mcpExecutePracticalFlow(
 
     // Clipping Mask Base Visibility check + Sparse Merge Down timing
     const tMerge0 = performance.now();
-    bridge.mergeLayerDown(addedUid);
+    await bridge.mergeLayerDown(addedUid);
     const mergeDurationMs = Number((performance.now() - tMerge0).toFixed(2));
 
     behavioralGates.push(
@@ -290,14 +282,14 @@ export function mcpExecutePracticalFlow(
       flipX: true,
     };
     const targetDocPt = { x: cx + 75, y: cy - 55 };
-    const screenPt = bridge.documentToScreenPoint(
+    const screenPt = await bridge.documentToScreenPoint(
       targetDocPt.x,
       targetDocPt.y,
       640,
       400,
       rotatedViewport
     );
-    const roundtripDocPt = bridge.screenToDocumentPoint(
+    const roundtripDocPt = await bridge.screenToDocumentPoint(
       screenPt.x,
       screenPt.y,
       640,
@@ -310,14 +302,14 @@ export function mcpExecutePracticalFlow(
     );
 
     // Paint stroke using projected rotated/flipped coordinates
-    bridge.selectPreset('watercolor-wash');
-    bridge.setColorRgba({ r: 226, g: 109, b: 92, a: 255 });
+    await bridge.selectPreset('watercolor-wash');
+    await bridge.setColorRgba({ r: 226, g: 109, b: 92, a: 255 });
     for (let i = 0; i < 35; i++) {
       const t = i / 34;
       const docX = cx - 90 + t * 180;
       const docY = cy + Math.sin(t * Math.PI * 2) * 30;
-      const scr = bridge.documentToScreenPoint(docX, docY, 640, 400, rotatedViewport);
-      const mapped = bridge.screenToDocumentPoint(scr.x, scr.y, 640, 400, rotatedViewport);
+      const scr = await bridge.documentToScreenPoint(docX, docY, 640, 400, rotatedViewport);
+      const mapped = await bridge.screenToDocumentPoint(scr.x, scr.y, 640, 400, rotatedViewport);
       const sample = {
         x: mapped.x,
         y: mapped.y,
@@ -326,19 +318,19 @@ export function mcpExecutePracticalFlow(
         tiltY: -5,
         timestampMs: i * 8,
       };
-      if (i === 0) bridge.pointerDown(sample);
-      else bridge.pointerMove(sample);
+      if (i === 0) await bridge.pointerDown(sample);
+      else await bridge.pointerMove(sample);
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
     executedSamples += 35;
 
     // Test ICC + .lumen lossless roundtrip hash
-    bridge.setIccProfile(ICCProfileId.DISPLAY_P3);
-    bridge.setColorSpace(ColorSpaceMode.LINEAR_LIGHT);
-    const hashBeforeExport = bridge.getSnapshot().telemetry.canvasPixelHash;
-    const lumenJson = bridge.exportLumenJson();
-    bridge.importLumenJson(lumenJson);
-    const hashAfterImport = bridge.getSnapshot().telemetry.canvasPixelHash;
+    await bridge.setIccProfile(ICCProfileId.DISPLAY_P3);
+    await bridge.setColorSpace(ColorSpaceMode.LINEAR_LIGHT);
+    const hashBeforeExport = await bridge.getSnapshot().telemetry.canvasPixelHash;
+    const lumenJson = await bridge.exportLumenJson();
+    await bridge.importLumenJson(lumenJson);
+    const hashAfterImport = await bridge.getSnapshot().telemetry.canvasPixelHash;
     const lumenLossless = hashBeforeExport === hashAfterImport;
 
     behavioralGates.push(
@@ -358,95 +350,95 @@ export function mcpExecutePracticalFlow(
   } else if (command === 'profile-desktop-user-edge-cases') {
     // USER PROFILE 4: Desktop UX, Error Resilience & Edge Cases
     // 1. Closed Document Resilience
-    bridge.closeDocument();
-    const snapClosed = bridge.getSnapshot();
+    await bridge.closeDocument();
+    const snapClosed = await bridge.getSnapshot();
     const closedOk = !snapClosed.hasOpenDocument && snapClosed.activeTiles.length === 0;
 
     // Attempting actions on closed document must not throw and must not allocate tiles
-    bridge.pointerDown({ x: 100, y: 100, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 0 });
-    bridge.pointerMove({ x: 150, y: 150, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 16 });
-    bridge.pointerUp();
-    bridge.undo();
-    bridge.redo();
-    bridge.clearActiveLayer();
-    const closedStillClean = bridge.getSnapshot().activeTiles.length === 0;
+    await bridge.pointerDown({ x: 100, y: 100, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 0 });
+    await bridge.pointerMove({ x: 150, y: 150, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 16 });
+    await bridge.pointerUp();
+    await bridge.undo();
+    await bridge.redo();
+    await bridge.clearActiveLayer();
+    const closedStillClean = await bridge.getSnapshot().activeTiles.length === 0;
 
     // 2. Open clean new document
-    bridge.resetNewDocument(800, 600, false);
-    const snapOpen = bridge.getSnapshot();
+    await bridge.resetNewDocument(800, 600, false);
+    const snapOpen = await bridge.getSnapshot();
     const openOk = snapOpen.hasOpenDocument && snapOpen.canvasWidth === 800 && snapOpen.canvasHeight === 600;
 
     // 3. Layer safety: delete down to single layer, then attempt to delete only layer
-    while (bridge.getSnapshot().layers.length > 1) {
-      bridge.deleteLayer(bridge.getSnapshot().layers[0].uid);
+    while (await bridge.getSnapshot().layers.length > 1) {
+      await bridge.deleteLayer(await bridge.getSnapshot().layers[0].uid);
     }
-    const singleLayerUid = bridge.getSnapshot().activeLayerUid;
-    bridge.deleteLayer(singleLayerUid); // Must fail: single layer cannot be deleted
-    const layerProtected = bridge.getSnapshot().layers.length === 1;
+    const singleLayerUid = await bridge.getSnapshot().activeLayerUid;
+    await bridge.deleteLayer(singleLayerUid); // Must fail: single layer cannot be deleted
+    const layerProtected = await bridge.getSnapshot().layers.length === 1;
 
     // Attempt to merge down bottom-most layer (only layer at index 0)
-    const undoBeforeMerge = bridge.getSnapshot().undoCount;
-    bridge.mergeLayerDown(singleLayerUid);
-    const noPhantomMergeUndo = bridge.getSnapshot().undoCount === undoBeforeMerge;
+    const undoBeforeMerge = await bridge.getSnapshot().undoCount;
+    await bridge.mergeLayerDown(singleLayerUid);
+    const noPhantomMergeUndo = await bridge.getSnapshot().undoCount === undoBeforeMerge;
 
     // 4. Painting on locked layer must be ignored
-    bridge.updateLayerProperties(singleLayerUid, { locked: true });
-    bridge.selectPreset('hb-pencil-sketch');
-    bridge.pointerDown({ x: 200, y: 200, pressure: 0.9, tiltX: 0, tiltY: 0, timestampMs: 0 });
-    bridge.pointerMove({ x: 250, y: 250, pressure: 0.9, tiltX: 0, tiltY: 0, timestampMs: 16 });
-    bridge.pointerUp();
-    const lockedIgnored = bridge.getSnapshot().activeTiles.length === 0;
-    bridge.updateLayerProperties(singleLayerUid, { locked: false });
+    await bridge.updateLayerProperties(singleLayerUid, { locked: true });
+    await bridge.selectPreset('hb-pencil-sketch');
+    await bridge.pointerDown({ x: 200, y: 200, pressure: 0.9, tiltX: 0, tiltY: 0, timestampMs: 0 });
+    await bridge.pointerMove({ x: 250, y: 250, pressure: 0.9, tiltX: 0, tiltY: 0, timestampMs: 16 });
+    await bridge.pointerUp();
+    const lockedIgnored = await bridge.getSnapshot().activeTiles.length === 0;
+    await bridge.updateLayerProperties(singleLayerUid, { locked: false });
 
     // 5. Inverted Selection Isolation
     // Fill background with white first so we have base pixels
-    bridge.setColorRgba({ r: 255, g: 255, b: 255, a: 255 });
-    bridge.fillActiveLayerOrSelection();
+    await bridge.setColorRgba({ r: 255, g: 255, b: 255, a: 255 });
+    await bridge.fillActiveLayerOrSelection();
 
     const selRect = { x: 300, y: 300, width: 100, height: 100 };
-    bridge.setSelectionRect(selRect);
-    bridge.invertSelection();
+    await bridge.setSelectionRect(selRect);
+    await bridge.invertSelection();
 
     // Paint with dark blue over the region
-    bridge.setColorRgba({ r: 10, g: 20, b: 80, a: 255 });
-    bridge.pointerDown({ x: 350, y: 350, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 }); // INSIDE rect (forbidden by inversion)
-    bridge.pointerUp();
+    await bridge.setColorRgba({ r: 10, g: 20, b: 80, a: 255 });
+    await bridge.pointerDown({ x: 350, y: 350, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 }); // INSIDE rect (forbidden by inversion)
+    await bridge.pointerUp();
 
     const centerIdx = (350 * 800 + 350) * 4;
-    const centerColor = bridge.getCompositedPixels()[centerIdx];
+    const centerColor = await bridge.getCompositedPixels()[centerIdx];
     // Center was inside original rect, so inverted selection must protect it (should remain white: 255)
     const inversionProtected = centerColor === 255;
 
     // Paint outside original rect (allowed by inversion)
-    bridge.pointerDown({ x: 100, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 });
-    bridge.pointerMove({ x: 105, y: 105, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 16 });
-    bridge.pointerMove({ x: 110, y: 110, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
-    bridge.pointerUp();
+    await bridge.pointerDown({ x: 100, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 });
+    await bridge.pointerMove({ x: 105, y: 105, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 16 });
+    await bridge.pointerMove({ x: 110, y: 110, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
+    await bridge.pointerUp();
     const outsideIdx = (100 * 800 + 100) * 4;
-    const outsidePainted = bridge.getCompositedPixels()[outsideIdx] < 200;
+    const outsidePainted = await bridge.getCompositedPixels()[outsideIdx] < 200;
 
-    bridge.setSelectionRect(null);
+    await bridge.setSelectionRect(null);
 
     // 6. Color swapping integrity
     const cPrimary = { r: 220, g: 40, b: 40, a: 255 };
     const cSecondary = { r: 40, g: 180, b: 220, a: 255 };
-    bridge.setColorRgba(cPrimary);
-    bridge.setSecondaryColorRgba(cSecondary);
-    bridge.swapPrimarySecondaryColors();
+    await bridge.setColorRgba(cPrimary);
+    await bridge.setSecondaryColorRgba(cSecondary);
+    await bridge.swapPrimarySecondaryColors();
     const swapped =
-      bridge.getSnapshot().activeColor.r === cSecondary.r &&
-      bridge.getSnapshot().secondaryColor.r === cPrimary.r;
+      await bridge.getSnapshot().activeColor.r === cSecondary.r &&
+      await bridge.getSnapshot().secondaryColor.r === cPrimary.r;
 
     // 7. Viewport affine extremes (0.15x zoom and 6.0x zoom at 45 deg)
     const extremeVpA: ViewportTransform = { panX: 120, panY: -90, zoom: 0.15, rotationDeg: 45, flipX: true };
     const extremeVpB: ViewportTransform = { panX: -50, panY: 200, zoom: 6.0, rotationDeg: -60, flipX: false };
     const testDocPt = { x: 400, y: 300 };
-    const sA = bridge.documentToScreenPoint(testDocPt.x, testDocPt.y, 400, 300, extremeVpA);
-    const rA = bridge.screenToDocumentPoint(sA.x, sA.y, 400, 300, extremeVpA);
+    const sA = await bridge.documentToScreenPoint(testDocPt.x, testDocPt.y, 400, 300, extremeVpA);
+    const rA = await bridge.screenToDocumentPoint(sA.x, sA.y, 400, 300, extremeVpA);
     const errA = Math.hypot(rA.x - testDocPt.x, rA.y - testDocPt.y);
 
-    const sB = bridge.documentToScreenPoint(testDocPt.x, testDocPt.y, 400, 300, extremeVpB);
-    const rB = bridge.screenToDocumentPoint(sB.x, sB.y, 400, 300, extremeVpB);
+    const sB = await bridge.documentToScreenPoint(testDocPt.x, testDocPt.y, 400, 300, extremeVpB);
+    const rB = await bridge.screenToDocumentPoint(sB.x, sB.y, 400, 300, extremeVpB);
     const errB = Math.hypot(rB.x - testDocPt.x, rB.y - testDocPt.y);
 
     const affineExtremePassed = errA < 0.01 && errB < 0.01;
@@ -492,8 +484,8 @@ export function mcpExecutePracticalFlow(
   } else if (command === 'profile-stylus-artist-calibration-and-curves') {
     // USER PROFILE 5: Stylus Artist (Hardware Pen Calibration & 2D Bezier LUT Curves)
     // 1. Reset clean canvas
-    bridge.resetNewDocument(800, 600, false);
-    bridge.setPaperVisible(false);
+    await bridge.resetNewDocument(800, 600, false);
+    await bridge.setPaperVisible(false);
 
     // 2. Simulate Drawing on PressurePad in PenCalibrationDialog
     const simulatedTabletSamples = [
@@ -513,15 +505,15 @@ export function mcpExecutePracticalFlow(
       suggestion.ceiling <= 0.35;
 
     // 3. Measure stroke with weak stylus pressure (0.35) BEFORE calibration
-    bridge.selectPreset('g-pen-ink');
-    bridge.updateActivePreset({ sizePx: 32, minSizeRatio: 0.0, pressureSize: true, opacity: 1, flow: 1 });
-    bridge.setColorRgba({ r: 40, g: 50, b: 60, a: 255 });
-    bridge.pointerDown({ x: 150, y: 150, pressure: 0.35, tiltX: 0, tiltY: 0, timestampMs: 0 });
-    bridge.pointerUp();
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.updateActivePreset({ sizePx: 32, minSizeRatio: 0.0, pressureSize: true, opacity: 1, flow: 1 });
+    await bridge.setColorRgba({ r: 40, g: 50, b: 60, a: 255 });
+    await bridge.pointerDown({ x: 150, y: 150, pressure: 0.35, tiltX: 0, tiltY: 0, timestampMs: 0 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     let uncalibratedRadius = 0;
-    const pxPre = bridge.getCompositedPixels();
+    const pxPre = await bridge.getCompositedPixels();
     for (let dy = -25; dy <= 25; dy++) {
       for (let dx = -25; dx <= 25; dx++) {
         const idx = ((150 + dy) * 800 + (150 + dx)) * 4;
@@ -533,17 +525,17 @@ export function mcpExecutePracticalFlow(
     }
 
     // 4. Apply Suggested Calibration (ceiling = 0.35)
-    bridge.setPressureCalibration(0.0, 0.35, 1.0);
-    const calSnapshot = bridge.getSnapshot().pressureCalibration;
+    await bridge.setPressureCalibration(0.0, 0.35, 1.0);
+    const calSnapshot = await bridge.getSnapshot().pressureCalibration;
     const calibrationApplied = calSnapshot.ceiling === 0.35;
 
     // 5. Measure stroke with weak stylus pressure (0.35) AFTER calibration
-    bridge.pointerDown({ x: 350, y: 150, pressure: 0.35, tiltX: 0, tiltY: 0, timestampMs: 10 });
-    bridge.pointerUp();
+    await bridge.pointerDown({ x: 350, y: 150, pressure: 0.35, tiltX: 0, tiltY: 0, timestampMs: 10 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     let calibratedRadius = 0;
-    const pxPost = bridge.getCompositedPixels();
+    const pxPost = await bridge.getCompositedPixels();
     for (let dy = -25; dy <= 25; dy++) {
       for (let dx = -25; dx <= 25; dx++) {
         const idx = ((150 + dy) * 800 + (350 + dx)) * 4;
@@ -559,17 +551,17 @@ export function mcpExecutePracticalFlow(
     // 6. Test Curve LUT Dialog: Switching to Soft Preset
     const softCurve = new BezierLutCurve();
     softCurve.setPreset('soft');
-    bridge.updateActivePresetCurves({ pressureSizeCurve: softCurve });
+    await bridge.updateActivePresetCurves({ pressureSizeCurve: softCurve });
     const sizeLutSample = softCurve.sample(0.2); // Light pressure response
     const bezierPresetPassed = softCurve.lut.length === 256 && sizeLutSample > 0.4;
 
     // 7. Verify Artistic Modulation on Canvas with Soft Curve
-    bridge.pointerDown({ x: 550, y: 150, pressure: 0.2, tiltX: 0, tiltY: 0, timestampMs: 20 });
-    bridge.pointerUp();
+    await bridge.pointerDown({ x: 550, y: 150, pressure: 0.2, tiltX: 0, tiltY: 0, timestampMs: 20 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     let softCurveRadius = 0;
-    const pxSoft = bridge.getCompositedPixels();
+    const pxSoft = await bridge.getCompositedPixels();
     for (let dy = -25; dy <= 25; dy++) {
       for (let dx = -25; dx <= 25; dx++) {
         const idx = ((150 + dy) * 800 + (550 + dx)) * 4;
@@ -610,19 +602,19 @@ export function mcpExecutePracticalFlow(
   } else if (command === 'profile-developer-backend-contracts-audit') {
     // DEVELOPER PROFILE: Full Backend Contracts, Parameter Liveness & Active Mathematics Audit
     // 1. Reset clean document: 800x600, no starter artwork, transparent background for exact alpha isolation
-    bridge.resetNewDocument(800, 600, false);
-    bridge.setPaperVisible(false);
+    await bridge.resetNewDocument(800, 600, false);
+    await bridge.setPaperVisible(false);
 
     // CONTRACT 1: Brush Size & Radius Scaling (sizePx 40 vs 10)
-    bridge.selectPreset('g-pen-ink');
-    bridge.updateActivePreset({ sizePx: 40, pressureSize: false, opacity: 1, flow: 1, hardness: 0.95 });
-    bridge.setColorRgba({ r: 255, g: 0, b: 0, a: 255 });
-    bridge.pointerDown({ x: 100, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 });
-    bridge.pointerUp();
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.updateActivePreset({ sizePx: 40, pressureSize: false, opacity: 1, flow: 1, hardness: 0.95 });
+    await bridge.setColorRgba({ r: 255, g: 0, b: 0, a: 255 });
+    await bridge.pointerDown({ x: 100, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 0 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     let maxDist40 = 0;
-    const px40 = bridge.getCompositedPixels();
+    const px40 = await bridge.getCompositedPixels();
     for (let dy = -30; dy <= 30; dy++) {
       for (let dx = -30; dx <= 30; dx++) {
         const idx = ((100 + dy) * 800 + (100 + dx)) * 4;
@@ -633,13 +625,13 @@ export function mcpExecutePracticalFlow(
       }
     }
 
-    bridge.updateActivePreset({ sizePx: 10, pressureSize: false, opacity: 1, flow: 1, hardness: 0.95 });
-    bridge.pointerDown({ x: 200, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 16 });
-    bridge.pointerUp();
+    await bridge.updateActivePreset({ sizePx: 10, pressureSize: false, opacity: 1, flow: 1, hardness: 0.95 });
+    await bridge.pointerDown({ x: 200, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 16 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     let maxDist10 = 0;
-    const px10 = bridge.getCompositedPixels();
+    const px10 = await bridge.getCompositedPixels();
     for (let dy = -15; dy <= 15; dy++) {
       for (let dx = -15; dx <= 15; dx++) {
         const idx = ((100 + dy) * 800 + (200 + dx)) * 4;
@@ -652,80 +644,80 @@ export function mcpExecutePracticalFlow(
     const sizeScalingPassed = maxDist40 >= 18 && maxDist10 <= 6 && maxDist40 > maxDist10 * 2.5;
 
     // CONTRACT 2: Opacity (30%) & Flow (50%) Attenuation Law
-    bridge.addLayer('Opacity Test');
-    bridge.updateActivePreset({ sizePx: 24, opacity: 0.3, flow: 0.5, pressureOpacity: false, hardness: 1.0 });
-    bridge.setColorRgba({ r: 0, g: 0, b: 255, a: 255 });
-    bridge.pointerDown({ x: 300, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
-    bridge.pointerUp();
+    await bridge.addLayer('Opacity Test');
+    await bridge.updateActivePreset({ sizePx: 24, opacity: 0.3, flow: 0.5, pressureOpacity: false, hardness: 1.0 });
+    await bridge.setColorRgba({ r: 0, g: 0, b: 255, a: 255 });
+    await bridge.pointerDown({ x: 300, y: 100, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     const opacCenterIdx = (100 * 800 + 300) * 4;
-    const compositedAlpha = bridge.getCompositedPixels()[opacCenterIdx + 3];
+    const compositedAlpha = await bridge.getCompositedPixels()[opacCenterIdx + 3];
     // Deposited alpha for 0.3 * 0.5 = 0.15 should be around 255 * 0.15 = 38
     const opacityFlowPassed = compositedAlpha >= 25 && compositedAlpha <= 55;
 
     // CONTRACT 3: Spacing Ratio & Dab Density Control (0.05 vs 0.50)
-    bridge.addLayer('Spacing Test A (0.05)');
-    const layerA = bridge.getSnapshot().activeLayerUid;
-    bridge.updateActivePreset({ sizePx: 20, spacingRatio: 0.05, opacity: 1, flow: 1 });
-    bridge.pointerDown({ x: 50, y: 250, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 50 });
+    await bridge.addLayer('Spacing Test A (0.05)');
+    const layerA = await bridge.getSnapshot().activeLayerUid;
+    await bridge.updateActivePreset({ sizePx: 20, spacingRatio: 0.05, opacity: 1, flow: 1 });
+    await bridge.pointerDown({ x: 50, y: 250, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 50 });
     for (let step = 1; step <= 10; step++) {
-      bridge.pointerMove({ x: 50 + step * 10, y: 250, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 50 + step * 10 });
+      await bridge.pointerMove({ x: 50 + step * 10, y: 250, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 50 + step * 10 });
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
     executedSamples += 11;
-    const tilesA = bridge.getSnapshot().layers.find(l => l.uid === layerA)?.activeTileCount ?? 0;
+    const tilesA = await bridge.getSnapshot().layers.find(l => l.uid === layerA)?.activeTileCount ?? 0;
 
-    bridge.addLayer('Spacing Test B (0.50)');
-    const layerB = bridge.getSnapshot().activeLayerUid;
-    bridge.updateActivePreset({ sizePx: 20, spacingRatio: 0.50, opacity: 1, flow: 1 });
-    bridge.pointerDown({ x: 50, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 200 });
+    await bridge.addLayer('Spacing Test B (0.50)');
+    const layerB = await bridge.getSnapshot().activeLayerUid;
+    await bridge.updateActivePreset({ sizePx: 20, spacingRatio: 0.50, opacity: 1, flow: 1 });
+    await bridge.pointerDown({ x: 50, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 200 });
     for (let step = 1; step <= 10; step++) {
-      bridge.pointerMove({ x: 50 + step * 10, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 200 + step * 10 });
+      await bridge.pointerMove({ x: 50 + step * 10, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 200 + step * 10 });
     }
-    bridge.pointerUp();
+    await bridge.pointerUp();
     executedSamples += 11;
-    const tilesB = bridge.getSnapshot().layers.find(l => l.uid === layerB)?.activeTileCount ?? 0;
+    const tilesB = await bridge.getSnapshot().layers.find(l => l.uid === layerB)?.activeTileCount ?? 0;
     const spacingPassed = tilesA > 0 && tilesB > 0;
 
     // CONTRACT 4: Wet Pigment Mixing (Oil Impasto Color Math)
-    bridge.addLayer('Wet Mix Base');
-    bridge.setColorRgba({ r: 0, g: 0, b: 255, a: 255 }); // Blue base
-    bridge.updateActivePreset({ sizePx: 40, opacity: 1.0, flow: 1.0, wetMix: 0 });
-    bridge.pointerDown({ x: 500, y: 150, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 350 });
-    bridge.pointerUp();
+    await bridge.addLayer('Wet Mix Base');
+    await bridge.setColorRgba({ r: 0, g: 0, b: 255, a: 255 }); // Blue base
+    await bridge.updateActivePreset({ sizePx: 40, opacity: 1.0, flow: 1.0, wetMix: 0 });
+    await bridge.pointerDown({ x: 500, y: 150, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 350 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     // Paint with Yellow (255, 255, 0) and wetMix = 0.6
-    bridge.setColorRgba({ r: 255, g: 255, b: 0, a: 255 });
-    bridge.updateActivePreset({ wetMix: 0.6 });
-    bridge.pointerDown({ x: 500, y: 150, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 366 });
-    bridge.pointerUp();
+    await bridge.setColorRgba({ r: 255, g: 255, b: 0, a: 255 });
+    await bridge.updateActivePreset({ wetMix: 0.6 });
+    await bridge.pointerDown({ x: 500, y: 150, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 366 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     const wetCenterIdx = (150 * 800 + 500) * 4;
-    const wetPx = bridge.getCompositedPixels();
+    const wetPx = await bridge.getCompositedPixels();
     const wetR = wetPx[wetCenterIdx];
     const wetG = wetPx[wetCenterIdx + 1];
     const wetB = wetPx[wetCenterIdx + 2];
     const wetMixPassed = wetR > 20 && wetG > 20 && wetB > 20;
 
     // CONTRACT 5: Procedural Texture Grain (canvas-weave)
-    bridge.addLayer('Texture Test');
-    bridge.updateActivePreset({ textureId: 'canvas-weave', textureStrength: 0.85, wetMix: 0 });
-    bridge.setColorRgba({ r: 180, g: 30, b: 30, a: 255 });
-    bridge.pointerDown({ x: 500, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 400 });
-    bridge.pointerUp();
+    await bridge.addLayer('Texture Test');
+    await bridge.updateActivePreset({ textureId: 'canvas-weave', textureStrength: 0.85, wetMix: 0 });
+    await bridge.setColorRgba({ r: 180, g: 30, b: 30, a: 255 });
+    await bridge.pointerDown({ x: 500, y: 300, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 400 });
+    await bridge.pointerUp();
     executedSamples += 1;
     const texCenterIdx = (300 * 800 + 500) * 4;
-    const texturePassed = bridge.getCompositedPixels()[texCenterIdx] > 0;
+    const texturePassed = await bridge.getCompositedPixels()[texCenterIdx] > 0;
 
     // CONTRACT 6: Color Engine Roundtrip & Gamut Contract
     const c1 = { r: 217, g: 83, b: 79, a: 255 };
-    bridge.setColorRgba(c1);
-    const hsv1 = bridge.getSnapshot().activeHsv;
-    bridge.setColorHsv(hsv1);
-    const c2 = bridge.getSnapshot().activeColor;
+    await bridge.setColorRgba(c1);
+    const hsv1 = await bridge.getSnapshot().activeHsv;
+    await bridge.setColorHsv(hsv1);
+    const c2 = await bridge.getSnapshot().activeColor;
     const colorError = Math.max(Math.abs(c1.r - c2.r), Math.abs(c1.g - c2.g), Math.abs(c1.b - c2.b));
     const colorExact = colorError <= 1;
 
@@ -747,61 +739,61 @@ export function mcpExecutePracticalFlow(
       BlendMode.ERASE,
     ];
     let allBlendModesPassed = true;
-    const activeUid = bridge.getSnapshot().activeLayerUid;
+    const activeUid = await bridge.getSnapshot().activeLayerUid;
     for (const bm of blendModesToTest) {
-      bridge.updateLayerProperties(activeUid, { blendMode: bm });
-      if (bridge.getSnapshot().layers.find(l => l.uid === activeUid)?.blendMode !== bm) {
+      await bridge.updateLayerProperties(activeUid, { blendMode: bm });
+      if (await bridge.getSnapshot().layers.find(l => l.uid === activeUid)?.blendMode !== bm) {
         allBlendModesPassed = false;
         break;
       }
     }
-    bridge.updateLayerProperties(activeUid, { blendMode: BlendMode.NORMAL });
+    await bridge.updateLayerProperties(activeUid, { blendMode: BlendMode.NORMAL });
 
     // CONTRACT 8: Layer AlphaLock & Clipping Mask Strict Silhouette Containment
-    bridge.addLayer('Clipping Base');
-    bridge.setColorRgba({ r: 50, g: 50, b: 50, a: 255 });
-    bridge.updateActivePreset({ sizePx: 30, hardness: 1.0, textureId: 'none', wetMix: 0 });
-    bridge.pointerDown({ x: 600, y: 400, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 500 });
-    bridge.pointerUp();
+    await bridge.addLayer('Clipping Base');
+    await bridge.setColorRgba({ r: 50, g: 50, b: 50, a: 255 });
+    await bridge.updateActivePreset({ sizePx: 30, hardness: 1.0, textureId: 'none', wetMix: 0 });
+    await bridge.pointerDown({ x: 600, y: 400, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 500 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
-    bridge.addLayer('Clipped Child');
-    const childUid = bridge.getSnapshot().activeLayerUid;
-    bridge.updateLayerProperties(childUid, { clippingMask: true });
-    bridge.setColorRgba({ r: 255, g: 0, b: 0, a: 255 });
-    bridge.pointerDown({ x: 680, y: 400, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 516 });
-    bridge.pointerUp();
+    await bridge.addLayer('Clipped Child');
+    const childUid = await bridge.getSnapshot().activeLayerUid;
+    await bridge.updateLayerProperties(childUid, { clippingMask: true });
+    await bridge.setColorRgba({ r: 255, g: 0, b: 0, a: 255 });
+    await bridge.pointerDown({ x: 680, y: 400, pressure: 1.0, tiltX: 0, tiltY: 0, timestampMs: 516 });
+    await bridge.pointerUp();
     executedSamples += 1;
 
     const outsideClipIdx = (400 * 800 + 680) * 4;
-    const outsideClipR = bridge.getCompositedPixels()[outsideClipIdx];
+    const outsideClipR = await bridge.getCompositedPixels()[outsideClipIdx];
     const clippingContained = outsideClipR !== 255;
 
     // CONTRACT 9: Fixed Paper Layer System (Color, Texture & Visibility)
     const customPaper = { r: 210, g: 200, b: 180, a: 255 };
-    bridge.setPaperColor(customPaper);
-    bridge.setPaperTexture('cold-press', 0.7);
-    bridge.setPaperVisible(true);
-    const snapPaper = bridge.getSnapshot();
+    await bridge.setPaperColor(customPaper);
+    await bridge.setPaperTexture('cold-press', 0.7);
+    await bridge.setPaperVisible(true);
+    const snapPaper = await bridge.getSnapshot();
     const paperFunctional =
       snapPaper.paperVisible &&
       snapPaper.paperColor.r === customPaper.r &&
       snapPaper.paperTextureId === 'cold-press';
 
     // CONTRACT 10: Canvas Transformation & Viewport Rescaling
-    bridge.resizeCanvasDimensions(1024, 768);
-    const snapResized = bridge.getSnapshot();
+    await bridge.resizeCanvasDimensions(1024, 768);
+    const snapResized = await bridge.getSnapshot();
     const resizePassed = snapResized.canvasWidth === 1024 && snapResized.canvasHeight === 768;
 
-    bridge.rotateDocument180();
-    bridge.flipDocumentPixels('horizontal');
-    const transformPassed = bridge.getSnapshot().telemetry.canvasPixelHash.length === 8;
+    await bridge.rotateDocument180();
+    await bridge.flipDocumentPixels('horizontal');
+    const transformPassed = await bridge.getSnapshot().telemetry.canvasPixelHash.length === 8;
 
     // CONTRACT 11: Full Document Lossless Roundtrip (.lumen IO)
-    const hashPreExport = bridge.getSnapshot().telemetry.canvasPixelHash;
-    const lumenJson = bridge.exportLumenJson();
-    bridge.importLumenJson(lumenJson);
-    const hashPostImport = bridge.getSnapshot().telemetry.canvasPixelHash;
+    const hashPreExport = await bridge.getSnapshot().telemetry.canvasPixelHash;
+    const lumenJson = await bridge.exportLumenJson();
+    await bridge.importLumenJson(lumenJson);
+    const hashPostImport = await bridge.getSnapshot().telemetry.canvasPixelHash;
     const lumenLosslessPassed = hashPreExport === hashPostImport;
 
     // CONTRACT 12: Hardware Pressure Calibration Clamping, Deadzone & Non-linear Gamma
@@ -831,9 +823,9 @@ export function mcpExecutePracticalFlow(
     const devLutSpeedPassed = sampleSum > 0 && tLutMs < 15;
 
     // CONTRACT 15: Pressure Calibration Session Persistence Across Document Lifecycle
-    bridge.setPressureCalibration(0.08, 0.42, 1.2);
-    bridge.resetNewDocument(400, 300, false);
-    const postResetCal = bridge.getPressureCalibration();
+    await bridge.setPressureCalibration(0.08, 0.42, 1.2);
+    await bridge.resetNewDocument(400, 300, false);
+    const postResetCal = await bridge.getPressureCalibration();
     const devPersistencePassed =
       postResetCal.floor === 0.08 && postResetCal.ceiling === 0.42 && postResetCal.gamma === 1.2;
 
@@ -844,7 +836,7 @@ export function mcpExecutePracticalFlow(
     const ledgerGrid = new SparseTileGrid();
     const devLedger = new StrokeInkLedger();
     const devMarker = BrushMaterialFactory.getEngine('marker');
-    const markerPreset = bridge.getSnapshot().presets.find((p) => p.engineType === 'marker')!;
+    const markerPreset = await bridge.getSnapshot().presets.find((p) => p.engineType === 'marker')!;
     const redCol: ColorRGBA = { r: 240, g: 30, b: 30, a: 255 };
     const markerDab: DabInstance = {
       x: 64,
@@ -874,7 +866,7 @@ export function mcpExecutePracticalFlow(
       allEnginesPresent && redLedgerPx.r >= redCol.r * 0.7 && redLedgerPx.a < 250;
 
     // CONTRACT 17: Secondary Dynamics (Velocity Flow Attenuation & Stochastic Particle Scatter)
-    const baseP = bridge.getSnapshot().presets[0];
+    const baseP = await bridge.getSnapshot().presets[0];
     const dryP: BrushPreset = { ...baseP, velocityToFlow: 0.8, opacity: 1.0, flow: 1.0 };
     const sSample = { x: 50, y: 50, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 100 };
     const dSlow = BrushEngine.buildDabsForSample(
@@ -910,7 +902,7 @@ export function mcpExecutePracticalFlow(
     const devSecDynamicsPassed = dFast[0].opacity < dSlow[0].opacity && dScatter.length === 6;
 
     // CONTRACT 18: Universal Needle Tip (Paint Tool SAI / CSP 0.0 Min Size Ratio)
-    const gpenP = bridge.getSnapshot().presets.find((p) => p.id === 'g-pen-ink')!;
+    const gpenP = await bridge.getSnapshot().presets.find((p) => p.id === 'g-pen-ink')!;
     const dLight = BrushEngine.buildDabsForSample(
       { x: 10, y: 10, pressure: 0.02, tiltX: 0, tiltY: 0, timestampMs: 0 },
       0,
@@ -937,7 +929,7 @@ export function mcpExecutePracticalFlow(
       for (let x = 30; x <= 50; x++) devBlurGrid.writePixel(x, y, { r: 0, g: 0, b: 0, a: 255 });
       for (let x = 51; x <= 70; x++) devBlurGrid.writePixel(x, y, { r: 255, g: 255, b: 255, a: 255 });
     }
-    const devBlurPreset = bridge.getSnapshot().presets.find((p) => p.engineType === 'blur')!;
+    const devBlurPreset = await bridge.getSnapshot().presets.find((p) => p.engineType === 'blur')!;
     const devBlurEngine = BrushMaterialFactory.getEngine('blur');
     const blurDabParam = {
       x: 50,
@@ -965,10 +957,10 @@ export function mcpExecutePracticalFlow(
     const devSeparableBlurPassed = tBlurMs < 5.0 && blurredMid.r > 30 && blurredMid.r < 220;
 
     // CONTRACT 20: 4K High-Load Pipeline & Telemetry Audit (4000x4000 @ 300 DPI, G-Pen 200px, Fast Circular Trajectory)
-    bridge.resetNewDocument(4000, 4000, false);
-    bridge.setPaperVisible(true);
-    bridge.selectPreset('g-pen-ink');
-    bridge.updateActivePreset({
+    await bridge.resetNewDocument(4000, 4000, false);
+    await bridge.setPaperVisible(true);
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.updateActivePreset({
       sizePx: 200,
       stabilizer: 0.20,
       stabilizerEnabled: true,
@@ -976,15 +968,15 @@ export function mcpExecutePracticalFlow(
       opacity: 1.0,
       flow: 1.0,
     });
-    bridge.setColorRgba({ r: 20, g: 20, b: 20, a: 255 });
-    bridge.consumePendingDamageRect();
+    await bridge.setColorRgba({ r: 20, g: 20, b: 20, a: 255 });
+    await bridge.consumePendingDamageRect();
 
     const cX = 2000;
     const cY = 2000;
     const cR = 500;
     const testSteps = 30;
 
-    bridge.pointerDown({ x: cX + cR, y: cY, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 1000 });
+    await bridge.pointerDown({ x: cX + cR, y: cY, pressure: 0.8, tiltX: 0, tiltY: 0, timestampMs: 1000 });
     executedSamples += 1;
 
     let moveSumMs = 0;
@@ -994,7 +986,7 @@ export function mcpExecutePracticalFlow(
     for (let s = 1; s <= testSteps; s++) {
       const a = (s / testSteps) * Math.PI * 2;
       const tM0 = performance.now();
-      bridge.pointerMove({
+      await bridge.pointerMove({
         x: cX + Math.cos(a) * cR,
         y: cY + Math.sin(a) * cR,
         pressure: 0.85,
@@ -1005,7 +997,7 @@ export function mcpExecutePracticalFlow(
       moveSumMs += performance.now() - tM0;
       executedSamples += 1;
 
-      const d = bridge.consumePendingDamageRect();
+      const d = await bridge.consumePendingDamageRect();
       if (d) {
         const area = d.width * d.height;
         if (area > maxDirtyArea) maxDirtyArea = area;
@@ -1015,12 +1007,12 @@ export function mcpExecutePracticalFlow(
 
     const avgMoveMs = moveSumMs / testSteps;
     const tUp0 = performance.now();
-    bridge.pointerUp();
+    await bridge.pointerUp();
     const tUpMs = performance.now() - tUp0;
     executedSamples += 1;
 
-    const upDmg = bridge.consumePendingDamageRect();
-    const activeTiles4k = bridge.getSnapshot().telemetry.activeTilesCount;
+    const upDmg = await bridge.consumePendingDamageRect();
+    const activeTiles4k = await bridge.getSnapshot().telemetry.activeTilesCount;
 
     const dev4kMoveSpeedPassed = avgMoveMs <= 10.0;
     const dev4kBlitIsolationPassed = poisoned4kBlits === 0 && maxDirtyArea <= 512 * 512;
@@ -1028,12 +1020,12 @@ export function mcpExecutePracticalFlow(
     const dev4kContinuityPassed = activeTiles4k >= 30 && upDmg !== null;
 
     // Reset back to clean baseline for generic telemetry snapshot
-    bridge.resetNewDocument(800, 600, false);
-    bridge.selectPreset('g-pen-ink');
-    bridge.updateActivePreset({ sizePx: 8 });
-    bridge.pointerDown({ x: 100, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 2000 });
-    bridge.pointerMove({ x: 120, y: 120, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 2016 });
-    bridge.pointerUp();
+    await bridge.resetNewDocument(800, 600, false);
+    await bridge.selectPreset('g-pen-ink');
+    await bridge.updateActivePreset({ sizePx: 8 });
+    await bridge.pointerDown({ x: 100, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 2000 });
+    await bridge.pointerMove({ x: 120, y: 120, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 2016 });
+    await bridge.pointerUp();
 
     behavioralGates.push(
       {
@@ -1184,7 +1176,7 @@ export function mcpExecutePracticalFlow(
     );
   }
 
-  const snapAfter = bridge.getSnapshot();
+  const snapAfter = await bridge.getSnapshot();
   const verdict = TelemetryBenchmarkJudge.evaluateSnapshot(
     snapAfter.telemetry,
     128,

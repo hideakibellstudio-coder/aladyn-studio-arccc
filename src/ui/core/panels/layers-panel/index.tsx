@@ -35,7 +35,7 @@ import {
 import {
   BlendMode,
   ColorEngine,
-  EngineBridgeClient,
+  StudioBridge,
   LayerMetadata,
   StudioStateSnapshot,
 } from '../../../infrastructure/bridge-client';
@@ -64,19 +64,33 @@ const BLEND_MODE_OPTIONS: { value: BlendMode; label: string }[] = [
 
 const LayerMiniThumb: React.FC<{
   layer: LayerMetadata;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   telemetryHash: string;
 }> = ({ layer, bridge, telemetryHash }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const c = ref.current;
-    if (!c) return;
-    const ctx = c.getContext('2d');
-    if (!ctx) return;
-    const raw = bridge.getLayerThumbnailPixels(layer.uid, 38, 28);
-    const img = ctx.createImageData(38, 28);
-    img.data.set(raw);
-    ctx.putImageData(img, 0, 0);
+    let cancelled = false;
+
+    void Promise.resolve(bridge.getLayerThumbnailPixels(layer.uid, 38, 28))
+      .then((raw) => {
+        if (cancelled) return;
+        const canvas = ref.current;
+        const context = canvas?.getContext('2d');
+        if (!context) return;
+
+        const image = context.createImageData(38, 28);
+        image.data.set(raw);
+        context.putImageData(image, 0, 0);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          console.error('[LayersPanel] Native thumbnail read failed:', error);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [layer.uid, layer.activeTileCount, telemetryHash, bridge]);
 
   return (
@@ -91,7 +105,7 @@ const LayerMiniThumb: React.FC<{
 
 interface LayersPanelProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   geometry: FloatingPanelGeometry;
   theme: StudioThemeTokens;
   t: TranslationDictionary;

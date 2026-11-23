@@ -1,57 +1,45 @@
 /**
- * ARCcC Pillar 2 - UI Infrastructure: Bridge Client Singleton & Hook
- * Rule 15.4: Single exit point from UI (Pillar 2) to Bridge (Pillar 3).
- * UI components never import from `src/engine` directly.
+ * ARCcC Pillar 2 - UI Infrastructure: Native Studio Bridge Hook
+ *
+ * The React UI receives the bridge installed by the Tauri bootstrap. This
+ * module does not construct an engine, import the legacy bridge, or provide
+ * a TypeScript/WASM fallback.
  */
-
-import { useEffect, useState } from 'react';
-import {
-  ARCCC_MODULE_CATALOG,
-  ColorEngine,
-  EngineBridgeClient,
+import { useEffect, useState } from "react";
+import { getStudioBridge } from "../../../bridge/studio-bridge-runtime";
+import { createObservedUiBridge } from "./observe-bridge";
+import type {
+  StudioBridge,
   StudioStateSnapshot,
-} from '../../../bridge';
+} from "../../../bridge/boundary/contracts";
 import {
   PracticalFlowExecutionReport,
   PracticalSimulationCommand,
   mcpExecutePracticalFlow,
-} from '../../../mcp-practical-vision';
+} from "../../../mcp-practical-vision";
 import {
   PERFORMANCE_BASELINE,
   TelemetryBenchmarkJudge,
   TelemetryJudgeVerdict,
-} from '../../../telemetry-benchmarking';
-
-// Studio UI starts with no document open (startWithOpenDocument = false)
-export const studioBridgeInstance = new EngineBridgeClient(1024, 768, false, false);
-
-if (typeof window !== 'undefined') {
-  (window as any).__STUDIO_BRIDGE__ = studioBridgeInstance;
-}
+} from "../../../telemetry-benchmarking";
 
 export function useStudioBridge(): {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
 } {
-  const [snapshot, setSnapshot] = useState<StudioStateSnapshot>(() =>
-    studioBridgeInstance.getSnapshot()
-  );
+  const [bridge] = useState<StudioBridge>(() => createObservedUiBridge(getStudioBridge()));
+  const [snapshot, setSnapshot] = useState<StudioStateSnapshot>(() => bridge.getSnapshot());
 
   useEffect(() => {
-    return studioBridgeInstance.subscribe(() => {
-      setSnapshot(studioBridgeInstance.getSnapshot());
-    });
-  }, []);
+    const refresh = () => setSnapshot(bridge.getSnapshot());
+    refresh();
+    return bridge.subscribe(refresh);
+  }, [bridge]);
 
-  return {
-    snapshot,
-    bridge: studioBridgeInstance,
-  };
+  return { snapshot, bridge };
 }
 
 export {
-  ARCCC_MODULE_CATALOG,
-  ColorEngine,
   PERFORMANCE_BASELINE,
   TelemetryBenchmarkJudge,
   mcpExecutePracticalFlow,
@@ -61,4 +49,4 @@ export type {
   PracticalSimulationCommand,
   TelemetryJudgeVerdict,
 };
-export * from '../../../bridge';
+export * from "../../../bridge/ui-api";

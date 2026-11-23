@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import {
   ActiveToolId,
-  EngineBridgeClient,
+  StudioBridge,
   StudioStateSnapshot,
 } from '../../../infrastructure/bridge-client';
 import { FloatingPanelGeometry, FloatingPanelId, StudioThemeTokens } from '../../../utils/theme';
@@ -33,7 +33,7 @@ import { CompactSlider } from '../compact-slider';
 
 interface BrushPanelProps {
   snapshot: StudioStateSnapshot;
-  bridge: EngineBridgeClient;
+  bridge: StudioBridge;
   geometry: FloatingPanelGeometry;
   theme: StudioThemeTokens;
   t: TranslationDictionary;

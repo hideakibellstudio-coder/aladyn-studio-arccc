@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import {
   ActiveToolId,
-  EngineBridgeClient,
+  StudioBridge,
   StudioStateSnapshot,
   ViewportTransform,
 } from '../../infrastructure/bridge-client';
@@ -35,7 +35,7 @@ import { StudioThemeTokens } from '../../utils/theme';
 
 interface CanvasFloatingToolbarProps {
   readonly snapshot: StudioStateSnapshot;
-  readonly bridge: EngineBridgeClient;
+  readonly bridge: StudioBridge;
   readonly viewport: ViewportTransform;
   readonly leftOffset: number;
   readonly rightOffset: number;

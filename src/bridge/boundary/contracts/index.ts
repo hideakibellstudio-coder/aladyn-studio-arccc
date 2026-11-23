@@ -158,3 +158,6 @@ export {
 export type {
   CurvePresetId,
 };
+
+export type { StudioBridge } from './studio-bridge';
+export { ARCCC_MODULE_CATALOG } from './module-catalog';
