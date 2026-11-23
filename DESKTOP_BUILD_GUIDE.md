@@ -54,7 +54,7 @@ src-tauri/target/release/aladyn-studio-desktop.exe
     cargo test --manifest-path src-tauri/Cargo.toml
     npm run build
 
-A suíte atual ainda inclui testes históricos de paridade TypeScript/WASM. Esses testes não representam um runtime alternativo do produto. O runner MCP de CLI que criava EngineBridgeClient diretamente foi desativado; reativá-lo exige um harness que exercite Rust/Tauri real.
+A suíte atual ainda inclui testes históricos de paridade TypeScript/WASM e o executor MCP TypeScript usado como referência. Eles não representam um runtime alternativo do produto. O runner MCP de CLI foi desativado e o Developer Inspector não executa mais essas simulações. As jornadas MCP exigem um harness que exercite Rust/Tauri real.
 
 ## Limites de validação de hardware
 

@@ -8,12 +8,6 @@
 export * from "./boundary/contracts";
 export { ARCCC_MODULE_CATALOG } from "./boundary/contracts/module-catalog";
 export { ColorEngine } from "../engine/core/color";
-export {
-  BrushEngine,
-  BrushMaterialFactory,
-  StrokeInkLedger,
-} from "../engine/core/brush";
-export { SparseTileGrid, TILE_SIZE } from "../engine/core/canvas";
 export { TextureEngine, BUILTIN_TEXTURES } from "../engine/core/texture";
 export {
   TipShapeEngine,

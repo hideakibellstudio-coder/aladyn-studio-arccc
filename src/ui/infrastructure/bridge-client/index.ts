@@ -13,11 +13,6 @@ import type {
   StudioStateSnapshot,
 } from "../../../bridge/boundary/contracts";
 import {
-  PracticalFlowExecutionReport,
-  PracticalSimulationCommand,
-  mcpExecutePracticalFlow,
-} from "../../../mcp-practical-vision";
-import {
   PERFORMANCE_BASELINE,
   TelemetryBenchmarkJudge,
   TelemetryJudgeVerdict,
@@ -42,11 +37,6 @@ export function useStudioBridge(): {
 export {
   PERFORMANCE_BASELINE,
   TelemetryBenchmarkJudge,
-  mcpExecutePracticalFlow,
 };
-export type {
-  PracticalFlowExecutionReport,
-  PracticalSimulationCommand,
-  TelemetryJudgeVerdict,
-};
+export type { TelemetryJudgeVerdict };
 export * from "../../../bridge/ui-api";

@@ -1,9 +1,8 @@
 /**
  * ARCcC Pillar 2 - UI Core: Real-Time Developer Mode & ARCcC Inspector
  * Allows analyzing, mutating, and debugging the UI structure (panel coordinates,
- * dimensions, visibility, DOM wireframes), the 128x128 Sparse Tile Engine,
- * the 5-Pillar ARCcC contract tree, and running live MCP Practical Vision simulations
- * (both technical micro-flows and the 3 User Profile journeys) validated by Pillar 5.
+ * dimensions, visibility, DOM wireframes), native session telemetry, the
+ * 5-Pillar ARCcC contract tree, and the readiness of the Rust/Tauri MCP harness.
  */
 
 import React, { useState } from 'react';
@@ -13,20 +12,15 @@ import {
   Cpu,
   FolderGit2,
   FlaskConical,
-  Play,
   RotateCcw,
   CheckCircle2,
   XCircle,
-  UserCheck,
 } from 'lucide-react';
 import {
   ARCCC_MODULE_CATALOG,
   StudioBridge,
-  PracticalFlowExecutionReport,
-  PracticalSimulationCommand,
   StudioStateSnapshot,
   TelemetryBenchmarkJudge,
-  mcpExecutePracticalFlow,
 } from '../../infrastructure/bridge-client';
 import {
   FloatingPanelGeometry,
@@ -69,21 +63,11 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   t,
 }) => {
   const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
-  const [lastMcpReport, setLastMcpReport] = useState<PracticalFlowExecutionReport | null>(null);
 
   if (!open) return null;
 
   const liveVerdict = TelemetryBenchmarkJudge.evaluateSnapshot(snapshot.telemetry, 128);
   const integrity = bridge.validateArchitectureIntegrity();
-
-  const runSimulation = async (cmd: PracticalSimulationCommand) => {
-    try {
-      const report = await mcpExecutePracticalFlow(bridge, 'src/engine', cmd);
-      setLastMcpReport(report);
-    } catch (error) {
-      console.error('[DeveloperInspector] Native practical flow failed:', error);
-    }
-  };
 
   return (
     <aside
@@ -388,74 +372,22 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
         )}
 
         {activeTab === 'mcp' && (
-          <div className="space-y-2.5">
-            {/* Pillar 4 Technical Micro-Flows & User Profile Journeys */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => runSimulation('simulate-120-sample-spiral-stroke')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.accentBg} text-white border-transparent`}
-              >
-                <Play className="w-3 h-3" />
-                <span>{t.devInspector.runSpiralFlow}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('simulate-symmetry-mandala')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.surfaceSubtle} ${theme.textPrimary} ${theme.borderSolid}`}
-              >
-                <Play className="w-3 h-3" />
-                <span>{t.devInspector.runMandalaFlow}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('simulate-wet-oil-blend')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.surfaceSubtle} ${theme.textPrimary} ${theme.borderSolid}`}
-              >
-                <Play className="w-3 h-3" />
-                <span>{t.devInspector.runOilFlow}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('profile-beginner-sketch-and-fill')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.surfaceSubtle} ${theme.textPrimary} ${theme.borderSolid}`}
-              >
-                <UserCheck className="w-3 h-3 text-emerald-400" />
-                <span>Perfil 1: Iniciante (Esc & Fill)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('profile-illustrator-layers-clipping-wysiwyg')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.surfaceSubtle} ${theme.textPrimary} ${theme.borderSolid}`}
-              >
-                <UserCheck className="w-3 h-3 text-sky-400" />
-                <span>Perfil 2: Ilustrador (WYSIWYG & Merge)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('profile-pro-painter-viewport-icc-io')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border ${theme.surfaceSubtle} ${theme.textPrimary} ${theme.borderSolid}`}
-              >
-                <UserCheck className="w-3 h-3 text-amber-400" />
-                <span>Perfil 3: Pro (Viewport 30° & .lumen)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runSimulation('profile-developer-backend-contracts-audit')}
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border ${theme.accentBg} text-white border-transparent shadow-sm`}
-              >
-                <UserCheck className="w-3 h-3 text-amber-300" />
-                <span>Perfil Dev: Auditoria de Contratos de Backend</span>
-              </button>
+          <div className={`space-y-3`}>
+            <div className={`border ${theme.borderSolid} ${theme.surfaceSubtle} p-3 space-y-2`}>
+              <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                MCP nativo aguardando harness Rust/Tauri
+              </div>
+              <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
+                As simulações TypeScript foram retiradas do runtime da UI para manter o motor de desenho com um único owner Rust.
+                As jornadas práticas voltarão quando forem executadas pelo host nativo via protocolo da sessão, com os mesmos ACKs,
+                revisões e evidências de pixels do aplicativo.
+              </p>
+              <p className={`text-[11px] ${theme.textMuted}`}>
+                Nenhuma simulação alternativa será iniciada neste WebView. Os gates abaixo mostram apenas a telemetria observada
+                da sessão nativa atual; não representam uma auditoria MCP de jornada completa.
+              </p>
             </div>
 
-            {/* Pillar 5 Telemetry Judge Verdict Table */}
             <table className={`w-full text-xs font-mono border-collapse border ${theme.borderSolid}`}>
               <thead>
                 <tr className={`${theme.panelHeaderBg} ${theme.textSecondary} text-left`}>
@@ -466,7 +398,7 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {(lastMcpReport ? lastMcpReport.judgeVerdict : liveVerdict).gates.map((gate) => (
+                {liveVerdict.gates.map((gate) => (
                   <tr key={gate.gateName} className={`${theme.surfaceSubtle} ${theme.textPrimary}`}>
                     <td className={`p-1.5 border ${theme.borderSolid}`}>{gate.gateName}</td>
                     <td className={`p-1.5 border ${theme.borderSolid}`}>{gate.measured}</td>
