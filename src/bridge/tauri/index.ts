@@ -1,14 +1,26 @@
 /**
- * ARCcC Desktop Host - Tauri v2 Native Bridge Adapter
- * Detects whether the studio is executing inside the native Windows desktop shell
- * (Tauri v2 + Win32 Pointer API) or in a web browser, providing zero-friction fallback.
+ * ARCcC Desktop Host - Tauri v2 Native Bridge Adapter.
+ * The Rust host enumerates attached Windows pen devices and their advertised
+ * HID capabilities. Per-sample drawing input is delivered through WebView2
+ * Pointer Events in the canvas viewport, not through a second native event path.
  */
+
+export interface NativeNumericRange {
+  min: number;
+  max: number;
+}
 
 export interface NativeTabletDevice {
   device_name: string;
-  max_pressure_levels: number;
-  has_tilt: boolean;
-  is_active: boolean;
+  device_type: "integrated_pen" | "external_pen";
+  max_active_contacts: number;
+  pressure_range: NativeNumericRange | null;
+  has_tilt_x: boolean;
+  has_tilt_y: boolean;
+  has_twist: boolean;
+  capabilities_available: boolean;
+  /** Present in the latest GetPointerDevices inventory; not a live-contact flag. */
+  is_attached: boolean;
 }
 
 export interface NativeEngineStats {
@@ -17,6 +29,24 @@ export interface NativeEngineStats {
   layer_count: number;
   architecture: string;
   engine_status: string;
+}
+
+type TauriInvoke = <T>(command: string) => Promise<T>;
+
+/**
+ * Pure contract for the native pen inventory query. Keeping the runtime check
+ * and error behavior explicit prevents tests or browser previews from
+ * substituting fictional hardware when the Tauri host is absent.
+ */
+export async function queryNativePenInventory(
+  isTauri: boolean,
+  invoke?: (command: string) => Promise<NativeTabletDevice[]>,
+): Promise<NativeTabletDevice[]> {
+  if (!isTauri) return [];
+  if (!invoke) {
+    throw new Error('Tauri invoke API is unavailable; native pen inventory was not queried.');
+  }
+  return invoke('query_tablets');
 }
 
 export class TauriDesktopBridge {
@@ -31,44 +61,20 @@ export class TauriDesktopBridge {
   }
 
   /**
-   * Queries connected hardware tablets directly through the native Win32/Tauri bridge.
+   * Queries the actual Windows pen-device inventory through the native host.
+   * Errors remain visible; a failed query is never replaced with fabricated hardware.
    */
   public static async getNativeTablets(): Promise<NativeTabletDevice[]> {
-    if (!this.isTauriEnvironment()) {
-      return [
-        {
-          device_name: 'Huion Kamvas 13 (Modo Web PointerEvents / Windows Ink)',
-          max_pressure_levels: 8192,
-          has_tilt: true,
-          is_active: true,
-        },
-      ];
-    }
-
-    try {
-      const tauri = (window as any).__TAURI__;
-      if (tauri?.core?.invoke) {
-        const tablets = await tauri.core.invoke('query_tablets');
-        return tablets as NativeTabletDevice[];
-      }
-      return [
-        {
-          device_name: 'Mesa Digitalizadora (Nativa)',
-          max_pressure_levels: 8192,
-          has_tilt: true,
-          is_active: true,
-        },
-      ];
-    } catch {
-      return [
-        {
-          device_name: 'Mesa Digitalizadora (Nativa)',
-          max_pressure_levels: 8192,
-          has_tilt: true,
-          is_active: true,
-        },
-      ];
-    }
+    const isTauri = this.isTauriEnvironment();
+    const invoke = isTauri
+      ? (window as any).__TAURI__?.core?.invoke as TauriInvoke | undefined
+      : undefined;
+    return queryNativePenInventory(
+      isTauri,
+      typeof invoke === 'function'
+        ? (command) => invoke<NativeTabletDevice[]>(command)
+        : undefined,
+    );
   }
 
   /**

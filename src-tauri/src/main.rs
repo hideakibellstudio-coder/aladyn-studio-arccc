@@ -28,7 +28,7 @@ pub struct AppState {
 }
 
 #[tauri::command]
-fn query_tablets() -> Vec<NativeTabletInfo> {
+fn query_tablets() -> Result<Vec<NativeTabletInfo>, String> {
     TabletHardwareManager::query_system_tablets()
 }
 
@@ -78,7 +78,9 @@ fn native_session_read_layer_thumbnail(
     request: NativeSessionThumbnailReadRequest,
 ) -> Result<tauri::ipc::Response, String> {
     let session = state.session.lock().unwrap();
-    session.read_layer_thumbnail(request).map(tauri::ipc::Response::new)
+    session
+        .read_layer_thumbnail(request)
+        .map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -87,7 +89,9 @@ fn native_session_render_export_buffer(
     request: NativeSessionExportBufferRequest,
 ) -> Result<tauri::ipc::Response, String> {
     let session = state.session.lock().unwrap();
-    session.render_export_buffer(request).map(tauri::ipc::Response::new)
+    session
+        .render_export_buffer(request)
+        .map(tauri::ipc::Response::new)
 }
 
 fn required_ipc_header(

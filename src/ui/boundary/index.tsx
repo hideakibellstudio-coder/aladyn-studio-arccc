@@ -33,6 +33,7 @@ import { NavigatorPanel } from '../core/panels/navigator-panel';
 import { LayersPanel } from '../core/panels/layers-panel';
 import { CanvasViewport } from '../core/canvas-viewport';
 import { DeveloperInspector } from '../core/developer-inspector';
+import type { PointerInputTelemetry } from '../core/canvas-viewport/pointer-input';
 import { StatusBar } from '../core/status-bar';
 import {
   BrushStudioDialog,
@@ -94,6 +95,11 @@ export const AladynStudioApp: React.FC = () => {
     setViewport((prev) => ({ ...prev, ...patch }));
   }, []);
   const [cursorDocPos, setCursorDocPos] = useState<Point2D | null>(null);
+  const [pointerInputTelemetry, setPointerInputTelemetry] =
+    useState<PointerInputTelemetry | null>(null);
+  const handlePointerInputTelemetry = useCallback((info: PointerInputTelemetry) => {
+    setPointerInputTelemetry(info);
+  }, []);
 
   const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
   const [wireframeMode, setWireframeMode] = useState<boolean>(false);
@@ -659,6 +665,7 @@ export const AladynStudioApp: React.FC = () => {
           viewport={viewport}
           onChangeViewport={handleChangeViewport}
           onCursorDocPosChange={setCursorDocPos}
+          onTabletTelemetryChange={devModeOpen ? handlePointerInputTelemetry : undefined}
           theme={theme}
           showTileGridOverlay={showTileGridOverlay}
           showDamageOverlay={showTileGridOverlay}
@@ -827,6 +834,7 @@ export const AladynStudioApp: React.FC = () => {
         onClose={() => setDevModeOpen(false)}
         snapshot={snapshot}
         bridge={bridge}
+        penTelemetry={pointerInputTelemetry}
         panels={panels}
         onUpdatePanelGeometry={handleUpdatePanelGeometry}
         onResetPanels={handleResetPanels}

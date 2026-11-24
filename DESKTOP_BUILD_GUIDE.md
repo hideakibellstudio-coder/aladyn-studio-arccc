@@ -58,7 +58,11 @@ A suíte atual ainda inclui testes históricos de paridade TypeScript/WASM e o e
 
 ## Limites de validação de hardware
 
-O código de enumeração em src-tauri/src/tablet_win32.rs ainda contém dados estáticos e não comprova por si só captura física WM_POINTER. A aceitação de pressão, tilt, sequência de amostras e latência exige teste em mesa digitalizadora real; não inferir 8192 níveis reais a partir de metadados ou fixtures.
+src-tauri/src/tablet_win32.rs consulta a enumeração Win32 de dispositivos apontadores (GetPointerDevices) e as propriedades HID disponíveis (GetPointerDeviceProperties). O resultado identifica somente canetas integradas/externas presentes na enumeração e relata a faixa lógica de pressão e os usages de tilt X/Y e twist efetivamente declarados. Não há nomes de modelos, contagem de 8192 níveis nem capacidades presumidas por fallback.
+
+O fluxo de amostras de desenho permanece no WebView2 Pointer Events do CanvasViewport. Os eventos coalescidos são convertidos e enviados à bridge nativa; o host não instala um segundo capturador WM_POINTER. No Developer Inspector > Caneta, o inventário e a última amostra recebida pelo canvas ficam visíveis, com a publicação diagnóstica limitada a 10 Hz para não interferir no caminho de pintura.
+
+A enumeração e a leitura de descritores HID têm testes automatizados para o parser de capacidades, e o host compila no Windows. Isso ainda não homologa um tablet específico: pressão real, curva, tilt, continuidade, perdas de amostras e latência precisam ser medidos com uma mesa conectada e traços físicos. A faixa lógica HID não deve ser interpretada como uma contagem de níveis de pressão.
 
 ## Princípio de migração
 

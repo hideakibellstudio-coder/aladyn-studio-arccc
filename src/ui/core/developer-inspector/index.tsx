@@ -5,7 +5,7 @@
  * 5-Pillar ARCcC contract tree, and the readiness of the Rust/Tauri MCP harness.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   LayoutGrid,
@@ -15,6 +15,7 @@ import {
   RotateCcw,
   CheckCircle2,
   XCircle,
+  PenLine,
 } from 'lucide-react';
 import {
   ARCCC_MODULE_CATALOG,
@@ -28,12 +29,15 @@ import {
   StudioThemeTokens,
 } from '../../utils/theme';
 import { TranslationDictionary } from '../../utils/i18n';
+import { TauriDesktopBridge, type NativeTabletDevice } from '../../../bridge/tauri';
+import type { PointerInputTelemetry } from '../canvas-viewport/pointer-input';
 
 interface DeveloperInspectorProps {
   open: boolean;
   onClose: () => void;
   snapshot: StudioStateSnapshot;
   bridge: StudioBridge;
+  penTelemetry: PointerInputTelemetry | null;
   panels: Record<FloatingPanelId, FloatingPanelGeometry>;
   onUpdatePanelGeometry: (id: FloatingPanelId, patch: Partial<FloatingPanelGeometry>) => void;
   onResetPanels: () => void;
@@ -45,13 +49,14 @@ interface DeveloperInspectorProps {
   t: TranslationDictionary;
 }
 
-type InspectorTab = 'layout' | 'tiles' | 'architecture' | 'mcp';
+type InspectorTab = 'layout' | 'tiles' | 'pen' | 'architecture' | 'mcp';
 
 export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   open,
   onClose,
   snapshot,
   bridge,
+  penTelemetry,
   panels,
   onUpdatePanelGeometry,
   onResetPanels,
@@ -63,6 +68,30 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   t,
 }) => {
   const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
+  const [nativePens, setNativePens] = useState<NativeTabletDevice[] | null>(null);
+  const [nativePenError, setNativePenError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'pen') return;
+
+    let active = true;
+    setNativePens(null);
+    setNativePenError(null);
+
+    TauriDesktopBridge.getNativeTablets()
+      .then((devices) => {
+        if (active) setNativePens(devices);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setNativePenError(error instanceof Error ? error.message : String(error));
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, activeTab]);
 
   if (!open) return null;
 
@@ -121,6 +150,19 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
         >
           <Cpu className="w-3.5 h-3.5" />
           <span>{t.devInspector.tabTiles}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('pen')}
+          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border ${
+            activeTab === 'pen'
+              ? `${theme.accentBg} text-white border-transparent`
+              : `${theme.panelBg} ${theme.textSecondary} ${theme.borderSolid}`
+          }`}
+        >
+          <PenLine className="w-3.5 h-3.5" />
+          <span>Caneta</span>
         </button>
 
         <button
@@ -323,6 +365,107 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'pen' && (
+          <div className="space-y-3" data-testid="pen-input-diagnostics">
+            <section className={`border ${theme.borderSolid} ${theme.surfaceSubtle} p-3 space-y-2`}>
+              <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                Inventário de canetas anexadas ao Windows
+              </div>
+              <p className={`text-[11px] ${theme.textMuted}`}>
+                Consulta nativa via GetPointerDevices e GetPointerDeviceProperties. O inventário
+                informa dispositivos presentes e propriedades HID anunciadas; não indica contato ativo.
+              </p>
+
+              {nativePenError && (
+                <div className="text-xs text-red-400" role="alert">
+                  Falha ao consultar inventário nativo: {nativePenError}
+                </div>
+              )}
+
+              {nativePens === null && !nativePenError && (
+                <div className={`text-xs ${theme.textSecondary}`}>Consultando dispositivos...</div>
+              )}
+
+              {nativePens !== null && nativePens.length === 0 && !nativePenError && (
+                <div className={`text-xs ${theme.textSecondary}`}>
+                  O Windows não enumerou nenhuma caneta integrada ou externa neste momento.
+                </div>
+              )}
+
+              {nativePens?.map((device, index) => (
+                <div
+                  key={`${device.device_type}:${device.device_name}:${index}`}
+                  className={`border ${theme.borderSolid} ${theme.panelBg} p-2 space-y-1`}
+                >
+                  <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                    {device.device_name}
+                  </div>
+                  <div className={`text-[10px] font-mono ${theme.textMuted}`}>
+                    {device.device_type === 'integrated_pen' ? 'Caneta integrada' : 'Caneta externa'}
+                    {' · '}
+                    {device.max_active_contacts} contato(s) máximo(s)
+                    {' · '}
+                    Anexada
+                  </div>
+                  <div className={`grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] ${theme.textSecondary}`}>
+                    <div>
+                      Faixa lógica de pressão:{' '}
+                      {device.pressure_range
+                        ? `${device.pressure_range.min}–${device.pressure_range.max}`
+                        : device.capabilities_available ? 'Não anunciada' : 'Não consultável'}
+                    </div>
+                    <div>
+                      Tilt X / Y:{' '}
+                      {device.capabilities_available
+                        ? `${device.has_tilt_x ? 'sim' : 'não'} / ${device.has_tilt_y ? 'sim' : 'não'}`
+                        : 'não consultável'}
+                    </div>
+                    <div>
+                      Twist:{' '}
+                      {device.capabilities_available
+                        ? device.has_twist ? 'sim' : 'não'
+                        : 'não consultável'}
+                    </div>
+                    <div>
+                      Propriedades HID:{' '}
+                      {device.capabilities_available ? 'consultadas' : 'indisponíveis'}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </section>
+
+            <section className={`border ${theme.borderSolid} ${theme.surfaceSubtle} p-3 space-y-2`}>
+              <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                Última amostra recebida pelo canvas (WebView2)
+              </div>
+              {penTelemetry ? (
+                <div className={`grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono ${theme.textSecondary}`}>
+                  <div>Tipo: {penTelemetry.pointerType}</div>
+                  <div>Fase: {penTelemetry.phase}</div>
+                  <div>Pointer ID: {penTelemetry.pointerId}</div>
+                  <div>Pressão normalizada: {penTelemetry.pressure.toFixed(3)}</div>
+                  <div>Tilt X: {penTelemetry.tiltX.toFixed(1)}°</div>
+                  <div>Tilt Y: {penTelemetry.tiltY.toFixed(1)}°</div>
+                  <div>Timestamp: {penTelemetry.timestampMs.toFixed(2)} ms</div>
+                  <div>Amostras coalescidas no evento: {penTelemetry.coalescedSamples}</div>
+                </div>
+              ) : (
+                <div className={`text-xs ${theme.textMuted}`}>
+                  Nenhuma amostra de desenho foi observada nesta sessão. Faça um traço no canvas
+                  enquanto este painel estiver aberto.
+                </div>
+              )}
+            </section>
+
+            <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
+              A faixa lógica HID não é uma contagem de níveis de pressão. O valor de pressão exibido
+              acima é a amostra normalizada reportada pelo PointerEvent; a confirmação de resposta
+              física, curva e continuidade ainda exige teste com a mesa real.
+            </p>
           </div>
         )}
 

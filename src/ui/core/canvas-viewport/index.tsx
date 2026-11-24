@@ -21,6 +21,7 @@ import { WebGLViewportRenderer } from './webgl-viewport-renderer';
 import {
   getCoalescedDocumentPointerSamples,
   normalizePointerPressure,
+  type PointerInputTelemetry,
 } from './pointer-input';
 
 interface CanvasViewportProps {
@@ -29,7 +30,7 @@ interface CanvasViewportProps {
   viewport: ViewportTransform;
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onCursorDocPosChange?: (pt: Point2D | null) => void;
-  onTabletTelemetryChange?: (info: any) => void;
+  onTabletTelemetryChange?: (info: PointerInputTelemetry) => void;
   theme: StudioThemeTokens;
   showTileGridOverlay: boolean;
   showDamageOverlay: boolean;
@@ -57,6 +58,30 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   const cursorDocPosRef = useRef<Point2D | null>(null);
   const hoverCoordRafIdRef = useRef<number | null>(null);
   const lastPointerMoveTimeRef = useRef<number>(0);
+  const lastInputTelemetryPublishMsRef = useRef<number>(0);
+
+  // Diagnostics are deliberately rate-limited; they observe the same WebView2
+  // PointerEvents sent to Rust and never sit in the stroke-processing path.
+  const publishInputTelemetry = (
+    event: React.PointerEvent<HTMLElement>,
+    phase: PointerInputTelemetry['phase'],
+    coalescedSamples = 1,
+  ) => {
+    if (!onTabletTelemetryChange) return;
+    const now = performance.now();
+    if (phase === 'move' && now - lastInputTelemetryPublishMsRef.current < 100) return;
+    lastInputTelemetryPublishMsRef.current = now;
+    onTabletTelemetryChange({
+      pointerType: event.pointerType,
+      pointerId: event.pointerId,
+      phase,
+      pressure: normalizePointerPressure(event.pointerType, event.pressure),
+      tiltX: Number.isFinite(event.tiltX) ? event.tiltX : 0,
+      tiltY: Number.isFinite(event.tiltY) ? event.tiltY : 0,
+      timestampMs: event.timeStamp,
+      coalescedSamples,
+    });
+  };
 
   const panStartRef = useRef<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(null);
   const selStartRef = useRef<Point2D | null>(null);
@@ -525,15 +550,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      onTabletTelemetryChange?.({
-        pointerType: e.pointerType,
-        pressure: normalizePointerPressure(e.pointerType, e.pressure),
-        tiltX: e.tiltX ?? 0,
-        tiltY: e.tiltY ?? 0,
-        twist: (e as any).twist ?? 0,
-        x: pt.x,
-        y: pt.y,
-      });
+      publishInputTelemetry(e, 'down');
 
       isStrokeActiveRef.current = true;
       bridge.pointerDown({
@@ -639,6 +656,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         (e.buttons & 1) !== 0 ||
         (e.pointerType === 'pen' && (e.pressure > 0.01 || e.buttons !== 0));
       if (!hasPrimaryContact && e.pointerType !== 'touch') {
+        publishInputTelemetry(e, 'up');
         isStrokeActiveRef.current = false;
         bridge.pointerUp();
         return;
@@ -649,6 +667,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         nativeEvent,
         screenToDocumentPoint,
       );
+      publishInputTelemetry(e, 'move', samples.length);
       for (let i = 0; i < samples.length; i++) {
         // Keep every coalesced input sample. Only the final sample in this
         // pointer event triggers recomposition; the viewport uploads damage on RAF.
@@ -681,6 +700,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     }
 
     if (isStrokeActiveRef.current) {
+      publishInputTelemetry(e, 'up');
       isStrokeActiveRef.current = false;
       bridge.pointerUp();
       onCursorDocPosChange?.(cursorDocPosRef.current);
@@ -699,6 +719,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     selStartRef.current = null;
 
     if (isStrokeActiveRef.current) {
+      publishInputTelemetry(e, 'cancel');
       isStrokeActiveRef.current = false;
       bridge.cancelActiveStroke();
       drawOverlays();

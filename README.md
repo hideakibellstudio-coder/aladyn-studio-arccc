@@ -53,6 +53,8 @@ A suíte ainda contém testes de paridade históricos do facade TypeScript/WASM 
 
 A bridge nativa e o bootstrap Tauri são o caminho ativo da UI. A validação de build e testes locais não substitui um smoke test de ponta a ponta em WebView2 nem a verificação de hardware real.
 
-Em particular, o inventário de tablets em src-tauri/src/tablet_win32.rs ainda não comprova captura física de WM_POINTER; dispositivos/níveis anunciados por fixtures ou dados estáticos não devem ser tratados como evidência de pressão, tilt ou continuidade reais.
+O inventário nativo em src-tauri/src/tablet_win32.rs agora consulta GetPointerDevices e GetPointerDeviceProperties e retorna somente canetas integradas/externas realmente enumeradas pelo Windows, junto das propriedades HID disponíveis (faixa lógica de pressão, tilt X/Y e twist). A faixa lógica não é uma contagem de níveis e a presença no inventário não significa contato ativo.
+
+As amostras que alimentam o motor continuam chegando pelos PointerEvents da WebView2, incluindo getCoalescedEvents; não há um segundo caminho de captura WM_POINTER no host Tauri. O Developer Inspector > Caneta mostra o inventário nativo e uma amostra recente do mesmo fluxo enviado à bridge, com publicação diagnóstica limitada a 10 Hz. Isso comprova observação do evento no canvas, não a resposta física ou a precisão da mesa. A validação de pressão, tilt, curva, continuidade e latência ainda exige traços com hardware real.
 
 O código TypeScript/WASM antigo permanece temporariamente como referência dos testes de paridade. Ele não é carregado pelo grafo de produção do Tauri e só deve ser removido depois que a cobertura comportamental relevante estiver reproduzida contra Rust e IPC nativo.
