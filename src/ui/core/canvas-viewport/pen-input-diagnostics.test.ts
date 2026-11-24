@@ -5,6 +5,7 @@ import {
   PenInputDiagnosticsRecorder,
   type PenInputSampleBatch,
 } from "./pen-input-diagnostics";
+import type { NativePointerDeliveryEvent } from "../../../bridge/boundary/contracts/pointer-delivery";
 
 function batch(
   pressureValues: number[],
@@ -149,7 +150,7 @@ describe("PenInputDiagnosticsRecorder", () => {
     recorder.recordBatch(batch([0.1, 0.2, 0.3, 0.4], 100));
 
     const report = recorder.exportReport("2026-11-23T12:00:00.000Z");
-    assert.equal(report.schemaVersion, "aladyn.pen-input-diagnostics/v1");
+    assert.equal(report.schemaVersion, "aladyn.pen-input-diagnostics/v2");
     assert.equal(report.exportedAt, "2026-11-23T12:00:00.000Z");
     assert.equal(report.capacity, 3);
     assert.equal(report.summary.sampleCount, 4);
@@ -197,6 +198,173 @@ describe("PenInputDiagnosticsRecorder", () => {
     });
     assert.equal(observedSamples, 2);
     unsubscribe();
+  });
+
+  it("correlates submitted native pointer frames with ACKs and keeps uncertain commits separate", () => {
+    const recorder = new PenInputDiagnosticsRecorder(4);
+    recorder.start();
+
+    const firstSubmission: NativePointerDeliveryEvent = {
+      stage: "submitted",
+      requestId: "session-a:41",
+      sessionId: "session-a",
+      sequence: 41,
+      pointerOperationCount: 1,
+      pointerSampleCount: 2,
+      firstSampleTimestampMs: 100,
+      lastSampleTimestampMs: 104,
+      submittedAtMonotonicMs: 10,
+    };
+    assert.equal(recorder.recordDelivery(firstSubmission), true);
+    assert.deepEqual(recorder.snapshot().delivery, {
+      pointerSamplesSubmitted: 2,
+      pointerSamplesAcknowledged: 0,
+      pointerSamplesUnconfirmed: 0,
+      pointerSamplesInFlight: 2,
+      pointerRequestsSubmitted: 1,
+      pointerRequestsAcknowledged: 0,
+      pointerRequestsUnconfirmed: 0,
+      pointerRequestsInFlight: 1,
+      lastAcknowledgedSequence: null,
+      medianAckRoundTripMs: null,
+      p95AckRoundTripMs: null,
+      maxAckRoundTripMs: null,
+      retainedAckRequestCount: 0,
+    });
+
+    const firstAck: NativePointerDeliveryEvent = {
+      ...firstSubmission,
+      stage: "acknowledged",
+      completedAtMonotonicMs: 14,
+      roundTripMs: 4,
+      acknowledgedSequence: 41,
+      stateRevision: 12,
+      renderRevision: 9,
+    };
+    assert.equal(recorder.recordDelivery(firstAck), true);
+    assert.equal(recorder.snapshot().delivery.pointerSamplesAcknowledged, 2);
+    assert.equal(recorder.snapshot().delivery.pointerSamplesInFlight, 0);
+    assert.equal(recorder.snapshot().delivery.medianAckRoundTripMs, 4);
+    assert.equal(recorder.snapshot().delivery.lastAcknowledgedSequence, 41);
+
+    const secondSubmission: NativePointerDeliveryEvent = {
+      stage: "submitted",
+      requestId: "session-a:42",
+      sessionId: "session-a",
+      sequence: 42,
+      pointerOperationCount: 1,
+      pointerSampleCount: 1,
+      firstSampleTimestampMs: 105,
+      lastSampleTimestampMs: 105,
+      submittedAtMonotonicMs: 20,
+    };
+    assert.equal(recorder.recordDelivery(secondSubmission), true);
+    recorder.stop();
+
+    const uncertainCommit: NativePointerDeliveryEvent = {
+      ...secondSubmission,
+      stage: "unconfirmed",
+      completedAtMonotonicMs: 28,
+      roundTripMs: 8,
+      acknowledgedSequence: null,
+      stateRevision: null,
+      renderRevision: null,
+    };
+    assert.equal(recorder.recordDelivery(uncertainCommit), true);
+    assert.equal(recorder.recordDelivery({
+      ...secondSubmission,
+      requestId: "session-a:43",
+      sequence: 43,
+    }), false);
+
+    const final = recorder.snapshot().delivery;
+    assert.equal(final.pointerSamplesSubmitted, 3);
+    assert.equal(final.pointerSamplesAcknowledged, 2);
+    assert.equal(final.pointerSamplesUnconfirmed, 1);
+    assert.equal(final.pointerRequestsUnconfirmed, 1);
+    assert.equal(final.pointerRequestsInFlight, 0);
+    assert.equal(final.maxAckRoundTripMs, 4);
+
+    const report = recorder.exportReport("2026-11-24T12:00:00.000Z");
+    assert.equal(report.schemaVersion, "aladyn.pen-input-diagnostics/v2");
+    assert.deepEqual(report.deliveryEvents.map((event) => ({
+      sequence: event.sequence,
+      outcome: event.outcome,
+      roundTripMs: event.roundTripMs,
+    })), [
+      { sequence: 41, outcome: "acknowledged", roundTripMs: 4 },
+      { sequence: 42, outcome: "unconfirmed", roundTripMs: 8 },
+    ]);
+  });
+
+  it("retains in-flight native frames after capture stops until their ACK or uncertainty arrives", () => {
+    let now = 0;
+    const controller = new PenInputDiagnosticsController(8, 100, () => now);
+    controller.start();
+    const submission: NativePointerDeliveryEvent = {
+      stage: "submitted",
+      requestId: "session-b:9",
+      sessionId: "session-b",
+      sequence: 9,
+      pointerOperationCount: 1,
+      pointerSampleCount: 5,
+      firstSampleTimestampMs: 1,
+      lastSampleTimestampMs: 8,
+      submittedAtMonotonicMs: 50,
+    };
+    controller.recordDelivery(submission);
+    controller.stop();
+
+    assert.equal(controller.snapshot().delivery.pointerSamplesInFlight, 5);
+    now = 150;
+    controller.recordDelivery({
+      ...submission,
+      stage: "acknowledged",
+      completedAtMonotonicMs: 58,
+      roundTripMs: 8,
+      acknowledgedSequence: 9,
+      stateRevision: 10,
+      renderRevision: 8,
+    });
+    assert.equal(controller.snapshot().delivery.pointerSamplesAcknowledged, 5);
+    assert.equal(controller.snapshot().delivery.pointerRequestsInFlight, 0);
+  });
+
+  it("immediately publishes late ACKs after capture stops, without waiting for the active-capture throttle", () => {
+    let now = 0;
+    const controller = new PenInputDiagnosticsController(8, 100, () => now);
+    const observed: number[] = [];
+    controller.subscribe((snapshot) => {
+      observed.push(snapshot.delivery.pointerSamplesAcknowledged);
+    });
+
+    controller.start();
+    const submission: NativePointerDeliveryEvent = {
+      stage: "submitted",
+      requestId: "session-c:12",
+      sessionId: "session-c",
+      sequence: 12,
+      pointerOperationCount: 1,
+      pointerSampleCount: 3,
+      firstSampleTimestampMs: 1,
+      lastSampleTimestampMs: 5,
+      submittedAtMonotonicMs: 10,
+    };
+    controller.recordDelivery(submission);
+    controller.stop();
+
+    now = 12;
+    controller.recordDelivery({
+      ...submission,
+      stage: "acknowledged",
+      completedAtMonotonicMs: 12,
+      roundTripMs: 2,
+      acknowledgedSequence: 12,
+      stateRevision: 13,
+      renderRevision: 10,
+    });
+
+    assert.deepEqual(observed, [0, 0, 0, 3]);
   });
 
   it("rejects capacities that cannot form a useful recent window", () => {

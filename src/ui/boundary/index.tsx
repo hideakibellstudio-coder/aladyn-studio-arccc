@@ -111,6 +111,14 @@ export const AladynStudioApp: React.FC = () => {
     penDiagnosticsControllerRef.current?.recordBatch(batch);
   }, []);
 
+  useEffect(() => {
+    const subscribe = bridge.subscribePointerDelivery;
+    if (!subscribe) return;
+    return subscribe.call(bridge, (event) => {
+      penDiagnosticsControllerRef.current?.recordDelivery(event);
+    });
+  }, [bridge]);
+
   const startPenDiagnosticsCapture = useCallback(() => {
     penDiagnosticsControllerRef.current?.start();
     setPenDiagnosticsActive(true);

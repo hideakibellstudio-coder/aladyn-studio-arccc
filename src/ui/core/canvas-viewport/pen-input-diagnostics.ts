@@ -1,3 +1,4 @@
+import type { NativePointerDeliveryEvent } from "../../../bridge/boundary/contracts/pointer-delivery";
 import type { PointerSample } from "../../infrastructure/bridge-client";
 
 export type PenInputPhase = "down" | "move";
@@ -17,6 +18,41 @@ export interface PenInputDiagnosticSample {
   tiltX: number;
   tiltY: number;
   timestampMs: number;
+}
+
+export type PenInputDeliveryOutcome = "in_flight" | "acknowledged" | "unconfirmed";
+
+export interface PenInputDeliveryRecord {
+  requestId: string;
+  sessionId: string;
+  sequence: number;
+  pointerOperationCount: number;
+  sampleCount: number;
+  firstSampleTimestampMs: number;
+  lastSampleTimestampMs: number;
+  submittedAtMonotonicMs: number;
+  outcome: PenInputDeliveryOutcome;
+  completedAtMonotonicMs: number | null;
+  roundTripMs: number | null;
+  acknowledgedSequence: number | null;
+  stateRevision: number | null;
+  renderRevision: number | null;
+}
+
+export interface PenInputDeliverySnapshot {
+  pointerSamplesSubmitted: number;
+  pointerSamplesAcknowledged: number;
+  pointerSamplesUnconfirmed: number;
+  pointerSamplesInFlight: number;
+  pointerRequestsSubmitted: number;
+  pointerRequestsAcknowledged: number;
+  pointerRequestsUnconfirmed: number;
+  pointerRequestsInFlight: number;
+  lastAcknowledgedSequence: number | null;
+  medianAckRoundTripMs: number | null;
+  p95AckRoundTripMs: number | null;
+  maxAckRoundTripMs: number | null;
+  retainedAckRequestCount: number;
 }
 
 export interface PenInputDiagnosticsSnapshot {
@@ -44,15 +80,18 @@ export interface PenInputDiagnosticsSnapshot {
   p95SampleIntervalMs: number | null;
   maxSampleIntervalMs: number | null;
   lastSample: PenInputDiagnosticSample | null;
+  delivery: PenInputDeliverySnapshot;
 }
 
 export interface PenInputDiagnosticsReport {
-  schemaVersion: "aladyn.pen-input-diagnostics/v1";
+  schemaVersion: "aladyn.pen-input-diagnostics/v2";
   exportedAt: string;
   capacity: number;
   summary: PenInputDiagnosticsSnapshot;
   /** The most recent retained sample window, in chronological order. */
   samples: readonly PenInputDiagnosticSample[];
+  /** Pointer-containing native frames, matched by session + sequence. */
+  deliveryEvents: readonly PenInputDeliveryRecord[];
 }
 
 const DEFAULT_CAPACITY = 4096;
@@ -100,12 +139,26 @@ export class PenInputDiagnosticsRecorder {
   private tiltYMax: number | null = null;
   private maxSampleIntervalMs: number | null = null;
 
+  private readonly deliveryRecords: Array<PenInputDeliveryRecord | undefined>;
+  private nextDeliveryWriteIndex = 0;
+  private retainedDeliveryCount = 0;
+  private readonly pendingDeliveryRecords = new Map<string, PenInputDeliveryRecord>();
+  private pointerSamplesSubmitted = 0;
+  private pointerSamplesAcknowledged = 0;
+  private pointerSamplesUnconfirmed = 0;
+  private pointerRequestsSubmitted = 0;
+  private pointerRequestsAcknowledged = 0;
+  private pointerRequestsUnconfirmed = 0;
+  private lastAcknowledgedSequence: number | null = null;
+  private maxAckRoundTripMs: number | null = null;
+
   public constructor(capacity = DEFAULT_CAPACITY) {
     if (!Number.isInteger(capacity) || capacity < 2) {
       throw new RangeError("Pen diagnostics capacity must be an integer of at least 2.");
     }
     this.capacity = capacity;
     this.retained = new Array<PenInputDiagnosticSample | undefined>(capacity);
+    this.deliveryRecords = new Array<PenInputDeliveryRecord | undefined>(capacity);
   }
 
   public start(): void {
@@ -153,13 +206,67 @@ export class PenInputDiagnosticsRecorder {
     }
   }
 
+  public recordDelivery(event: NativePointerDeliveryEvent): boolean {
+    if (event.stage === "submitted") {
+      if (!this.isCapturing || this.pendingDeliveryRecords.has(event.requestId)) return false;
+
+      const record: PenInputDeliveryRecord = {
+        requestId: event.requestId,
+        sessionId: event.sessionId,
+        sequence: event.sequence,
+        pointerOperationCount: event.pointerOperationCount,
+        sampleCount: event.pointerSampleCount,
+        firstSampleTimestampMs: event.firstSampleTimestampMs,
+        lastSampleTimestampMs: event.lastSampleTimestampMs,
+        submittedAtMonotonicMs: event.submittedAtMonotonicMs,
+        outcome: "in_flight",
+        completedAtMonotonicMs: null,
+        roundTripMs: null,
+        acknowledgedSequence: null,
+        stateRevision: null,
+        renderRevision: null,
+      };
+
+      this.pendingDeliveryRecords.set(event.requestId, record);
+      this.pointerRequestsSubmitted += 1;
+      this.pointerSamplesSubmitted += event.pointerSampleCount;
+      this.appendDeliveryRecord(record);
+      return true;
+    }
+
+    const pending = this.pendingDeliveryRecords.get(event.requestId);
+    if (!pending) return false;
+
+    this.pendingDeliveryRecords.delete(event.requestId);
+    pending.outcome = event.stage;
+    pending.completedAtMonotonicMs = event.completedAtMonotonicMs;
+    pending.roundTripMs = event.roundTripMs;
+    pending.acknowledgedSequence = event.acknowledgedSequence;
+    pending.stateRevision = event.stateRevision;
+    pending.renderRevision = event.renderRevision;
+
+    if (event.stage === "acknowledged") {
+      this.pointerRequestsAcknowledged += 1;
+      this.pointerSamplesAcknowledged += pending.sampleCount;
+      this.lastAcknowledgedSequence = event.acknowledgedSequence;
+      this.maxAckRoundTripMs = this.maxAckRoundTripMs === null
+        ? event.roundTripMs
+        : Math.max(this.maxAckRoundTripMs, event.roundTripMs);
+    } else {
+      this.pointerRequestsUnconfirmed += 1;
+      this.pointerSamplesUnconfirmed += pending.sampleCount;
+    }
+    return true;
+  }
+
   public exportReport(exportedAt = new Date().toISOString()): PenInputDiagnosticsReport {
     return {
-      schemaVersion: "aladyn.pen-input-diagnostics/v1",
+      schemaVersion: "aladyn.pen-input-diagnostics/v2",
       exportedAt,
       capacity: this.capacity,
       summary: this.snapshot(),
       samples: this.getRetainedSamples().map((sample) => ({ ...sample })),
+      deliveryEvents: this.getRetainedDeliveryRecords().map((record) => ({ ...record })),
     };
   }
 
@@ -178,6 +285,15 @@ export class PenInputDiagnosticsRecorder {
       if (delta >= 0) intervals.push(delta);
     }
     intervals.sort((a, b) => a - b);
+    const retainedDeliveryRecords = this.getRetainedDeliveryRecords();
+    const ackRoundTrips = retainedDeliveryRecords
+      .filter((record) => record.outcome === "acknowledged" && record.roundTripMs !== null)
+      .map((record) => record.roundTripMs as number)
+      .sort((a, b) => a - b);
+    let pointerSamplesInFlight = 0;
+    for (const record of this.pendingDeliveryRecords.values()) {
+      pointerSamplesInFlight += record.sampleCount;
+    }
 
     return {
       isCapturing: this.isCapturing,
@@ -209,7 +325,39 @@ export class PenInputDiagnosticsRecorder {
       maxSampleIntervalMs: this.maxSampleIntervalMs,
       // Snapshots are immutable even when the ring later reuses its storage.
       lastSample: samples.length > 0 ? { ...samples[samples.length - 1] } : null,
+      delivery: {
+        pointerSamplesSubmitted: this.pointerSamplesSubmitted,
+        pointerSamplesAcknowledged: this.pointerSamplesAcknowledged,
+        pointerSamplesUnconfirmed: this.pointerSamplesUnconfirmed,
+        pointerSamplesInFlight,
+        pointerRequestsSubmitted: this.pointerRequestsSubmitted,
+        pointerRequestsAcknowledged: this.pointerRequestsAcknowledged,
+        pointerRequestsUnconfirmed: this.pointerRequestsUnconfirmed,
+        pointerRequestsInFlight: this.pendingDeliveryRecords.size,
+        lastAcknowledgedSequence: this.lastAcknowledgedSequence,
+        medianAckRoundTripMs: percentile(ackRoundTrips, 0.5),
+        p95AckRoundTripMs: percentile(ackRoundTrips, 0.95),
+        maxAckRoundTripMs: this.maxAckRoundTripMs,
+        retainedAckRequestCount: ackRoundTrips.length,
+      },
     };
+  }
+
+  private appendDeliveryRecord(record: PenInputDeliveryRecord): void {
+    this.deliveryRecords[this.nextDeliveryWriteIndex] = record;
+    this.nextDeliveryWriteIndex = (this.nextDeliveryWriteIndex + 1) % this.capacity;
+    if (this.retainedDeliveryCount < this.capacity) this.retainedDeliveryCount += 1;
+  }
+
+  private getRetainedDeliveryRecords(): PenInputDeliveryRecord[] {
+    const records: PenInputDeliveryRecord[] = [];
+    const startIndex =
+      (this.nextDeliveryWriteIndex - this.retainedDeliveryCount + this.capacity) % this.capacity;
+    for (let index = 0; index < this.retainedDeliveryCount; index += 1) {
+      const record = this.deliveryRecords[(startIndex + index) % this.capacity];
+      if (record) records.push(record);
+    }
+    return records;
   }
 
   private recordValidSample(
@@ -301,6 +449,19 @@ export class PenInputDiagnosticsRecorder {
     this.tiltYMax = null;
     this.maxSampleIntervalMs = null;
     this.retained.fill(undefined);
+
+    this.nextDeliveryWriteIndex = 0;
+    this.retainedDeliveryCount = 0;
+    this.deliveryRecords.fill(undefined);
+    this.pendingDeliveryRecords.clear();
+    this.pointerSamplesSubmitted = 0;
+    this.pointerSamplesAcknowledged = 0;
+    this.pointerSamplesUnconfirmed = 0;
+    this.pointerRequestsSubmitted = 0;
+    this.pointerRequestsAcknowledged = 0;
+    this.pointerRequestsUnconfirmed = 0;
+    this.lastAcknowledgedSequence = null;
+    this.maxAckRoundTripMs = null;
   }
 }
 
@@ -343,12 +504,14 @@ export class PenInputDiagnosticsController {
   public stop(): void {
     this.recorder.stop();
     this.isCapturing = false;
+    this.lastPublishedAtMs = this.now();
     this.publish();
   }
 
   public clear(): void {
     this.recorder.clear();
     this.isCapturing = false;
+    this.lastPublishedAtMs = this.now();
     this.publish();
   }
 
@@ -365,6 +528,17 @@ export class PenInputDiagnosticsController {
       batch.phase === "down" ||
       now - this.lastPublishedAtMs >= this.publicationIntervalMs
     ) {
+      this.lastPublishedAtMs = now;
+      this.publish();
+    }
+  }
+
+  public recordDelivery(event: NativePointerDeliveryEvent): void {
+    if (!this.recorder.recordDelivery(event) || this.listeners.size === 0) return;
+
+    const now = this.now();
+    const completionAfterStop = event.stage !== "submitted" && !this.isCapturing;
+    if (completionAfterStop || now - this.lastPublishedAtMs >= this.publicationIntervalMs) {
       this.lastPublishedAtMs = now;
       this.publish();
     }

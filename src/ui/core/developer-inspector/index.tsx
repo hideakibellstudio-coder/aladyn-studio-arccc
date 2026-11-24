@@ -584,6 +584,36 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
                     </div>
                   </div>
 
+                  <div className={`border ${theme.borderSolid} ${theme.panelBg} p-2 space-y-2`}>
+                    <div className={`text-[11px] font-semibold ${theme.textPrimary}`}>
+                      Entrega dos lotes ao host nativo (ACK do Rust)
+                    </div>
+                    <div className={`grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono ${theme.textSecondary}`}>
+                      <div>Amostras submetidas: {penDiagnostics.delivery.pointerSamplesSubmitted.toLocaleString()}</div>
+                      <div>Amostras confirmadas: {penDiagnostics.delivery.pointerSamplesAcknowledged.toLocaleString()}</div>
+                      <div>Amostras em voo: {penDiagnostics.delivery.pointerSamplesInFlight.toLocaleString()}</div>
+                      <div>Amostras sem confirmação: {penDiagnostics.delivery.pointerSamplesUnconfirmed.toLocaleString()}</div>
+                      <div>Requisições enviadas: {penDiagnostics.delivery.pointerRequestsSubmitted.toLocaleString()}</div>
+                      <div>Requisições confirmadas: {penDiagnostics.delivery.pointerRequestsAcknowledged.toLocaleString()}</div>
+                      <div>Requisições em voo: {penDiagnostics.delivery.pointerRequestsInFlight.toLocaleString()}</div>
+                      <div>Última sequência ACK: {penDiagnostics.delivery.lastAcknowledgedSequence ?? '—'}</div>
+                    </div>
+                    <div className={`grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono ${theme.textSecondary}`}>
+                      <div>RTT mediana (janela): {penDiagnostics.delivery.medianAckRoundTripMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>RTT P95 (janela): {penDiagnostics.delivery.p95AckRoundTripMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>RTT máximo (captura): {penDiagnostics.delivery.maxAckRoundTripMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>ACKs na janela: {penDiagnostics.delivery.retainedAckRequestCount.toLocaleString()}</div>
+                    </div>
+                    <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
+                      O tempo mede envio da requisição até validação e adoção da resposta no WebView; inclui IPC, processamento do host e decodificação do quadro. Não é RTT puro de IPC nem latência física da tela.
+                    </p>
+                    {penDiagnostics.delivery.pointerSamplesUnconfirmed > 0 && (
+                      <p className="text-[10px] leading-relaxed text-amber-400">
+                        Há lotes sem confirmação: a resposta pode ter sido perdida depois do processamento. Não conte esses lotes como perda comprovada nem como confirmados.
+                      </p>
+                    )}
+                  </div>
+
                   <div className={`text-[10px] font-mono ${theme.textMuted}`}>
                     Buffer: {penDiagnostics.retainedSampleCount.toLocaleString()} / 4.096 amostras ·
                     descartadas da janela: {penDiagnostics.droppedSamples.toLocaleString()} ·
@@ -594,7 +624,7 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
             </section>
 
             <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
-              Min/máx/média cobrem toda a captura. P05/P95 e intervalos percentis usam somente a janela recente retida (até 4.096 amostras). Os timestamps são os do PointerEvent, não uma medição de ida e volta do IPC. Os dados provam o que a UI encaminhou à bridge; não provam ACK, resposta física linear ou latência ponta a ponta.
+              Min/máx/média cobrem toda a captura. P05/P95 e intervalos entre amostras usam somente a janela recente retida (até 4.096 amostras). A seção de ACK correlaciona cada requisição de ponteiro pela sessão e sequência nativa. ACK confirma que o host respondeu àquele quadro após executar a operação; não prova linearidade física, pressão máxima do hardware nem latência ponta a ponta de apresentação.
             </p>
             <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
               A faixa lógica HID não é uma contagem de níveis de pressão. A validação da curva, dos extremos físicos, da estabilidade, do tilt e da continuidade exige traços reais e comparação com os dados capturados.

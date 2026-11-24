@@ -765,4 +765,72 @@ describe("NativeEngineSessionClient", () => {
     );
     assert.equal(client.snapshot.stateRevision, 0);
   });
+
+  it("correlates pointer batches with their existing sequence ACK and measures request-to-adopt duration", async () => {
+    const transport = new FakeTransport();
+    const clock = [10, 18, 20, 35];
+    const client = new NativeEngineSessionClient(transport, () => clock.shift() ?? 35);
+    const events: Array<Parameters<Parameters<typeof client.subscribePointerDelivery>[0]>[0]> = [];
+    client.subscribePointerDelivery((event) => events.push(event));
+    await client.bootstrap();
+
+    await client.execute([{ kind: "pointer_down", sample: {
+      x: 1, y: 2, pressure: 0.4, tiltX: 2, tiltY: -3, timestampMs: 100,
+    } }]);
+    await client.execute([{ kind: "pointer_move_batch", samples: [
+      { x: 2, y: 3, pressure: 0.5, tiltX: 3, tiltY: -4, timestampMs: 103 },
+      { x: 3, y: 4, pressure: 0.6, tiltX: 4, tiltY: -5, timestampMs: 107 },
+      { x: 4, y: 5, pressure: 0.7, tiltX: 5, tiltY: -6, timestampMs: 110 },
+    ] }]);
+
+    assert.deepEqual(transport.requests.map((request) => request.sequence), [1, 2]);
+    assert.deepEqual(events.map((event) => event.stage), [
+      "submitted", "acknowledged", "submitted", "acknowledged",
+    ]);
+    assert.equal(events[0]?.requestId, "fake-session:1");
+    assert.equal(events[0]?.pointerSampleCount, 1);
+    assert.equal(events[1]?.stage, "acknowledged");
+    if (events[1]?.stage === "acknowledged") {
+      assert.equal(events[1].acknowledgedSequence, 1);
+      assert.equal(events[1].roundTripMs, 8);
+      assert.equal(events[1].stateRevision, 1);
+    }
+    assert.equal(events[2]?.requestId, "fake-session:2");
+    assert.equal(events[2]?.pointerSampleCount, 3);
+    assert.equal(events[2]?.firstSampleTimestampMs, 103);
+    assert.equal(events[2]?.lastSampleTimestampMs, 110);
+    assert.equal(events[3]?.stage, "acknowledged");
+    if (events[3]?.stage === "acknowledged") {
+      assert.equal(events[3].acknowledgedSequence, 2);
+      assert.equal(events[3].roundTripMs, 15);
+      assert.equal(events[3].stateRevision, 2);
+    }
+  });
+
+  it("marks a pointer batch unconfirmed when its IPC response is lost after host commit", async () => {
+    const transport = new FakeTransport();
+    transport.failOneRequest();
+    const clock = [100, 125];
+    const client = new NativeEngineSessionClient(transport, () => clock.shift() ?? 125);
+    const events: Array<Parameters<Parameters<typeof client.subscribePointerDelivery>[0]>[0]> = [];
+    client.subscribePointerDelivery((event) => events.push(event));
+    await client.bootstrap();
+
+    await assert.rejects(
+      () => client.execute([{ kind: "pointer_move_batch", samples: [
+        { x: 8, y: 9, pressure: 0.8, tiltX: 10, tiltY: -12, timestampMs: 250 },
+        { x: 9, y: 10, pressure: 0.7, tiltX: 11, tiltY: -13, timestampMs: 254 },
+      ] }]),
+      /response lost after host commit/,
+    );
+
+    assert.equal(client.isResyncRequired, true);
+    assert.deepEqual(events.map((event) => event.stage), ["submitted", "unconfirmed"]);
+    assert.equal(events[1]?.pointerSampleCount, 2);
+    assert.equal(events[1]?.stage, "unconfirmed");
+    if (events[1]?.stage === "unconfirmed") {
+      assert.equal(events[1].acknowledgedSequence, null);
+      assert.equal(events[1].roundTripMs, 25);
+    }
+  });
 });

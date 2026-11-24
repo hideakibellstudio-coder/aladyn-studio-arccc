@@ -17,6 +17,12 @@ import {
   type NativeSessionReadGuard,
   type NativeSessionRequest,
 } from "./boundary/contracts/native-session";
+import type {
+  NativePointerDeliveryCompletionEvent,
+  NativePointerDeliveryEvent,
+  NativePointerDeliveryFrame,
+  NativePointerDeliverySubmissionEvent,
+} from "./boundary/contracts/pointer-delivery";
 
 export interface NativeSessionTransport {
   bootstrap(): Promise<ArrayBuffer | ArrayBufferView>;
@@ -123,10 +129,57 @@ function validateFullCanvasFrame(frame: NativeSessionFrameResponse): void {
  */
 type NativeSessionRect = NonNullable<NativeSessionFrameResponse["rect"]>;
 
+function monotonicNowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function getPointerDeliveryFrame(
+  request: NativeSessionRequest,
+): NativePointerDeliveryFrame | null {
+  let pointerOperationCount = 0;
+  let pointerSampleCount = 0;
+  let firstSampleTimestampMs: number | null = null;
+  let lastSampleTimestampMs: number | null = null;
+
+  const recordTimestamp = (timestampMs: number) => {
+    if (firstSampleTimestampMs === null) firstSampleTimestampMs = timestampMs;
+    lastSampleTimestampMs = timestampMs;
+  };
+
+  for (const operation of request.operations) {
+    if (operation.kind === "pointer_down") {
+      pointerOperationCount += 1;
+      pointerSampleCount += 1;
+      recordTimestamp(operation.sample.timestampMs);
+    } else if (operation.kind === "pointer_move_batch") {
+      pointerOperationCount += 1;
+      pointerSampleCount += operation.samples.length;
+      for (const sample of operation.samples) recordTimestamp(sample.timestampMs);
+    }
+  }
+
+  if (pointerSampleCount === 0 || firstSampleTimestampMs === null ||
+    lastSampleTimestampMs === null) {
+    return null;
+  }
+
+  return {
+    requestId: request.sessionId + ":" + request.sequence,
+    sessionId: request.sessionId,
+    sequence: request.sequence,
+    pointerOperationCount,
+    pointerSampleCount,
+    firstSampleTimestampMs,
+    lastSampleTimestampMs,
+  };
+}
+
 export class NativeEngineSessionClient {
   private readonly transport: NativeSessionTransport;
+  private readonly now: () => number;
   private readonly listeners = new Set<() => void>();
   private readonly damageListeners = new Set<() => void>();
+  private readonly pointerDeliveryListeners = new Set<(event: NativePointerDeliveryEvent) => void>();
   private queue: Promise<void> = Promise.resolve();
   private snapshotValue: NativeEngineSnapshot | null = null;
   private lastFrameValue: NativeSessionFrameResponse | null = null;
@@ -135,8 +188,12 @@ export class NativeEngineSessionClient {
   private sequence = 0;
   private needsResync = false;
 
-  constructor(transport: NativeSessionTransport) {
+  constructor(
+    transport: NativeSessionTransport,
+    now: () => number = monotonicNowMs,
+  ) {
     this.transport = transport;
+    this.now = now;
   }
 
   get isBootstrapped(): boolean {
@@ -196,6 +253,26 @@ export class NativeEngineSessionClient {
   subscribeDamage(listener: () => void): () => void {
     this.damageListeners.add(listener);
     return () => this.damageListeners.delete(listener);
+  }
+
+  /**
+   * Observe pointer-containing frames at the existing request/ACK boundary.
+   * This adds no IPC calls and does not change batching or frame sequencing.
+   */
+  subscribePointerDelivery(listener: (event: NativePointerDeliveryEvent) => void): () => void {
+    this.pointerDeliveryListeners.add(listener);
+    return () => this.pointerDeliveryListeners.delete(listener);
+  }
+
+  private emitPointerDelivery(event: NativePointerDeliveryEvent): void {
+    for (const listener of this.pointerDeliveryListeners) {
+      // Diagnostics must never change painting success or turn a valid ACK into a failure.
+      try {
+        listener(event);
+      } catch {
+        // Isolate observer failures from the serialized native session.
+      }
+    }
   }
 
   /**
@@ -620,6 +697,17 @@ export class NativeEngineSessionClient {
     };
     validateNativeSessionRequest(request);
 
+    const pointerDelivery = getPointerDeliveryFrame(request);
+    const submittedAtMonotonicMs = pointerDelivery ? this.now() : null;
+    if (pointerDelivery && submittedAtMonotonicMs !== null) {
+      const submittedEvent: NativePointerDeliverySubmissionEvent = {
+        ...pointerDelivery,
+        stage: "submitted",
+        submittedAtMonotonicMs,
+      };
+      this.emitPointerDelivery(submittedEvent);
+    }
+
     try {
       const raw = await this.transport.execute(request);
       const frame = decodeNativeSessionFrame(raw);
@@ -666,8 +754,36 @@ export class NativeEngineSessionClient {
       }
 
       this.adoptFrame(frame);
+      if (pointerDelivery && submittedAtMonotonicMs !== null) {
+        const completedAtMonotonicMs = this.now();
+        const acknowledgedEvent: NativePointerDeliveryCompletionEvent = {
+          ...pointerDelivery,
+          stage: "acknowledged",
+          submittedAtMonotonicMs,
+          completedAtMonotonicMs,
+          roundTripMs: Math.max(0, completedAtMonotonicMs - submittedAtMonotonicMs),
+          acknowledgedSequence: frame.sequence,
+          stateRevision: frame.stateRevision,
+          renderRevision: frame.renderRevision,
+        };
+        this.emitPointerDelivery(acknowledgedEvent);
+      }
       return frame;
     } catch (error) {
+      if (pointerDelivery && submittedAtMonotonicMs !== null) {
+        const completedAtMonotonicMs = this.now();
+        const unconfirmedEvent: NativePointerDeliveryCompletionEvent = {
+          ...pointerDelivery,
+          stage: "unconfirmed",
+          submittedAtMonotonicMs,
+          completedAtMonotonicMs,
+          roundTripMs: Math.max(0, completedAtMonotonicMs - submittedAtMonotonicMs),
+          acknowledgedSequence: null,
+          stateRevision: null,
+          renderRevision: null,
+        };
+        this.emitPointerDelivery(unconfirmedEvent);
+      }
       this.needsResync = true;
       throw error;
     }

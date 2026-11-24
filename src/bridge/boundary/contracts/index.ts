@@ -60,6 +60,12 @@ export type {
   NativeSessionOperation,
   NativeSessionRequest,
 } from './native-session';
+export type {
+  NativePointerDeliveryCompletionEvent,
+  NativePointerDeliveryEvent,
+  NativePointerDeliveryFrame,
+  NativePointerDeliverySubmissionEvent,
+} from './pointer-delivery';
 
 export type ActiveToolId =
   | 'brush'

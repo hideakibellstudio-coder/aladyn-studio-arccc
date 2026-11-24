@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { NativeEngineSessionClient, type NativeSessionTransport } from "./native-session-client";
 import { NativeStudioBridgeAdapter } from "./native-studio-bridge-adapter";
 import type { NativeSessionRequest } from "./boundary/contracts/native-session";
+import type { NativePointerDeliveryEvent } from "./boundary/contracts/pointer-delivery";
 import {
   NATIVE_ENGINE_SESSION_FRAME_HEADER_BYTES,
   NATIVE_ENGINE_SESSION_PROTOCOL_VERSION,
@@ -160,6 +161,8 @@ describe("NativeStudioBridgeAdapter", () => {
 
     await session.bootstrap();
     const bridge = new NativeStudioBridgeAdapter(session);
+    const deliveryEvents: NativePointerDeliveryEvent[] = [];
+    bridge.subscribePointerDelivery((event) => deliveryEvents.push(event));
     assert.equal(bridge.getSnapshot().activeTool, "brush");
 
     await bridge.pointerDown({
@@ -220,6 +223,9 @@ describe("NativeStudioBridgeAdapter", () => {
       timestampMs: 515,
     });
     assert.equal(bridge.getActiveStrokeTipPos(), null);
+    const acknowledged = deliveryEvents.filter((event) => event.stage === "acknowledged");
+    assert.deepEqual(acknowledged.map((event) => event.pointerSampleCount), [1, 512, 3]);
+    assert.deepEqual(acknowledged.map((event) => event.sequence), [1, 2, 3]);
   });
 
   it("keeps unsubmitted pointer samples out of a cancelled stroke without reordering accepted native operations", async () => {

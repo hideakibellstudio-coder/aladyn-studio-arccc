@@ -13,8 +13,10 @@ Sovereign quality judge (`TelemetryBenchmarkJudge`) that compares runtime metric
 
 ## 3. Pen Input Evidence — Diagnostic, Not Yet a Gate
 
-The Developer Inspector's **Caneta** tab captures the normalized sample batches submitted by CanvasViewport to StudioBridge, using a 4,096-sample ring and bounded-rate local UI subscription. Its versioned JSON report includes whole-capture pressure/tilt summaries, recent-window percentiles, sample intervals, overwritten-window counters, raw retained samples, and the latest Windows pen inventory result.
+The Developer Inspector's **Caneta** tab captures the normalized sample batches submitted by CanvasViewport to StudioBridge, using a 4,096-sample ring and bounded-rate local UI subscription. The v2 JSON report adds correlation with the existing NativeEngineSessionClient request/ACK sequence: pointer sample counts submitted, acknowledged, still in flight, or left unconfirmed after an uncertain response, plus bounded ACK round-trip observations and per-request sequence records.
 
-The diagnostic currently has automated recorder tests and a real Windows device-enumeration test. It does not set pressure-linearity, jitter, sampling-rate, or end-to-end latency pass/fail thresholds. Those require repeated physical traces and evidence from the same tablet/driver configuration.
+The timing is measured from Tauri transport invocation through response validation and pixel-frame adoption in WebView2. It includes host processing and response decoding; it is not pure IPC, raster-presentation latency, or pen-to-photon latency. An unconfirmed result may already have committed in Rust if the response was lost.
+
+The diagnostic has automated recorder, batching, sequence-correlation, acknowledgement, and uncertain-commit tests, alongside Windows device enumeration. It does not set pressure-linearity, jitter, sampling-rate, or end-to-end presentation pass/fail thresholds. Those require repeated physical traces and evidence from the same tablet/driver configuration.
 
 Measurement procedure and field semantics: [PEN-INPUT-VALIDATION.md](./PEN-INPUT-VALIDATION.md).

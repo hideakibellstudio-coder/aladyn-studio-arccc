@@ -27,6 +27,7 @@ import type {
   Rect,
   SymmetryMode,
 } from "../engine";
+import type { NativePointerDeliveryEvent } from "./boundary/contracts/pointer-delivery";
 import { ColorEngine } from "../engine/core/color";
 import { TILE_SIZE } from "../engine/core/canvas";
 import {
@@ -127,6 +128,10 @@ export class NativeStudioBridgeAdapter implements StudioBridge {
   subscribeDamage(listener: () => void): () => void {
     this.damageListeners.add(listener);
     return () => this.damageListeners.delete(listener);
+  }
+
+  subscribePointerDelivery(listener: (event: NativePointerDeliveryEvent) => void): () => void {
+    return this.session.subscribePointerDelivery(listener);
   }
 
   getSnapshot(): StudioStateSnapshot {

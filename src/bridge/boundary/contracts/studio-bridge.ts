@@ -19,6 +19,7 @@ import type {
   PressureCalibrationSpec,
   Rect,
 } from "../../../engine";
+import type { NativePointerDeliveryEvent } from "./pointer-delivery";
 
 /**
  * UI-facing bridge contract.
@@ -33,6 +34,8 @@ import type {
 export interface StudioBridge {
   subscribe(listener: () => void): () => void;
   subscribeDamage(listener: () => void): () => void;
+  /** Optional native-session diagnostics; never required for painting operations. */
+  subscribePointerDelivery?(listener: (event: NativePointerDeliveryEvent) => void): () => void;
   getSnapshot(): StudioStateSnapshot;
 
   screenToDocumentPoint(
