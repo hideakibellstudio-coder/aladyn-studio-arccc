@@ -21,8 +21,8 @@ import { WebGLViewportRenderer } from './webgl-viewport-renderer';
 import {
   getCoalescedDocumentPointerSamples,
   normalizePointerPressure,
-  type PointerInputTelemetry,
 } from './pointer-input';
+import type { PenInputSampleBatch } from './pen-input-diagnostics';
 
 interface CanvasViewportProps {
   snapshot: StudioStateSnapshot;
@@ -30,7 +30,7 @@ interface CanvasViewportProps {
   viewport: ViewportTransform;
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onCursorDocPosChange?: (pt: Point2D | null) => void;
-  onTabletTelemetryChange?: (info: PointerInputTelemetry) => void;
+  onPenInputBatch?: (batch: PenInputSampleBatch) => void;
   theme: StudioThemeTokens;
   showTileGridOverlay: boolean;
   showDamageOverlay: boolean;
@@ -43,7 +43,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   viewport,
   onChangeViewport,
   onCursorDocPosChange,
-  onTabletTelemetryChange,
+  onPenInputBatch,
   theme,
   showTileGridOverlay,
   showDamageOverlay,
@@ -58,30 +58,6 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   const cursorDocPosRef = useRef<Point2D | null>(null);
   const hoverCoordRafIdRef = useRef<number | null>(null);
   const lastPointerMoveTimeRef = useRef<number>(0);
-  const lastInputTelemetryPublishMsRef = useRef<number>(0);
-
-  // Diagnostics are deliberately rate-limited; they observe the same WebView2
-  // PointerEvents sent to Rust and never sit in the stroke-processing path.
-  const publishInputTelemetry = (
-    event: React.PointerEvent<HTMLElement>,
-    phase: PointerInputTelemetry['phase'],
-    coalescedSamples = 1,
-  ) => {
-    if (!onTabletTelemetryChange) return;
-    const now = performance.now();
-    if (phase === 'move' && now - lastInputTelemetryPublishMsRef.current < 100) return;
-    lastInputTelemetryPublishMsRef.current = now;
-    onTabletTelemetryChange({
-      pointerType: event.pointerType,
-      pointerId: event.pointerId,
-      phase,
-      pressure: normalizePointerPressure(event.pointerType, event.pressure),
-      tiltX: Number.isFinite(event.tiltX) ? event.tiltX : 0,
-      tiltY: Number.isFinite(event.tiltY) ? event.tiltY : 0,
-      timestampMs: event.timeStamp,
-      coalescedSamples,
-    });
-  };
 
   const panStartRef = useRef<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(null);
   const selStartRef = useRef<Point2D | null>(null);
@@ -550,17 +526,28 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      publishInputTelemetry(e, 'down');
-
-      isStrokeActiveRef.current = true;
-      bridge.pointerDown({
+      const pointerSample = {
         x: pt.x,
         y: pt.y,
         pressure: normalizePointerPressure(e.pointerType, e.pressure),
-        tiltX: e.tiltX ?? 0,
-        tiltY: e.tiltY ?? 0,
+        tiltX: Number.isFinite(e.tiltX) ? e.tiltX : 0,
+        tiltY: Number.isFinite(e.tiltY) ? e.tiltY : 0,
         timestampMs: e.timeStamp,
-      });
+      };
+
+      isStrokeActiveRef.current = true;
+      bridge.pointerDown(pointerSample);
+
+      // Observe only after the sample has been handed to the bridge.
+      if (e.pointerType === 'pen') {
+        onPenInputBatch?.({
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          phase: 'down',
+          samples: [pointerSample],
+          coalescedSamples: 0,
+        });
+      }
     }
   };
 
@@ -656,7 +643,6 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         (e.buttons & 1) !== 0 ||
         (e.pointerType === 'pen' && (e.pressure > 0.01 || e.buttons !== 0));
       if (!hasPrimaryContact && e.pointerType !== 'touch') {
-        publishInputTelemetry(e, 'up');
         isStrokeActiveRef.current = false;
         bridge.pointerUp();
         return;
@@ -667,11 +653,21 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         nativeEvent,
         screenToDocumentPoint,
       );
-      publishInputTelemetry(e, 'move', samples.length);
       for (let i = 0; i < samples.length; i++) {
         // Keep every coalesced input sample. Only the final sample in this
         // pointer event triggers recomposition; the viewport uploads damage on RAF.
         bridge.pointerMove(samples[i], i < samples.length - 1);
+      }
+
+      // Diagnostic bookkeeping happens after the exact batch is submitted.
+      if (e.pointerType === 'pen') {
+        onPenInputBatch?.({
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          phase: 'move',
+          samples,
+          coalescedSamples: Math.max(0, samples.length - 1),
+        });
       }
       drawOverlays();
     } else {
@@ -700,7 +696,6 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     }
 
     if (isStrokeActiveRef.current) {
-      publishInputTelemetry(e, 'up');
       isStrokeActiveRef.current = false;
       bridge.pointerUp();
       onCursorDocPosChange?.(cursorDocPosRef.current);
@@ -719,7 +714,6 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     selStartRef.current = null;
 
     if (isStrokeActiveRef.current) {
-      publishInputTelemetry(e, 'cancel');
       isStrokeActiveRef.current = false;
       bridge.cancelActiveStroke();
       drawOverlays();

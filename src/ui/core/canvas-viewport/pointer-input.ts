@@ -16,18 +16,6 @@ export interface DocumentPoint {
   y: number;
 }
 
-/** Bounded-rate diagnostic snapshot of the same PointerEvent samples sent to the engine. */
-export interface PointerInputTelemetry {
-  pointerType: string;
-  pointerId: number;
-  phase: "down" | "move" | "up" | "cancel";
-  pressure: number;
-  tiltX: number;
-  tiltY: number;
-  timestampMs: number;
-  coalescedSamples: number;
-}
-
 /**
  * Normalize hardware pressure without discarding the pen's zero-pressure state.
  * Non-finite values are treated as missing device data rather than propagated.

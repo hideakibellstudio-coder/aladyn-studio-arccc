@@ -30,14 +30,25 @@ import {
 } from '../../utils/theme';
 import { TranslationDictionary } from '../../utils/i18n';
 import { TauriDesktopBridge, type NativeTabletDevice } from '../../../bridge/tauri';
-import type { PointerInputTelemetry } from '../canvas-viewport/pointer-input';
+import {
+  PenInputDiagnosticsController,
+  type PenInputDiagnosticsSnapshot,
+} from '../canvas-viewport/pen-input-diagnostics';
 
 interface DeveloperInspectorProps {
   open: boolean;
   onClose: () => void;
   snapshot: StudioStateSnapshot;
   bridge: StudioBridge;
-  penTelemetry: PointerInputTelemetry | null;
+  penDiagnosticsController: PenInputDiagnosticsController;
+  penDiagnosticsActive: boolean;
+  onStartPenDiagnostics: () => void;
+  onStopPenDiagnostics: () => void;
+  onClearPenDiagnostics: () => void;
+  onExportPenDiagnostics: (
+    nativeInventory: NativeTabletDevice[] | null,
+    inventoryQueryError: string | null,
+  ) => void;
   panels: Record<FloatingPanelId, FloatingPanelGeometry>;
   onUpdatePanelGeometry: (id: FloatingPanelId, patch: Partial<FloatingPanelGeometry>) => void;
   onResetPanels: () => void;
@@ -56,7 +67,12 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   onClose,
   snapshot,
   bridge,
-  penTelemetry,
+  penDiagnosticsController,
+  penDiagnosticsActive,
+  onStartPenDiagnostics,
+  onStopPenDiagnostics,
+  onClearPenDiagnostics,
+  onExportPenDiagnostics,
   panels,
   onUpdatePanelGeometry,
   onResetPanels,
@@ -68,8 +84,17 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   t,
 }) => {
   const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
+  const [penDiagnostics, setPenDiagnostics] =
+    useState<PenInputDiagnosticsSnapshot>(() => penDiagnosticsController.snapshot());
   const [nativePens, setNativePens] = useState<NativeTabletDevice[] | null>(null);
   const [nativePenError, setNativePenError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'pen') return;
+
+    setPenDiagnostics(penDiagnosticsController.snapshot());
+    return penDiagnosticsController.subscribe(setPenDiagnostics);
+  }, [open, activeTab, penDiagnosticsController]);
 
   useEffect(() => {
     if (!open || activeTab !== 'pen') return;
@@ -438,33 +463,141 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
               ))}
             </section>
 
-            <section className={`border ${theme.borderSolid} ${theme.surfaceSubtle} p-3 space-y-2`}>
-              <div className={`text-xs font-semibold ${theme.textPrimary}`}>
-                Última amostra recebida pelo canvas (WebView2)
+            <section className={`border ${theme.borderSolid} ${theme.surfaceSubtle} p-3 space-y-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                    Medição do fluxo de caneta (Canvas → StudioBridge)
+                  </div>
+                  <div className={`text-[10px] ${theme.textMuted}`}>
+                    Registra as mesmas amostras normalizadas encaminhadas pelo canvas, sem alterar o envio ao motor
+                  </div>
+                </div>
+                <span className={`text-[10px] font-semibold ${penDiagnosticsActive ? 'text-emerald-400' : theme.textMuted}`}>
+                  {penDiagnosticsActive ? 'CAPTURANDO' : 'PARADA'}
+                </span>
               </div>
-              {penTelemetry ? (
-                <div className={`grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono ${theme.textSecondary}`}>
-                  <div>Tipo: {penTelemetry.pointerType}</div>
-                  <div>Fase: {penTelemetry.phase}</div>
-                  <div>Pointer ID: {penTelemetry.pointerId}</div>
-                  <div>Pressão normalizada: {penTelemetry.pressure.toFixed(3)}</div>
-                  <div>Tilt X: {penTelemetry.tiltX.toFixed(1)}°</div>
-                  <div>Tilt Y: {penTelemetry.tiltY.toFixed(1)}°</div>
-                  <div>Timestamp: {penTelemetry.timestampMs.toFixed(2)} ms</div>
-                  <div>Amostras coalescidas no evento: {penTelemetry.coalescedSamples}</div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onStartPenDiagnostics}
+                  disabled={penDiagnosticsActive || !snapshot.hasOpenDocument}
+                  className={`px-2.5 py-1 text-xs border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} disabled:opacity-40`}
+                >
+                  Iniciar captura
+                </button>
+                <button
+                  type="button"
+                  onClick={onStopPenDiagnostics}
+                  disabled={!penDiagnosticsActive}
+                  className={`px-2.5 py-1 text-xs border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} disabled:opacity-40`}
+                >
+                  Finalizar
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearPenDiagnostics}
+                  disabled={!penDiagnostics || penDiagnostics.sampleCount === 0}
+                  className={`px-2.5 py-1 text-xs border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} disabled:opacity-40`}
+                >
+                  Limpar medição
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onExportPenDiagnostics(nativePens, nativePenError)}
+                  disabled={
+                    penDiagnosticsActive ||
+                    !penDiagnostics ||
+                    penDiagnostics.sampleCount === 0
+                  }
+                  className={`px-2.5 py-1 text-xs border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} disabled:opacity-40`}
+                >
+                  Exportar relatório JSON
+                </button>
+              </div>
+
+              {!penDiagnostics || penDiagnostics.sampleCount === 0 ? (
+                <div className={`text-xs ${theme.textMuted}`}>
+                  {!snapshot.hasOpenDocument
+                    ? 'Crie ou abra um documento antes de iniciar a captura de traços.'
+                    : penDiagnosticsActive
+                      ? 'Captura pronta. Faça traços com a caneta no documento para coletar as amostras.'
+                      : 'Inicie uma captura e faça traços com a caneta no documento. O mouse e o toque não entram nesta medição.'}
                 </div>
               ) : (
-                <div className={`text-xs ${theme.textMuted}`}>
-                  Nenhuma amostra de desenho foi observada nesta sessão. Faça um traço no canvas
-                  enquanto este painel estiver aberto.
-                </div>
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    <div className={`p-2 border ${theme.borderSolid} ${theme.panelBg}`}>
+                      <div className={`text-[10px] ${theme.textMuted}`}>Amostras totais</div>
+                      <div className={`text-sm font-semibold font-mono ${theme.textPrimary}`}>
+                        {penDiagnostics.sampleCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className={`p-2 border ${theme.borderSolid} ${theme.panelBg}`}>
+                      <div className={`text-[10px] ${theme.textMuted}`}>Eventos de ponte</div>
+                      <div className={`text-sm font-semibold font-mono ${theme.textPrimary}`}>
+                        {penDiagnostics.eventCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className={`p-2 border ${theme.borderSolid} ${theme.panelBg}`}>
+                      <div className={`text-[10px] ${theme.textMuted}`}>Coalescidas adicionais</div>
+                      <div className={`text-sm font-semibold font-mono ${theme.textPrimary}`}>
+                        {penDiagnostics.coalescedSamples.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className={`p-2 border ${theme.borderSolid} ${theme.panelBg}`}>
+                      <div className={`text-[10px] ${theme.textMuted}`}>Duração observada</div>
+                      <div className={`text-sm font-semibold font-mono ${theme.textPrimary}`}>
+                        {(penDiagnostics.captureDurationMs / 1000).toFixed(2)} s
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className={`border ${theme.borderSolid} ${theme.panelBg} p-2 space-y-1`}>
+                    <div className={`text-[11px] font-semibold ${theme.textPrimary}`}>Pressão normalizada (0–1)</div>
+                    <div className={`grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono ${theme.textSecondary}`}>
+                      <div>Mín / média / máx: {penDiagnostics.pressureMin?.toFixed(3)} / {penDiagnostics.pressureMean?.toFixed(3)} / {penDiagnostics.pressureMax?.toFixed(3)}</div>
+                      <div>Desvio padrão: {penDiagnostics.pressureStdDev?.toFixed(4) ?? '—'}</div>
+                      <div>P05–P95 (janela retida): {penDiagnostics.pressureP05Retained?.toFixed(3) ?? '—'} – {penDiagnostics.pressureP95Retained?.toFixed(3) ?? '—'}</div>
+                      <div>Faixas distintas (0,001): {penDiagnostics.distinctPressureBucketsRetained}</div>
+                    </div>
+                  </div>
+
+                  <div className={`border ${theme.borderSolid} ${theme.panelBg} p-2 space-y-1`}>
+                    <div className={`text-[11px] font-semibold ${theme.textPrimary}`}>Inclinação reportada</div>
+                    <div className={`grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono ${theme.textSecondary}`}>
+                      <div>Tilt X: {penDiagnostics.tiltXMin?.toFixed(1)}° a {penDiagnostics.tiltXMax?.toFixed(1)}°</div>
+                      <div>Tilt Y: {penDiagnostics.tiltYMin?.toFixed(1)}° a {penDiagnostics.tiltYMax?.toFixed(1)}°</div>
+                      <div>Última pressão: {penDiagnostics.lastSample?.pressure.toFixed(3)}</div>
+                      <div>Último timestamp: {penDiagnostics.lastSample?.timestampMs.toFixed(2)} ms</div>
+                    </div>
+                  </div>
+
+                  <div className={`border ${theme.borderSolid} ${theme.panelBg} p-2 space-y-1`}>
+                    <div className={`text-[11px] font-semibold ${theme.textPrimary}`}>Intervalos entre amostras (timestamps WebView)</div>
+                    <div className={`grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono ${theme.textSecondary}`}>
+                      <div>Mediana (retida): {penDiagnostics.medianSampleIntervalMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>P95 (retida): {penDiagnostics.p95SampleIntervalMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>Maior intervalo (sessão): {penDiagnostics.maxSampleIntervalMs?.toFixed(2) ?? '—'} ms</div>
+                      <div>Ordem temporal regressiva: {penDiagnostics.nonMonotonicTimestamps}</div>
+                    </div>
+                  </div>
+
+                  <div className={`text-[10px] font-mono ${theme.textMuted}`}>
+                    Buffer: {penDiagnostics.retainedSampleCount.toLocaleString()} / 4.096 amostras ·
+                    descartadas da janela: {penDiagnostics.droppedSamples.toLocaleString()} ·
+                    amostras inválidas: {penDiagnostics.invalidSamples}
+                  </div>
+                </>
               )}
             </section>
 
             <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
-              A faixa lógica HID não é uma contagem de níveis de pressão. O valor de pressão exibido
-              acima é a amostra normalizada reportada pelo PointerEvent; a confirmação de resposta
-              física, curva e continuidade ainda exige teste com a mesa real.
+              Min/máx/média cobrem toda a captura. P05/P95 e intervalos percentis usam somente a janela recente retida (até 4.096 amostras). Os timestamps são os do PointerEvent, não uma medição de ida e volta do IPC. Os dados provam o que a UI encaminhou à bridge; não provam ACK, resposta física linear ou latência ponta a ponta.
+            </p>
+            <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
+              A faixa lógica HID não é uma contagem de níveis de pressão. A validação da curva, dos extremos físicos, da estabilidade, do tilt e da continuidade exige traços reais e comparação com os dados capturados.
             </p>
           </div>
         )}

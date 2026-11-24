@@ -33,7 +33,11 @@ import { NavigatorPanel } from '../core/panels/navigator-panel';
 import { LayersPanel } from '../core/panels/layers-panel';
 import { CanvasViewport } from '../core/canvas-viewport';
 import { DeveloperInspector } from '../core/developer-inspector';
-import type { PointerInputTelemetry } from '../core/canvas-viewport/pointer-input';
+import type { NativeTabletDevice } from '../../bridge/tauri';
+import {
+  PenInputDiagnosticsController,
+  type PenInputSampleBatch,
+} from '../core/canvas-viewport/pen-input-diagnostics';
 import { StatusBar } from '../core/status-bar';
 import {
   BrushStudioDialog,
@@ -95,13 +99,62 @@ export const AladynStudioApp: React.FC = () => {
     setViewport((prev) => ({ ...prev, ...patch }));
   }, []);
   const [cursorDocPos, setCursorDocPos] = useState<Point2D | null>(null);
-  const [pointerInputTelemetry, setPointerInputTelemetry] =
-    useState<PointerInputTelemetry | null>(null);
-  const handlePointerInputTelemetry = useCallback((info: PointerInputTelemetry) => {
-    setPointerInputTelemetry(info);
+  const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
+  const [penDiagnosticsActive, setPenDiagnosticsActive] = useState(false);
+  const penDiagnosticsControllerRef = useRef<PenInputDiagnosticsController | null>(null);
+
+  if (penDiagnosticsControllerRef.current === null) {
+    penDiagnosticsControllerRef.current = new PenInputDiagnosticsController(4096, 100);
+  }
+
+  const handlePenInputBatch = useCallback((batch: PenInputSampleBatch) => {
+    penDiagnosticsControllerRef.current?.recordBatch(batch);
   }, []);
 
-  const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
+  const startPenDiagnosticsCapture = useCallback(() => {
+    penDiagnosticsControllerRef.current?.start();
+    setPenDiagnosticsActive(true);
+  }, []);
+
+  const stopPenDiagnosticsCapture = useCallback(() => {
+    penDiagnosticsControllerRef.current?.stop();
+    setPenDiagnosticsActive(false);
+  }, []);
+
+  const clearPenDiagnosticsCapture = useCallback(() => {
+    penDiagnosticsControllerRef.current?.clear();
+    setPenDiagnosticsActive(false);
+  }, []);
+
+  const exportPenDiagnosticsCapture = useCallback((
+    nativeInventory: NativeTabletDevice[] | null,
+    inventoryQueryError: string | null,
+  ) => {
+    const controller = penDiagnosticsControllerRef.current;
+    if (!controller) return;
+
+    const report = {
+      ...controller.exportReport(),
+      windowsPenInventory: nativeInventory,
+      windowsPenInventoryQueryError: inventoryQueryError,
+    };
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    anchor.href = url;
+    anchor.download = `aladyn-pen-input-${timestamp}.json`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
+  useEffect(() => {
+    if (!devModeOpen && penDiagnosticsActive) {
+      stopPenDiagnosticsCapture();
+    }
+  }, [devModeOpen, penDiagnosticsActive, stopPenDiagnosticsCapture]);
   const [wireframeMode, setWireframeMode] = useState<boolean>(false);
   const [showTileGridOverlay, setShowTileGridOverlay] = useState<boolean>(false);
 
@@ -665,7 +718,9 @@ export const AladynStudioApp: React.FC = () => {
           viewport={viewport}
           onChangeViewport={handleChangeViewport}
           onCursorDocPosChange={setCursorDocPos}
-          onTabletTelemetryChange={devModeOpen ? handlePointerInputTelemetry : undefined}
+          onPenInputBatch={
+            devModeOpen && penDiagnosticsActive ? handlePenInputBatch : undefined
+          }
           theme={theme}
           showTileGridOverlay={showTileGridOverlay}
           showDamageOverlay={showTileGridOverlay}
@@ -834,7 +889,12 @@ export const AladynStudioApp: React.FC = () => {
         onClose={() => setDevModeOpen(false)}
         snapshot={snapshot}
         bridge={bridge}
-        penTelemetry={pointerInputTelemetry}
+        penDiagnosticsController={penDiagnosticsControllerRef.current!}
+        penDiagnosticsActive={penDiagnosticsActive}
+        onStartPenDiagnostics={startPenDiagnosticsCapture}
+        onStopPenDiagnostics={stopPenDiagnosticsCapture}
+        onClearPenDiagnostics={clearPenDiagnosticsCapture}
+        onExportPenDiagnostics={exportPenDiagnosticsCapture}
         panels={panels}
         onUpdatePanelGeometry={handleUpdatePanelGeometry}
         onResetPanels={handleResetPanels}
