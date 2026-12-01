@@ -10,12 +10,15 @@
  * - Interactive Canvas Viewport, Artist Status Bar, and Real-Time Developer Inspector.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { FilePlus2, FolderOpen, Layers, Sparkles } from 'lucide-react';
 import {
   ExportRenderOptions,
   Point2D,
   ViewportTransform,
+  calculateViewportFitZoom,
+  clampViewportZoom,
+  zoomViewportAtScreenPoint,
   useStudioBridge,
 } from '../infrastructure/bridge-client';
 import { LocaleId, TRANSLATIONS } from '../utils/i18n';
@@ -41,7 +44,6 @@ import {
 import { StatusBar } from '../core/status-bar';
 import {
   BrushStudioDialog,
-  DockAssignmentState,
   DockLayoutManagerDialog,
   ExportDocumentDialog,
   NewDocumentDialog,
@@ -49,6 +51,10 @@ import {
   CurveLutDialog,
 } from '../core/dialogs';
 import { DockPanelRenderItem, DockWorkspaceSystem } from '../core/dock-workspace';
+import {
+  createInitialDockWorkspaceState,
+  dockWorkspaceReducer,
+} from '../core/dock-workspace/dock-state';
 import { CanvasFloatingToolbar } from '../core/floating-toolbar';
 
 export const AladynStudioApp: React.FC = () => {
@@ -64,21 +70,19 @@ export const AladynStudioApp: React.FC = () => {
     )
   );
 
-  // Dock Mode State
-  const [dockAssignment, setDockAssignment] = useState<DockAssignmentState>({
-    left: ['color', 'brush'],
-    right: ['navigator', 'layers'],
-  });
-  const [openPanelsInDrawer, setOpenPanelsInDrawer] = useState<Record<FloatingPanelId, boolean>>({
-    color: true,
-    brush: false,
-    navigator: true,
-    layers: true,
-  });
-  const [leftDrawerOpen, setLeftDrawerOpen] = useState<boolean>(false);
-  const [rightDrawerOpen, setRightDrawerOpen] = useState<boolean>(true);
-  const [leftDrawerPinned, setLeftDrawerPinned] = useState<boolean>(false);
-  const [rightDrawerPinned, setRightDrawerPinned] = useState<boolean>(false);
+  // Dock state is coordinated atomically so panel assignment, visibility,
+  // pinning and drawer lifetime cannot drift across independent React updates.
+  const [dockState, dispatchDockState] = useReducer(
+    dockWorkspaceReducer,
+    undefined,
+    createInitialDockWorkspaceState,
+  );
+  const {
+    assignment: dockAssignment,
+    openPanels: openPanelsInDrawer,
+    drawersOpen: { left: leftDrawerOpen, right: rightDrawerOpen },
+    drawersPinned: { left: leftDrawerPinned, right: rightDrawerPinned },
+  } = dockState;
 
   // Modal Dialogs State
   const [newDocDialogOpen, setNewDocDialogOpen] = useState<boolean>(false);
@@ -95,9 +99,91 @@ export const AladynStudioApp: React.FC = () => {
     rotationDeg: 0,
     flipX: false,
   });
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [fillTolerance, setFillTolerance] = useState(32);
+  const [fitViewportWhenReady, setFitViewportWhenReady] = useState(false);
   const handleChangeViewport = useCallback((patch: Partial<ViewportTransform>) => {
     setViewport((prev) => ({ ...prev, ...patch }));
   }, []);
+  const handleViewportSizeChange = useCallback((size: { width: number; height: number }) => {
+    setViewportSize((prev) =>
+      prev.width === size.width && prev.height === size.height ? prev : size
+    );
+  }, []);
+  const handleToolbarZoom = useCallback((factor: number) => {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0 || !snapshot.hasOpenDocument) return;
+    const center = { x: viewportSize.width * 0.5, y: viewportSize.height * 0.5 };
+    const requestedZoom = clampViewportZoom(Number((viewport.zoom * factor).toFixed(3)));
+    setViewport(zoomViewportAtScreenPoint(
+      center,
+      snapshot.canvasWidth,
+      snapshot.canvasHeight,
+      center,
+      viewport,
+      requestedZoom,
+    ));
+  }, [viewport, viewportSize, snapshot.hasOpenDocument, snapshot.canvasWidth, snapshot.canvasHeight]);
+  const requestViewportFit = useCallback(() => {
+    setFitViewportWhenReady(true);
+  }, []);
+  const handleFitViewport = useCallback(() => {
+    if (!snapshot.hasOpenDocument || viewportSize.width <= 0 || viewportSize.height <= 0) {
+      requestViewportFit();
+      return;
+    }
+
+    const zoom = calculateViewportFitZoom(
+      snapshot.canvasWidth,
+      snapshot.canvasHeight,
+      viewportSize.width,
+      viewportSize.height,
+      viewport.rotationDeg,
+      32,
+    );
+    setViewport((prev) => ({ ...prev, zoom, panX: 0, panY: 0 }));
+    setFitViewportWhenReady(false);
+  }, [
+    snapshot.hasOpenDocument,
+    snapshot.canvasWidth,
+    snapshot.canvasHeight,
+    viewportSize,
+    viewport.rotationDeg,
+    requestViewportFit,
+  ]);
+  useEffect(() => {
+    if (
+      !fitViewportWhenReady ||
+      !snapshot.hasOpenDocument ||
+      viewportSize.width <= 0 ||
+      viewportSize.height <= 0
+    ) {
+      return;
+    }
+
+    const zoom = calculateViewportFitZoom(
+      snapshot.canvasWidth,
+      snapshot.canvasHeight,
+      viewportSize.width,
+      viewportSize.height,
+      viewport.rotationDeg,
+      32,
+    );
+    setViewport((prev) => ({ ...prev, zoom, panX: 0, panY: 0 }));
+    setFitViewportWhenReady(false);
+  }, [
+    fitViewportWhenReady,
+    snapshot.hasOpenDocument,
+    snapshot.canvasWidth,
+    snapshot.canvasHeight,
+    viewportSize,
+    viewport.rotationDeg,
+  ]);
+  useEffect(() => {
+    if (snapshot.hasOpenDocument) return;
+    setViewportSize((prev) =>
+      prev.width === 0 && prev.height === 0 ? prev : { width: 0, height: 0 }
+    );
+  }, [snapshot.hasOpenDocument]);
   const [cursorDocPos, setCursorDocPos] = useState<Point2D | null>(null);
   const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
   const [penDiagnosticsActive, setPenDiagnosticsActive] = useState(false);
@@ -191,10 +277,12 @@ export const AladynStudioApp: React.FC = () => {
   // Desktop studio keyboard shortcuts (Manifesto Section 8: Esc cancels active stroke)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLSelectElement
-      ) {
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLElement && (
+        activeElement.isContentEditable ||
+        activeElement.matches('input, textarea, select') ||
+        activeElement.closest('[contenteditable="true"]') !== null
+      )) {
         return;
       }
 
@@ -281,23 +369,39 @@ export const AladynStudioApp: React.FC = () => {
         }
       }
 
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
       switch (e.key.toLowerCase()) {
         case 'b':
+          e.preventDefault();
           bridge.setTool('brush');
           break;
         case 'e':
+          e.preventDefault();
           bridge.setTool('eraser');
           break;
         case 'g':
+          e.preventDefault();
           bridge.setTool('fill');
           break;
         case 'i':
+          e.preventDefault();
           bridge.setTool('eyedropper');
           break;
         case 'm':
+          e.preventDefault();
           bridge.setTool('selection');
           break;
+        case 'h':
+          e.preventDefault();
+          bridge.setTool('pan');
+          break;
+        case 'r':
+          e.preventDefault();
+          bridge.setTool('rotate');
+          break;
         case 'x':
+          e.preventDefault();
           bridge.swapPrimarySecondaryColors();
           break;
       }
@@ -336,7 +440,7 @@ export const AladynStudioApp: React.FC = () => {
   };
 
   const handleResetViewport = () => {
-    setViewport({ zoom: 0.85, panX: 0, panY: 0, rotationDeg: 0, flipX: false });
+    setViewport({ zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false });
   };
 
   // Unified File -> Open handler (.lumen JSON packages AND .PNG / raster images)
@@ -352,7 +456,7 @@ export const AladynStudioApp: React.FC = () => {
         if (typeof reader.result === 'string') {
           try {
             await bridge.importLumenJson(reader.result);
-            handleResetViewport();
+            requestViewportFit();
           } catch (err) {
             console.error('Failed to import .lumen package:', err);
           }
@@ -377,7 +481,7 @@ export const AladynStudioApp: React.FC = () => {
           const imgData = ctx.getImageData(0, 0, w, h);
           try {
             await bridge.importRasterImageRgba(w, h, imgData.data, file.name);
-            handleResetViewport();
+            requestViewportFit();
           } catch (err) {
             console.error('Failed to import raster image:', err);
           }
@@ -428,89 +532,31 @@ export const AladynStudioApp: React.FC = () => {
   // Dock Mode Handlers
   const handleTogglePanelInDrawer = useCallback(
     (side: 'left' | 'right', panelId: FloatingPanelId) => {
-      const isDrawerOpen = side === 'left' ? leftDrawerOpen : rightDrawerOpen;
-      const setDrawerOpen = side === 'left' ? setLeftDrawerOpen : setRightDrawerOpen;
-      const isPinned = side === 'left' ? leftDrawerPinned : rightDrawerPinned;
-      const sidePanels = side === 'left' ? dockAssignment.left : dockAssignment.right;
-
-      if (!isDrawerOpen) {
-        setDrawerOpen(true);
-        setOpenPanelsInDrawer((prev) => ({ ...prev, [panelId]: true }));
-        return;
-      }
-
-      setOpenPanelsInDrawer((prev) => {
-        const nextVal = !prev[panelId];
-        const nextState = { ...prev, [panelId]: nextVal };
-        const remainingOpenOnSide = sidePanels.some((pid) => nextState[pid]);
-        if (!remainingOpenOnSide && !isPinned) {
-          setDrawerOpen(false);
-        }
-        return nextState;
-      });
+      dispatchDockState({ type: 'toggle-panel', side, panelId });
     },
-    [leftDrawerOpen, rightDrawerOpen, leftDrawerPinned, rightDrawerPinned, dockAssignment]
+    [],
   );
 
   const handleTogglePinDrawer = useCallback((side: 'left' | 'right') => {
-    if (side === 'left') {
-      setLeftDrawerOpen(true);
-      setLeftDrawerPinned((p) => !p);
-    } else {
-      setRightDrawerOpen(true);
-      setRightDrawerPinned((p) => !p);
-    }
+    dispatchDockState({ type: 'toggle-pin', side });
   }, []);
 
   const handleCollapseUnpinnedDrawers = useCallback(() => {
-    if (!leftDrawerPinned) setLeftDrawerOpen(false);
-    if (!rightDrawerPinned) setRightDrawerOpen(false);
-  }, [leftDrawerPinned, rightDrawerPinned]);
+    dispatchDockState({ type: 'collapse-unpinned' });
+  }, []);
 
   const handleMovePanelSide = useCallback(
     (panelId: FloatingPanelId, targetSide: 'left' | 'right') => {
-      setDockAssignment((prev) => {
-        const currentSide = prev.left.includes(panelId) ? 'left' : 'right';
-        if (currentSide === targetSide) return prev;
-        const nextLeft =
-          targetSide === 'left'
-            ? [...prev.left, panelId]
-            : prev.left.filter((id) => id !== panelId);
-        const nextRight =
-          targetSide === 'right'
-            ? [...prev.right, panelId]
-            : prev.right.filter((id) => id !== panelId);
-        return { left: nextLeft, right: nextRight };
-      });
-      setOpenPanelsInDrawer((prev) => ({ ...prev, [panelId]: true }));
-      if (targetSide === 'left') {
-        setLeftDrawerOpen(true);
-      } else {
-        setRightDrawerOpen(true);
-      }
+      dispatchDockState({ type: 'move-panel', panelId, targetSide });
     },
-    []
+    [],
   );
 
   const handleReorderPanelInSide = useCallback(
     (panelId: FloatingPanelId, direction: 'up' | 'down') => {
-      setDockAssignment((prev) => {
-        const side: 'left' | 'right' = prev.left.includes(panelId) ? 'left' : 'right';
-        const list = [...prev[side]];
-        const idx = list.indexOf(panelId);
-        if (idx === -1) return prev;
-        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (swapIdx < 0 || swapIdx >= list.length) return prev;
-        const tmp = list[idx];
-        list[idx] = list[swapIdx];
-        list[swapIdx] = tmp;
-        return {
-          ...prev,
-          [side]: list,
-        };
-      });
+      dispatchDockState({ type: 'reorder-panel', panelId, direction });
     },
-    []
+    [],
   );
 
   const dockPanelsMap: Record<FloatingPanelId, DockPanelRenderItem> = {
@@ -558,8 +604,9 @@ export const AladynStudioApp: React.FC = () => {
           snapshot={snapshot}
           bridge={bridge}
           viewport={viewport}
-          onChangeViewport={(patch) => setViewport((prev) => ({ ...prev, ...patch }))}
-          onResetViewport={handleResetViewport}
+          onChangeViewport={handleChangeViewport}
+          onFitViewport={handleFitViewport}
+          viewportSize={viewportSize}
           geometry={panels.navigator}
           theme={theme}
           t={t}
@@ -705,8 +752,11 @@ export const AladynStudioApp: React.FC = () => {
                 data-testid="empty-workspace-starter-btn"
                 type="button"
                 onClick={() => {
-                  bridge.resetNewDocument(1024, 768, true);
-                  handleResetViewport();
+                  void Promise.resolve(bridge.resetNewDocument(1024, 768, true))
+                    .then(requestViewportFit)
+                    .catch((error: unknown) => {
+                      console.error('[StudioDocument] Starter document creation failed:', error);
+                    });
                 }}
                 className={`w-full h-9 px-3.5 rounded-[6px] ${theme.surfaceSubtle} border ${theme.borderSolid} ${theme.textSecondary} hover:${theme.textPrimary} text-xs transition-colors flex items-center justify-between`}
               >
@@ -724,11 +774,17 @@ export const AladynStudioApp: React.FC = () => {
           snapshot={snapshot}
           bridge={bridge}
           viewport={viewport}
+          fillTolerance={fillTolerance}
           onChangeViewport={handleChangeViewport}
           onCursorDocPosChange={setCursorDocPos}
           onPenInputBatch={
             devModeOpen && penDiagnosticsActive ? handlePenInputBatch : undefined
           }
+          onViewportSizeChange={handleViewportSizeChange}
+          workspaceInsets={{
+            left: effectiveLeftOffset,
+            right: effectiveRightOffset,
+          }}
           theme={theme}
           showTileGridOverlay={showTileGridOverlay}
           showDamageOverlay={showTileGridOverlay}
@@ -746,6 +802,11 @@ export const AladynStudioApp: React.FC = () => {
           rightOffset={effectiveRightOffset}
           theme={theme}
           t={t}
+          onChangeViewport={handleChangeViewport}
+          onZoomViewport={handleToolbarZoom}
+          fillTolerance={fillTolerance}
+          onChangeFillTolerance={(value) => setFillTolerance(Math.max(0, Math.min(255, Math.round(value))))}
+          onFitViewport={handleFitViewport}
           onResetViewport={handleResetViewport}
           onToggleFlipHorizontal={() => setViewport((prev) => ({ ...prev, flipX: !prev.flipX }))}
         />
@@ -781,8 +842,9 @@ export const AladynStudioApp: React.FC = () => {
             snapshot={snapshot}
             bridge={bridge}
             viewport={viewport}
-            onChangeViewport={(patch) => setViewport((prev) => ({ ...prev, ...patch }))}
-            onResetViewport={handleResetViewport}
+            onChangeViewport={handleChangeViewport}
+            onFitViewport={handleFitViewport}
+            viewportSize={viewportSize}
             geometry={panels.navigator}
             theme={theme}
             t={t}
@@ -831,8 +893,9 @@ export const AladynStudioApp: React.FC = () => {
         t={t}
         onClose={() => setNewDocDialogOpen(false)}
         onCreateDocument={(spec) => {
-          bridge.createDocument(spec);
-          handleResetViewport();
+          void Promise.resolve(bridge.createDocument(spec)).then(requestViewportFit).catch((error: unknown) => {
+            console.error('[StudioDocument] Native document creation failed:', error);
+          });
         }}
       />
 
@@ -870,6 +933,7 @@ export const AladynStudioApp: React.FC = () => {
         theme={theme}
         t={t}
         onClose={() => setBrushStudioOpen(false)}
+        onOpenCurveLut={() => setCurveLutOpen(true)}
       />
 
       {/* Modal 5: Hardware Pen Calibration Dialog */}

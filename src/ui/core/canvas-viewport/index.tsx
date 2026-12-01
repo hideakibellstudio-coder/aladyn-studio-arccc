@@ -15,6 +15,9 @@ import {
   StudioStateSnapshot,
   SymmetryMode,
   ViewportTransform,
+  clampViewportZoom,
+  panViewportToPlaceDocumentPointAtScreenPoint,
+  zoomViewportAtScreenPoint,
 } from '../../infrastructure/bridge-client';
 import { StudioThemeTokens } from '../../utils/theme';
 import { WebGLViewportRenderer } from './webgl-viewport-renderer';
@@ -23,14 +26,21 @@ import {
   normalizePointerPressure,
 } from './pointer-input';
 import type { PenInputSampleBatch } from './pen-input-diagnostics';
+import {
+  calculateViewportRotationFromDrag,
+  calculateViewportRotationFromHorizontalDrag,
+} from './viewport-gesture';
 
 interface CanvasViewportProps {
   snapshot: StudioStateSnapshot;
   bridge: StudioBridge;
   viewport: ViewportTransform;
+  fillTolerance: number;
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onCursorDocPosChange?: (pt: Point2D | null) => void;
   onPenInputBatch?: (batch: PenInputSampleBatch) => void;
+  onViewportSizeChange?: (size: { width: number; height: number }) => void;
+  workspaceInsets: { left: number; right: number };
   theme: StudioThemeTokens;
   showTileGridOverlay: boolean;
   showDamageOverlay: boolean;
@@ -41,9 +51,12 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   snapshot,
   bridge,
   viewport,
+  fillTolerance,
   onChangeViewport,
   onCursorDocPosChange,
   onPenInputBatch,
+  onViewportSizeChange,
+  workspaceInsets,
   theme,
   showTileGridOverlay,
   showDamageOverlay,
@@ -60,19 +73,27 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   const lastPointerMoveTimeRef = useRef<number>(0);
 
   const panStartRef = useRef<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(null);
+  const rotateStartRef = useRef<{
+    centerX: number;
+    centerY: number;
+    startX: number;
+    startAngleRad: number;
+    initialRotationDeg: number;
+    mode: 'angular' | 'horizontal';
+  } | null>(null);
+  const spacePanActiveRef = useRef(false);
+  const [isPanning, setIsPanning] = useState(false);
   const selStartRef = useRef<Point2D | null>(null);
 
   // Multi-touch camera gestures & stylus hardware fidelity tracking
   const activePointersRef = useRef<Map<number, { clientX: number; clientY: number; pointerType: string }>>(new Map());
   const twoFingerGestureRef = useRef<{
     startDist: number;
-    startMidX: number;
-    startMidY: number;
     startAngleRad: number;
     origZoom: number;
-    origPanX: number;
-    origPanY: number;
     origRotationDeg: number;
+    origFlipX: boolean;
+    anchorDocumentPoint: Point2D;
   } | null>(null);
   const isPenDrawingRef = useRef<boolean>(false);
   const isTouchGesturingRef = useRef<boolean>(false);
@@ -84,6 +105,48 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     height: 600,
     dpr: 1,
   });
+
+  // Space temporarily activates hand-pan without changing the selected tool.
+  useEffect(() => {
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const control = target.closest(
+        'input, textarea, select, button, [role="button"], [role="group"], [contenteditable="true"]',
+      );
+      if (!control) return false;
+      if (control.matches('input, textarea, select, [contenteditable="true"]')) {
+        return true;
+      }
+      // A mouse-focused toolbar button should not block Space+drag; a
+      // keyboard-focused control must retain its native Space activation.
+      return control.matches(':focus-visible');
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || isInteractiveTarget(event.target)) return;
+      event.preventDefault();
+      spacePanActiveRef.current = true;
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') spacePanActiveRef.current = false;
+    };
+    const clearTemporaryPan = () => {
+      spacePanActiveRef.current = false;
+      if (panStartRef.current) {
+        panStartRef.current = null;
+        setIsPanning(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', clearTemporaryPan);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', clearTemporaryPan);
+      clearTemporaryPan();
+    };
+  }, []);
 
   // 1. Initialize WebGL 2 Renderer on mount
   useEffect(() => {
@@ -115,6 +178,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         height: rect.height,
         dpr,
       };
+      onViewportSizeChange?.({ width: rect.width, height: rect.height });
 
       if (webglCanvasRef.current) {
         if (webglCanvasRef.current.width !== physW || webglCanvasRef.current.height !== physH) {
@@ -139,7 +203,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     updateSize();
 
     return () => ro.disconnect();
-  }, []);
+  }, [onViewportSizeChange]);
 
   // 3. Render Canvas Pixels via WebGL 2 (Zero-Copy Surgical Sub-Image Streaming)
   const renderCanvasPixels = useCallback((forceFullRedraw: boolean = false) => {
@@ -435,11 +499,21 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   }, [bridge, snapshot.activeTool]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    e.currentTarget.focus({ preventScroll: true });
+
     // 1. Palm Rejection: When a stylus pen is active, discard simultaneous touch events
     if (e.pointerType === 'pen') {
       isPenDrawingRef.current = true;
     } else if (isPenDrawingRef.current && e.pointerType === 'touch') {
       return;
+    }
+
+    // Clicking the canvas releases focus from the floating toolbar so Space can
+    // become the temporary pan modifier instead of activating the last button.
+    const focusedElement = document.activeElement;
+    if (focusedElement instanceof HTMLElement &&
+      focusedElement.closest('[data-testid="canvas-floating-toolbar"]')) {
+      focusedElement.blur();
     }
 
     // Register active pointer
@@ -460,6 +534,8 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         bridge.cancelActiveStroke();
       }
       isTouchGesturingRef.current = true;
+      panStartRef.current = null;
+      rotateStartRef.current = null;
       const pointers = Array.from(activePointersRef.current.values());
       const p1 = pointers[0];
       const p2 = pointers[1];
@@ -468,20 +544,50 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       const midY = (p1.clientY + p2.clientY) * 0.5;
       const angleRad = Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX);
 
+      const anchorDocumentPoint = screenToDocumentPoint(midX, midY);
       twoFingerGestureRef.current = {
         startDist: dist,
-        startMidX: midX,
-        startMidY: midY,
         startAngleRad: angleRad,
         origZoom: viewport.zoom,
-        origPanX: viewport.panX,
-        origPanY: viewport.panY,
         origRotationDeg: viewport.rotationDeg,
+        origFlipX: viewport.flipX,
+        anchorDocumentPoint,
       };
       return;
     }
 
-    // 3. Middle Mouse Button Pan or Spacebar Pan
+    // 3. Explicit Hand tool and temporary Space pan.
+    if (e.button === 0 && (snapshot.activeTool === 'pan' || spacePanActiveRef.current)) {
+      panStartRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: viewport.panX,
+        origPanY: viewport.panY,
+      };
+      setIsPanning(true);
+      return;
+    }
+
+    // 4. Rotate tool: drag around the viewport center to rotate the camera.
+    if (e.button === 0 && snapshot.activeTool === 'rotate') {
+      const container = viewportContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const centerX = rect.left + rect.width * 0.5;
+      const centerY = rect.top + rect.height * 0.5;
+      const startDistance = Math.hypot(e.clientX - centerX, e.clientY - centerY);
+      rotateStartRef.current = {
+        centerX,
+        centerY,
+        startX: e.clientX,
+        startAngleRad: Math.atan2(e.clientY - centerY, e.clientX - centerX),
+        initialRotationDeg: viewport.rotationDeg,
+        mode: startDistance < 48 ? 'horizontal' : 'angular',
+      };
+      return;
+    }
+
+    // 5. Middle Mouse Button or Alt+Drag remains an alternate pan gesture.
     if (e.button === 1 || e.buttons === 4 || e.altKey) {
       panStartRef.current = {
         startX: e.clientX,
@@ -489,12 +595,13 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         origPanX: viewport.panX,
         origPanY: viewport.panY,
       };
+      setIsPanning(true);
       return;
     }
 
     const pt = screenToDocumentPoint(e.clientX, e.clientY);
 
-    // 4. Eyedropper Tool
+    // 5. Eyedropper Tool
     if (snapshot.activeTool === 'eyedropper') {
       bridge.sampleColorAt(pt.x, pt.y);
       return;
@@ -502,7 +609,7 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
 
     // 5. Fill Tool
     if (snapshot.activeTool === 'fill') {
-      bridge.floodFill(Math.floor(pt.x), Math.floor(pt.y));
+      bridge.floodFill(Math.floor(pt.x), Math.floor(pt.y), fillTolerance);
       return;
     }
 
@@ -578,11 +685,35 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       const curAngleRad = Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX);
 
       const zoomScale = g.startDist > 0 ? curDist / g.startDist : 1.0;
-      const nextZoom = Math.max(0.15, Math.min(8.0, Number((g.origZoom * zoomScale).toFixed(3))));
-      const nextPanX = g.origPanX + (curMidX - g.startMidX);
-      const nextPanY = g.origPanY + (curMidY - g.startMidY);
+      const nextZoom = clampViewportZoom(Number((g.origZoom * zoomScale).toFixed(3)));
       const angleDeltaDeg = ((curAngleRad - g.startAngleRad) * 180) / Math.PI;
-      const nextRotationDeg = Math.round(g.origRotationDeg + angleDeltaDeg);
+      const nextRotationDeg = ((Math.round(g.origRotationDeg + angleDeltaDeg) + 540) % 360) - 180;
+      const container = viewportContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const center = {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5,
+      };
+      // Keep the document point under the initial pinch midpoint beneath the
+      // moving midpoint. This combines pinch zoom, two-finger pan and rotation
+      // without introducing camera drift over repeated gesture frames.
+      const nextPan = panViewportToPlaceDocumentPointAtScreenPoint(
+        g.anchorDocumentPoint,
+        { x: curMidX, y: curMidY },
+        snapshot.canvasWidth,
+        snapshot.canvasHeight,
+        center,
+        {
+          zoom: nextZoom,
+          panX: 0,
+          panY: 0,
+          rotationDeg: nextRotationDeg,
+          flipX: g.origFlipX,
+        },
+      );
+      const nextPanX = nextPan.panX;
+      const nextPanY = nextPan.panY;
 
       onChangeViewport({
         zoom: nextZoom,
@@ -593,7 +724,30 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    // 2. Viewport Pan Drag
+    // 2. Dedicated Rotate tool drag (shortest angular path around viewport center).
+    if (rotateStartRef.current) {
+      const gesture = rotateStartRef.current;
+      const currentAngleRad = Math.atan2(
+        e.clientY - gesture.centerY,
+        e.clientX - gesture.centerX,
+      );
+      onChangeViewport({
+        rotationDeg: gesture.mode === 'horizontal'
+          ? calculateViewportRotationFromHorizontalDrag(
+              gesture.startX,
+              e.clientX,
+              gesture.initialRotationDeg,
+            )
+          : calculateViewportRotationFromDrag(
+              gesture.startAngleRad,
+              currentAngleRad,
+              gesture.initialRotationDeg,
+            ),
+      });
+      return;
+    }
+
+    // 3. Viewport Pan Drag
     if (panStartRef.current) {
       const dx = e.clientX - panStartRef.current.startX;
       const dy = e.clientY - panStartRef.current.startY;
@@ -687,9 +841,9 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       isTouchGesturingRef.current = false;
     }
 
-    if (panStartRef.current && (e.button === 1 || (e.buttons & 4) === 0)) {
-      panStartRef.current = null;
-    }
+    panStartRef.current = null;
+    rotateStartRef.current = null;
+    setIsPanning(false);
 
     if (selStartRef.current) {
       selStartRef.current = null;
@@ -711,6 +865,8 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     twoFingerGestureRef.current = null;
     isTouchGesturingRef.current = false;
     panStartRef.current = null;
+    rotateStartRef.current = null;
+    setIsPanning(false);
     selStartRef.current = null;
 
     if (isStrokeActiveRef.current) {
@@ -721,9 +877,35 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLElement>) => {
+    const container = viewportContainerRef.current;
+    if (!container) return;
+    e.preventDefault();
+
+    const rect = container.getBoundingClientRect();
+    const anchor = {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+    const center = {
+      x: rect.width * 0.5,
+      y: rect.height * 0.5,
+    };
     const delta = e.deltaY < 0 ? 0.08 : -0.08;
-    const nextZoom = Math.max(0.15, Math.min(8.0, Number((viewport.zoom + delta).toFixed(2))));
-    onChangeViewport({ zoom: nextZoom });
+    const nextZoom = clampViewportZoom(Number((viewport.zoom + delta).toFixed(2)));
+    const nextViewport = zoomViewportAtScreenPoint(
+      anchor,
+      snapshot.canvasWidth,
+      snapshot.canvasHeight,
+      center,
+      viewport,
+      nextZoom,
+    );
+
+    onChangeViewport({
+      zoom: nextViewport.zoom,
+      panX: nextViewport.panX,
+      panY: nextViewport.panY,
+    });
   };
 
   return (
@@ -741,8 +923,14 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       }}
       onWheel={handleWheel}
       data-testid="studio-canvas-viewport"
-      style={{ touchAction: 'none' }}
-      className={`fixed inset-x-0 top-9 bottom-7 z-10 overflow-hidden touch-none select-none ${theme.workspaceBg} cursor-crosshair`}
+      tabIndex={0}
+      aria-label="Canvas viewport. Press Space and drag to pan."
+      style={{
+        touchAction: 'none',
+        left: workspaceInsets.left,
+        right: workspaceInsets.right,
+      }}
+      className={`fixed inset-x-0 top-9 bottom-7 z-10 overflow-hidden touch-none select-none ${theme.workspaceBg} ${isPanning ? 'cursor-grabbing' : snapshot.activeTool === 'pan' ? 'cursor-grab' : snapshot.activeTool === 'rotate' ? 'cursor-alias' : 'cursor-crosshair'}`}
     >
       {/* 1. Ultra-High Performance WebGL 2 Screen-Resolution Viewport Canvas */}
       <canvas

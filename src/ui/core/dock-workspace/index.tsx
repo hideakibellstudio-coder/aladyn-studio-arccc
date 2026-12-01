@@ -12,6 +12,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Brush,
   Compass,
@@ -40,7 +41,7 @@ export interface DockPanelRenderItem {
 interface DockWorkspaceSystemProps {
   readonly dockAssignment: DockAssignmentState;
   readonly panelsMap: Record<FloatingPanelId, DockPanelRenderItem>;
-  readonly openPanelsInDrawer: Record<FloatingPanelId, boolean>;
+  readonly openPanelsInDrawer: Readonly<Record<FloatingPanelId, boolean>>;
   readonly leftDrawerOpen: boolean;
   readonly rightDrawerOpen: boolean;
   readonly leftDrawerPinned: boolean;
@@ -218,6 +219,7 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
                 draggable
                 onDragStart={(e) => handleDragStart(e, pid)}
                 onClick={() => onTogglePanelInDrawer('left', pid)}
+                aria-pressed={isActive}
                 title={`${item.title} (${t.dock.dragPanelHint})`}
                 className={`w-[44px] h-[44px] rounded-[8px] flex items-center justify-center border transition-colors cursor-grab active:cursor-grabbing ${
                   isActive
@@ -233,17 +235,25 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
         </div>
 
         {/* Left Drawer (Gaveta Esquerda — 284px wide) */}
-        {leftDrawerOpen && (
-          <div
-            data-testid="dock-drawer-left"
-            style={{
-              left: leftDrawerOffsetPx,
-              width: DRAWER_WIDTH,
-            }}
-            className={`pointer-events-auto absolute top-0 bottom-0 ${theme.panelBg} border-r ${
-              wireframeMode ? 'border-dashed border-amber-400' : theme.borderSolid
-            } shadow-2xl flex flex-col transition-all duration-300 ease-out select-none`}
-          >
+        <AnimatePresence initial={false}>
+          {leftDrawerOpen && (
+            <motion.div
+              key="left-drawer"
+              data-testid="dock-drawer-left"
+              role="region"
+              aria-label={leftAccumulatedPanels.map((id) => panelsMap[id].title).join(', ')}
+              initial={{ opacity: 0, x: -14 }}
+              animate={{ opacity: 1, x: 0, left: leftDrawerOffsetPx }}
+              exit={{ opacity: 0, x: -14 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              style={{
+                left: leftDrawerOffsetPx,
+                width: DRAWER_WIDTH,
+              }}
+              className={`pointer-events-auto absolute top-0 bottom-0 ${theme.panelBg} border-r ${
+                wireframeMode ? 'border-dashed border-amber-400' : theme.borderSolid
+              } shadow-2xl flex flex-col select-none`}
+            >
             {/* DrawerHeader (34px tall) with Top PillHandle on outer edge (when pinned) and Symmetric Pin Button */}
             <div
               className={`h-[34px] px-2.5 flex items-center justify-between border-b ${theme.borderSolid} ${theme.panelHeaderBg} shrink-0`}
@@ -339,8 +349,9 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
                 })
               )}
             </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* RIGHT DOCK BAR & RIGHT DRAWER */}
@@ -383,6 +394,7 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
                 draggable
                 onDragStart={(e) => handleDragStart(e, pid)}
                 onClick={() => onTogglePanelInDrawer('right', pid)}
+                aria-pressed={isActive}
                 title={`${item.title} (${t.dock.dragPanelHint})`}
                 className={`w-[44px] h-[44px] rounded-[8px] flex items-center justify-center border transition-colors cursor-grab active:cursor-grabbing ${
                   isActive
@@ -398,17 +410,25 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
         </div>
 
         {/* Right Drawer (Gaveta Direita — 284px wide) */}
-        {rightDrawerOpen && (
-          <div
-            data-testid="dock-drawer-right"
-            style={{
-              right: rightDrawerOffsetPx,
-              width: DRAWER_WIDTH,
-            }}
-            className={`pointer-events-auto absolute top-0 bottom-0 ${theme.panelBg} border-l ${
-              wireframeMode ? 'border-dashed border-amber-400' : theme.borderSolid
-            } shadow-2xl flex flex-col transition-all duration-300 ease-out select-none`}
-          >
+        <AnimatePresence initial={false}>
+          {rightDrawerOpen && (
+            <motion.div
+              key="right-drawer"
+              data-testid="dock-drawer-right"
+              role="region"
+              aria-label={rightAccumulatedPanels.map((id) => panelsMap[id].title).join(', ')}
+              initial={{ opacity: 0, x: 14 }}
+              animate={{ opacity: 1, x: 0, right: rightDrawerOffsetPx }}
+              exit={{ opacity: 0, x: 14 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              style={{
+                right: rightDrawerOffsetPx,
+                width: DRAWER_WIDTH,
+              }}
+              className={`pointer-events-auto absolute top-0 bottom-0 ${theme.panelBg} border-l ${
+                wireframeMode ? 'border-dashed border-amber-400' : theme.borderSolid
+              } shadow-2xl flex flex-col select-none`}
+            >
             {/* DrawerHeader (34px tall) with Symmetric Left Pin Button and Right PillHandle (when pinned) */}
             <div
               className={`h-[34px] px-2.5 flex items-center justify-between border-b ${theme.borderSolid} ${theme.panelHeaderBg} shrink-0`}
@@ -503,8 +523,9 @@ export const DockWorkspaceSystem: React.FC<DockWorkspaceSystemProps> = ({
                 })
               )}
             </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </DockEmbeddedContext.Provider>
   );

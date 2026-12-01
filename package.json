@@ -10,7 +10,7 @@
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/*.test.ts src/bridge/*.test.ts src/ui/core/canvas-viewport/*.test.ts",
+    "test": "tsx --test src/engine/*.test.ts src/bridge/*.test.ts src/ui/core/canvas-viewport/*.test.ts src/ui/core/dock-workspace/*.test.ts src/ui/core/floating-toolbar/*.test.ts",
     "engine:test": "cargo test --manifest-path crates/aladyn-engine/Cargo.toml"
   },
   "dependencies": {

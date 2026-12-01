@@ -1,12 +1,26 @@
-# `src/ui/core/dock-workspace/` — Sistema de Docas e Gavetas (Lumenia V2)
+# `src/ui/core/dock-workspace/` — Sistema de Docas e Gavetas
 
-**Responsabilidade:** Implementa o `AdvancedDockSystem` do Lumenia V2:
-- **`SidebarWidget` (`54px`)**: Barras laterais esquerda e direita com botões de ícone `44×44px` (`SidebarButton`, `rounded-[8px]`) e suporte a Drag & Drop entre barras.
-- **`DrawerContentContainer` (`284px`)**: Gavetas laterais que acumulam painéis de cima para baixo dentro de molduras `PanelCardBox`.
-- **`DrawerHeader` (`34px`)**: Exibe o nome do painel único em maiúsculas ou `"PAINÉIS EMPILHADOS"` quando múltiplos painéis estão abertos, com botão de Pin simétrico no canto superior direito.
-- **Pin & `PillHandle` (`36×8px`)**: Quando fixada (Pin), a barra de `54px` recolhe suavemente e a gaveta ocupa seu espaço (`offset 0px`), exibindo no canto superior a pílula horizontal de `36×8px` que reabre a barra ao receber hover do mouse.
-- **Auto-recolhimento**: Clicar fora da gaveta não pinada a recolhe automaticamente.
+**Responsabilidade:** apresentar e interagir com as docas laterais do workspace. A atribuição dos painéis, sua visibilidade e os estados de abertura/fixação são coordenados por um reducer puro; a execução e os dados do documento continuam fora deste pacote.
 
-## Porta de entrada
+## Composição
 
-`import { DockWorkspaceSystem } from './dock-workspace';`
+- **Barras laterais:** faixas de 54 px com botões de 44×44 px, atalhos de abertura e transferência de painéis por arrastar e soltar.
+- **Gavetas:** largura de 284 px, painéis empilhados em cartões e cabeçalho com controle de fixação.
+- **Pin e pílula:** a gaveta fixada recolhe a barra lateral; a pílula no topo permite revelá-la novamente.
+- **Transições:** entrada, saída e reposicionamento da gaveta animados com Motion; a visibilidade inicial das duas gavetas é fechada.
+- **Acessibilidade:** botões de painel expõem `aria-pressed` e as gavetas são regiões nomeadas.
+
+## Arquivos
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `index.tsx` | `DockWorkspaceSystem`: barras, gavetas, pin, pílulas, arraste, fechamento externo e renderização dos painéis |
+| `dock-state.ts` | Estado imutável e reducer para atribuição, visibilidade, abertura, fixação e ordenação dos painéis |
+| `dock-state.test.ts` | Testes de contrato do reducer: alternância, transferência, pin, recolhimento e ordenação |
+| `manifest.json` | Identidade ARCcC e exports públicos do componente |
+
+## Fronteiras
+
+- O reducer controla somente o estado de apresentação das docas. Não mantém estado de documento, camadas, pincéis ou pixels.
+- Os painéis recebem snapshots e o `StudioBridge`; mutações de documento seguem pelo bridge até a sessão Rust.
+- Não há persistência local paralela. A persistência de preferências de layout exige contrato de settings nativo Tauri.
