@@ -28,8 +28,8 @@ export interface BrushPreset {
   readonly sizePx: number;          // 1..300
   readonly minSizeRatio: number;    // 0..1 (universal SAI/CSP min size; 0.0 = needle point)
   readonly minOpacityRatio?: number;// 0..1 (universal SAI/CSP min opacity)
-  readonly opacity: number;         // 0.01..1.0
-  readonly flow: number;            // 0.05..1.0
+  readonly opacity: number;         // 0.0..1.0 (stroke-wide opacity ceiling)
+  readonly flow: number;            // 0.0..1.0 (per-dab deposition rate)
   readonly hardness: number;        // 0.0..1.0
   readonly spacingRatio: number;    // 0.04..1.0 (% of diameter)
   readonly stabilizer: number;      // 0.0..0.95 (nominal strength; default 0.20)
@@ -46,6 +46,7 @@ export interface BrushPreset {
   readonly pressureSizeCurve?: BezierLutCurve;
   readonly pressureFlowCurve?: BezierLutCurve;
   readonly velocitySizeCurve?: BezierLutCurve;
+  readonly minVelocitySizeRatio?: number; // 0..1, independent lower size bound for velocity dynamics
 
   // Secondary advanced dynamics
   readonly velocityToFlow?: number;  // 0.0 .. 1.0 (velocity attenuation of flow for dry oriental brush stroke)

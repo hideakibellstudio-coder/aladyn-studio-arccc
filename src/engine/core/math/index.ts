@@ -43,16 +43,19 @@ export class BezierLutCurve {
   public p2: Point2D;
   public readonly p3: Point2D = { x: 1.0, y: 1.0 };
   public enabled: boolean = true;
+  public inverted: boolean = false;
   private readonly _lut: Float32Array = new Float32Array(BezierLutCurve.LUT_SIZE);
 
   constructor(
     p1: Point2D = { x: 0.33, y: 0.33 },
     p2: Point2D = { x: 0.66, y: 0.66 },
-    enabled: boolean = true
+    enabled: boolean = true,
+    inverted: boolean = false
   ) {
     this.p1 = { ...p1 };
     this.p2 = { ...p2 };
     this.enabled = enabled;
+    this.inverted = inverted;
     this.rebuildLut();
   }
 
@@ -69,10 +72,9 @@ export class BezierLutCurve {
     }
   }
 
+  /** Reverse the sensor output while preserving the editable curve shape. */
   public invert(): void {
-    this.p1 = { x: this.p1.x, y: 1.0 - this.p1.y };
-    this.p2 = { x: this.p2.x, y: 1.0 - this.p2.y };
-    this.rebuildLut();
+    this.inverted = !this.inverted;
   }
 
   public get lut(): Float32Array {
@@ -153,12 +155,14 @@ export class BezierLutCurve {
   }
 
   public sample(inputVal: number): number {
-    if (!this.enabled) return Math.max(0.0, Math.min(1.0, inputVal));
     const clamped = Math.max(0.0, Math.min(1.0, inputVal));
+    if (!this.enabled) return clamped;
 
     // When both control points lie on y = x, the parametric Bezier has X(t) = Y(t)
     // for every t, so the curve is exactly the identity and needs no LUT approximation.
-    if (this.p1.x === this.p1.y && this.p2.x === this.p2.y) return clamped;
+    if (this.p1.x === this.p1.y && this.p2.x === this.p2.y) {
+      return this.inverted ? 1.0 - clamped : clamped;
+    }
 
     const position = clamped * (BezierLutCurve.LUT_SIZE - 1);
     const lowerIndex = Math.floor(position);
@@ -170,7 +174,8 @@ export class BezierLutCurve {
     // runtimes that evaluate the equivalent identity curve as raw pressure.
     const lowerValue = this._lut[lowerIndex];
     const upperValue = this._lut[upperIndex];
-    return lowerValue + (upperValue - lowerValue) * fraction;
+    const value = lowerValue + (upperValue - lowerValue) * fraction;
+    return this.inverted ? 1.0 - value : value;
   }
 }
 
@@ -330,6 +335,133 @@ export function screenToDocumentPoint(
     x: canvasWidth * 0.5 + dx,
     y: canvasHeight * 0.5 + dy,
   };
+}
+
+export const VIEWPORT_ZOOM_MIN = 0.1;
+export const VIEWPORT_ZOOM_MAX = 16.0;
+
+/** Clamp every viewport interaction to the same supported zoom interval. */
+export function clampViewportZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return VIEWPORT_ZOOM_MIN;
+  return Math.max(VIEWPORT_ZOOM_MIN, Math.min(VIEWPORT_ZOOM_MAX, zoom));
+}
+
+/**
+ * Calculate the largest zoom that keeps the complete rotated document inside
+ * the viewport with a predictable screen-space margin.
+ */
+export function calculateViewportFitZoom(
+  canvasWidth: number,
+  canvasHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  rotationDeg = 0,
+  marginPx = 32,
+): number {
+  if (
+    !Number.isFinite(canvasWidth) || canvasWidth <= 0 ||
+    !Number.isFinite(canvasHeight) || canvasHeight <= 0 ||
+    !Number.isFinite(viewportWidth) || viewportWidth <= 0 ||
+    !Number.isFinite(viewportHeight) || viewportHeight <= 0
+  ) {
+    return VIEWPORT_ZOOM_MIN;
+  }
+
+  const safeMargin = Number.isFinite(marginPx) ? Math.max(0, marginPx) : 0;
+  const radians = ((Number.isFinite(rotationDeg) ? rotationDeg : 0) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  const rotatedWidth = cos * canvasWidth + sin * canvasHeight;
+  const rotatedHeight = sin * canvasWidth + cos * canvasHeight;
+  const availableWidth = Math.max(1, viewportWidth - safeMargin * 2);
+  const availableHeight = Math.max(1, viewportHeight - safeMargin * 2);
+
+  return clampViewportZoom(Math.min(
+    availableWidth / rotatedWidth,
+    availableHeight / rotatedHeight,
+  ));
+}
+
+/**
+ * Change zoom while keeping the document point under a screen-space anchor
+ * fixed. The calculation uses the same canonical forward/inverse transforms
+ * as painting, including pan, rotation and horizontal mirroring.
+ */
+export function zoomViewportAtScreenPoint(
+  screenAnchor: Point2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  viewportCenterScreen: Point2D,
+  viewport: ViewportTransform,
+  requestedZoom: number,
+): ViewportTransform {
+  const zoom = clampViewportZoom(requestedZoom);
+  const documentAnchor = screenToDocumentPoint(
+    screenAnchor,
+    canvasWidth,
+    canvasHeight,
+    viewportCenterScreen,
+    viewport,
+  );
+  const projectedWithoutPan = documentToScreenPoint(
+    documentAnchor,
+    canvasWidth,
+    canvasHeight,
+    viewportCenterScreen,
+    { ...viewport, zoom, panX: 0, panY: 0 },
+  );
+
+  return {
+    ...viewport,
+    zoom,
+    panX: screenAnchor.x - projectedWithoutPan.x,
+    panY: screenAnchor.y - projectedWithoutPan.y,
+  };
+}
+
+/**
+ * Calculate the pan that places a chosen document point at an arbitrary
+ * screen-space point. This is the canonical anchor-preserving camera operation
+ * for navigator dragging and two-finger pan/zoom/rotation gestures.
+ */
+export function panViewportToPlaceDocumentPointAtScreenPoint(
+  documentPoint: Point2D,
+  screenPoint: Point2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  viewportCenterScreen: Point2D,
+  viewport: ViewportTransform,
+): Pick<ViewportTransform, 'panX' | 'panY'> {
+  const projectedWithoutPan = documentToScreenPoint(
+    documentPoint,
+    canvasWidth,
+    canvasHeight,
+    viewportCenterScreen,
+    { ...viewport, panX: 0, panY: 0 },
+  );
+
+  return {
+    panX: screenPoint.x - projectedWithoutPan.x,
+    panY: screenPoint.y - projectedWithoutPan.y,
+  };
+}
+
+/** Calculate the pan that places a chosen document point at viewport center. */
+export function panViewportToCenterDocumentPoint(
+  documentPoint: Point2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  viewportCenterScreen: Point2D,
+  viewport: ViewportTransform,
+): Pick<ViewportTransform, 'panX' | 'panY'> {
+  return panViewportToPlaceDocumentPointAtScreenPoint(
+    documentPoint,
+    viewportCenterScreen,
+    canvasWidth,
+    canvasHeight,
+    viewportCenterScreen,
+    viewport,
+  );
 }
 
 /**

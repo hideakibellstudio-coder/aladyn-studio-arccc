@@ -58,6 +58,7 @@ export interface ActiveStrokeSession {
   readonly ledger: StrokeInkLedger;
   readonly baseLayerGrid: SparseTileGrid;
   lastEmittedSample: PointerSample | null;
+  lastVelocityPxMs: number | null;
   dabsCount: number;
   accumulatedProcessingMs: number;
   accumulatedDamage: Rect | null;
@@ -399,6 +400,7 @@ export class AladynPaintingEngineFacade {
       ledger,
       baseLayerGrid,
       lastEmittedSample: smoothed,
+      lastVelocityPxMs: null,
       dabsCount: 0,
       accumulatedProcessingMs: 0,
       accumulatedDamage: null,
@@ -478,16 +480,22 @@ export class AladynPaintingEngineFacade {
       effectiveStabilizer
     );
 
-    const mappedPressure = session.preset.pressureSizeCurve
-      ? session.preset.pressureSizeCurve.sample(smoothed.pressure)
-      : smoothed.pressure;
-    const minSize = typeof session.preset.minSizeRatio === 'number'
-      ? session.preset.minSizeRatio
-      : 0.0;
-    const currentSizeRatio = session.preset.pressureSize
-      ? minSize + (1.0 - minSize) * mappedPressure
-      : 1.0;
-    const currentRadius = (session.preset.sizePx * currentSizeRatio) * 0.5;
+    const lastSample = session.lastEmittedSample;
+    const segmentLength = lastSample
+      ? Math.hypot(smoothed.x - lastSample.x, smoothed.y - lastSample.y)
+      : 0;
+    const segmentDurationMs = lastSample
+      ? Math.max(1, smoothed.timestampMs - lastSample.timestampMs)
+      : 16;
+    const velocityPxMs = segmentLength / segmentDurationMs;
+    session.lastVelocityPxMs = velocityPxMs;
+
+    const currentSizeFactor = BrushEngine.calculateSizeFactor(
+      smoothed.pressure,
+      velocityPxMs,
+      session.preset,
+    );
+    const currentRadius = (session.preset.sizePx * currentSizeFactor) * 0.5;
 
     const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
     const effectiveDiameter = Math.max(0.5, currentRadius * 2.0);
@@ -539,11 +547,6 @@ export class AladynPaintingEngineFacade {
         effectiveAngles.push(angles[idx]);
       }
     }
-
-    const lastSample = session.lastEmittedSample;
-    const segLen = lastSample ? Math.hypot(smoothed.x - lastSample.x, smoothed.y - lastSample.y) : 0;
-    const dt = lastSample ? Math.max(1, smoothed.timestampMs - lastSample.timestampMs) : 16;
-    const velocityPxMs = segLen / dt;
 
     const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
     let stepDamage: Rect | null = null;
@@ -636,12 +639,17 @@ export class AladynPaintingEngineFacade {
     );
 
     const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
+    const catchupSizeFactor = BrushEngine.calculateSizeFactor(
+      nextSmoothed.pressure,
+      session.lastVelocityPxMs ?? undefined,
+      session.preset,
+    );
+    const catchupDiameter = Math.max(0.5, session.preset.sizePx * catchupSizeFactor);
     let stepPx: number;
     if (session.preset.engineType === 'inker') {
-      const currentRadius = session.preset.sizePx * 0.5;
-      stepPx = Math.max(0.75, Math.min(session.preset.sizePx * spacingRatio, currentRadius * 2.0 * spacingRatio));
+      stepPx = Math.max(0.75, catchupDiameter * spacingRatio);
     } else {
-      stepPx = Math.max(0.40, session.preset.sizePx * spacingRatio);
+      stepPx = Math.max(0.40, catchupDiameter * spacingRatio);
     }
 
     const { samples, angles } = StrokeEngine.emitSpacedSamples(
@@ -665,7 +673,7 @@ export class AladynPaintingEngineFacade {
         this._ctx.width,
         this._ctx.height,
         this._ctx.symmetryMode,
-        0
+        session.lastVelocityPxMs ?? undefined
       );
       for (const dab of dabs) {
         const dmg = BrushEngine.rasterizeDab(
@@ -727,13 +735,12 @@ export class AladynPaintingEngineFacade {
       // 1. Flush remaining buffered lookahead segment with adaptive spacing
       const spacingRatio = Math.max(0.04, session.preset.spacingRatio);
       const pLastPressure = session.lastEmittedSample ? session.lastEmittedSample.pressure : 1.0;
-      const mappedP = session.preset.pressureSizeCurve
-        ? session.preset.pressureSizeCurve.sample(pLastPressure)
-        : pLastPressure;
-      const minS = typeof session.preset.minSizeRatio === 'number' ? session.preset.minSizeRatio : 0.0;
-      const lastEffSize = session.preset.pressureSize
-        ? Math.max(0.5, session.preset.sizePx * (minS + (1.0 - minS) * mappedP))
-        : session.preset.sizePx;
+      const lastSizeFactor = BrushEngine.calculateSizeFactor(
+        pLastPressure,
+        session.lastVelocityPxMs ?? undefined,
+        session.preset,
+      );
+      const lastEffSize = Math.max(0.5, session.preset.sizePx * lastSizeFactor);
       const stepPx = session.preset.engineType === 'inker'
         ? Math.max(0.25, lastEffSize * spacingRatio)
         : Math.max(0.35, lastEffSize * spacingRatio);
@@ -748,7 +755,8 @@ export class AladynPaintingEngineFacade {
             session.color,
             this._ctx.width,
             this._ctx.height,
-            this._ctx.symmetryMode
+            this._ctx.symmetryMode,
+            session.lastVelocityPxMs ?? undefined
           );
           const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
           for (const dab of dabs) {
@@ -819,7 +827,8 @@ export class AladynPaintingEngineFacade {
             session.color,
             this._ctx.width,
             this._ctx.height,
-            this._ctx.symmetryMode
+            this._ctx.symmetryMode,
+            session.lastVelocityPxMs ?? undefined
           );
           const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
           for (const rawDab of dabs) {
@@ -872,7 +881,8 @@ export class AladynPaintingEngineFacade {
               session.color,
               this._ctx.width,
               this._ctx.height,
-              this._ctx.symmetryMode
+              this._ctx.symmetryMode,
+              session.lastVelocityPxMs ?? undefined
             );
             const effectivePaperColor = this._ctx.layerStack.paperVisible ? this._ctx.layerStack.paperColor : undefined;
             for (const dab of dabs) {

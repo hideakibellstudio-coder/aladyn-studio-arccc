@@ -43,7 +43,8 @@ export interface OilImpastoParams {
   readonly bristleGrooves: number;     // 0.0 .. 1.0 (bristle striations)
   readonly specularBrilliance: number; // 0.0 .. 1.0 (wet specular highlight)
   readonly viscosity: number;          // 0.0 .. 1.0 (paste resistance)
-  readonly paintDepletion: number;     // 0.0 .. 1.0 (exhaustion of loaded bristle paint)
+  /** Stroke-distance pigment depletion strength: 0 keeps an infinite load; 1 depletes fastest. */
+  readonly paintDepletion: number;
 }
 
 export interface SmudgeParams {
@@ -67,6 +68,8 @@ export interface MaterialRenderContext {
   readonly scratchGrid?: SparseTileGrid;
   readonly baseGrid?: SparseTileGrid;  // Isolated frozen pre-stroke layer snapshot for smudge & blur
   readonly paperColor?: ColorRGBA;     // Paper background color for natural artistic blending (Layer 0)
+  /** Cumulative stabilized pointer travel from the beginning of the current stroke. */
+  readonly strokeDistancePx?: number;
 }
 
 export interface IBrushMaterialEngine {

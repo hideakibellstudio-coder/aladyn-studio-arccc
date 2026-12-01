@@ -41,7 +41,7 @@ import {
   TipShapeEngine,
   BUILTIN_TIP_SHAPES,
 } from './index';
-import { ColorRGBA, DabInstance } from './utils';
+import { ColorRGBA, DabInstance, PointerSample } from './utils';
 import { BRIDGE_CONTRACT_VERSION, EngineBridgeClient } from '../bridge';
 import { mcpExecutePracticalFlow, discoverSimulatableModules } from '../mcp-practical-vision';
 import { TelemetryBenchmarkJudge } from '../telemetry-benchmarking';
@@ -570,6 +570,75 @@ test('Fase 0 Core: Pressure Calibration (Deadzone, Ceiling p95, Gamma Curve) and
   );
 });
 
+test('Velocity-to-size curve combines with pressure, applies its own floor, and supports inversion', () => {
+  const linear = new BezierLutCurve(
+    { x: 0.33, y: 0.33 },
+    { x: 0.66, y: 0.66 },
+    true,
+  );
+  const base = DEFAULT_BRUSH_PRESETS.find((preset) => preset.id === 'g-pen-ink')!;
+  const velocityPreset: BrushPreset = {
+    ...base,
+    pressureSize: false,
+    velocitySizeCurve: linear,
+    minVelocitySizeRatio: 0.25,
+  };
+
+  assert.ok(Math.abs(BrushEngine.calculateSizeFactor(1, 0.4, velocityPreset) - 0.25) < 1e-6);
+  assert.ok(Math.abs(BrushEngine.calculateSizeFactor(1, 2.6, velocityPreset) - 1.0) < 1e-6);
+  assert.equal(BrushEngine.calculateSizeFactor(1, undefined, velocityPreset), 1.0);
+
+  const invertedPreset: BrushPreset = {
+    ...velocityPreset,
+    velocitySizeCurve: new BezierLutCurve(
+      { x: 0.33, y: 0.33 },
+      { x: 0.66, y: 0.66 },
+      true,
+      true,
+    ),
+  };
+  assert.ok(Math.abs(BrushEngine.calculateSizeFactor(1, 0.4, invertedPreset) - 1.0) < 1e-6);
+  assert.ok(Math.abs(BrushEngine.calculateSizeFactor(1, 2.6, invertedPreset) - 0.25) < 1e-6);
+
+  const combinedPreset: BrushPreset = {
+    ...velocityPreset,
+    pressureSize: true,
+    minSizeRatio: 0.4,
+    velocitySizeCurve: linear,
+  };
+  assert.ok(Math.abs(BrushEngine.calculateSizeFactor(0, 0.4, combinedPreset) - 0.1) < 1e-6);
+
+  const disabledPreset: BrushPreset = {
+    ...velocityPreset,
+    velocitySizeCurve: new BezierLutCurve(
+      { x: 0.33, y: 0.33 },
+      { x: 0.66, y: 0.66 },
+      false,
+    ),
+  };
+  assert.equal(BrushEngine.calculateSizeFactor(1, 0.4, disabledPreset), 1.0);
+});
+
+test('Bezier inversion preserves its shape and reverses sensor output without moving control points', () => {
+  const curve = new BezierLutCurve(
+    { x: 0.18, y: 0.08 },
+    { x: 0.82, y: 0.92 },
+    true,
+  );
+  const normalSamples = [0.1, 0.25, 0.5, 0.75, 0.9].map((value) => curve.sample(value));
+  const inverted = new BezierLutCurve(curve.p1, curve.p2, true, true);
+  const invertedSamples = [0.1, 0.25, 0.5, 0.75, 0.9].map((value) => inverted.sample(value));
+
+  assert.deepEqual(inverted.p1, curve.p1);
+  assert.deepEqual(inverted.p2, curve.p2);
+  for (let index = 0; index < normalSamples.length; index++) {
+    assert.ok(Math.abs(invertedSamples[index] - (1 - normalSamples[index])) < 1e-6);
+  }
+
+  const disabledInverted = new BezierLutCurve(curve.p1, curve.p2, false, true);
+  assert.equal(disabledInverted.sample(0.3), 0.3);
+});
+
 test('Fase 1 Core: Physical Material Mini-Engines, StrokeInkLedger Glaze & Universal Needle Tip', () => {
   // 1. Factory Registry: Verify all 9 polymorphic mini-engines are present
   const engines = BrushMaterialFactory.listAvailableEngines();
@@ -1009,6 +1078,7 @@ test('Fase 5 Core (Material 3 - Flat Oil Impasto): Anti-Moiré Longitudinal Bris
       bristleGrooves: 0.55,
       specularBrilliance: 0.45,
       viscosity: 0.7,
+      paintDepletion: 0.0,
     },
   };
 
@@ -1028,6 +1098,8 @@ test('Fase 5 Core (Material 3 - Flat Oil Impasto): Anti-Moiré Longitudinal Bris
       roundness: 0.55,
       color: { r: 50, g: 120, b: 220, a: 255 },
       erase: false,
+      textureId: 'none',
+      textureStrength: 0,
       wetMix: 0,
     };
     oilEngine.renderDab(dab, oilPreset, {
@@ -1035,7 +1107,7 @@ test('Fase 5 Core (Material 3 - Flat Oil Impasto): Anti-Moiré Longitudinal Bris
       canvasWidth: 512,
       canvasHeight: 512,
       alphaLock: false,
-      selection: null,
+      selection: undefined,
       ledger,
     });
   }
@@ -1086,6 +1158,8 @@ test('Fase 5 Core (Material 3 - Flat Oil Impasto): Anti-Moiré Longitudinal Bris
     roundness: 0.55,
     color: { r: 255, g: 255, b: 0, a: 255 }, // Yellow
     erase: false,
+    textureId: 'none',
+    textureStrength: 0,
     wetMix: 0.5,
   };
 
@@ -1094,7 +1168,7 @@ test('Fase 5 Core (Material 3 - Flat Oil Impasto): Anti-Moiré Longitudinal Bris
     canvasWidth: 128,
     canvasHeight: 128,
     alphaLock: false,
-    selection: null,
+    selection: undefined,
   });
 
   const mixedCenter = wetGrid.readPixel(64, 64);
@@ -1162,7 +1236,7 @@ test('Fase 6 Core (Material 4 - Graphite Pencil): Micro-Tooth Contrast Retention
       canvasWidth: 256,
       canvasHeight: 256,
       alphaLock: false,
-      selection: null,
+      selection: undefined,
       ledger,
     });
   }
@@ -1255,7 +1329,7 @@ test('Fase 6 Core (Material 4 - Graphite Pencil): Micro-Tooth Contrast Retention
       canvasWidth: 256,
       canvasHeight: 256,
       alphaLock: false,
-      selection: null,
+      selection: undefined,
       ledger: hatchLedger,
     });
   }
@@ -1279,7 +1353,7 @@ test('Fase 7 Core (Material 5 - Watercolor Wash): Liquid Puddle MAX Equilibrium,
     id: 'watercolor-wash',
     nameKey: 'brush.watercolorWash',
     defaultName: 'Watercolor Wash',
-    category: 'watercolor',
+    category: 'paint',
     engineType: 'watercolor',
     sizePx: 32,
     minSizeRatio: 0.4,
@@ -1330,7 +1404,7 @@ test('Fase 7 Core (Material 5 - Watercolor Wash): Liquid Puddle MAX Equilibrium,
       canvasWidth: 256,
       canvasHeight: 256,
       alphaLock: false,
-      selection: null,
+      selection: undefined,
       ledger,
     });
   }
@@ -1367,7 +1441,7 @@ test('Fase 7 Core (Material 5 - Watercolor Wash): Liquid Puddle MAX Equilibrium,
     canvasWidth: 256,
     canvasHeight: 256,
     alphaLock: false,
-    selection: null,
+    selection: undefined,
     ledger: glazeLedger,
   });
 
@@ -1406,78 +1480,69 @@ test('Fase 8 Core (Material 6 - Smudge / Esfuminho): 2D Spatial Tip Reservoir Tr
     canvasWidth: 128,
     canvasHeight: 128,
     alphaLock: false,
-    selection: null,
+    selection: undefined,
   });
 
   const tStart = performance.now();
 
-  // Dab 1: placed at center of red stripe (x=48, y=50) with low pressure (r=6) -> seeds reservoir
+  // Dab 1: placed at center of red stripe (x=48, y=50) with a pressure-derived small radius (r=6) -> seeds reservoir
   smudgeEngine.renderDab(
     {
       x: 48,
       y: 50,
       radius: 6,
       opacity: 0.85,
-      flow: 1.0,
       hardness: 0.5,
       roundness: 1.0,
       angleRad: 0,
-      color: { r: 0, g: 0, b: 0, a: 1 },
-      pressure: 0.3,
-      tiltRad: 0,
-      tiltAzimuthRad: 0,
+      color: { r: 0, g: 0, b: 0, a: 255 },
+      erase: false,
       textureId: 'none',
       textureStrength: 0,
       wetMix: 0,
     },
     smudgePreset,
-    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: null }
+    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: undefined }
   );
 
-  // Dab 2: moved to x=56, y=50 with HIGH pressure (r=12) -> tests pressure scaling without wiping
+  // Dab 2: moved to x=56, y=50 with a pressure-derived large radius (r=12) -> tests reservoir scaling without wiping
   smudgeEngine.renderDab(
     {
       x: 56,
       y: 50,
       radius: 12,
       opacity: 0.85,
-      flow: 1.0,
       hardness: 0.5,
       roundness: 1.0,
       angleRad: 0,
-      color: { r: 0, g: 0, b: 0, a: 1 },
-      pressure: 0.9,
-      tiltRad: 0,
-      tiltAzimuthRad: 0,
+      color: { r: 0, g: 0, b: 0, a: 255 },
+      erase: false,
       textureId: 'none',
       textureStrength: 0,
       wetMix: 0,
     },
     smudgePreset,
-    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: null }
+    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: undefined }
   );
 
-  // Dab 3: moved to x=64, y=50 with MEDIUM pressure (r=8) -> dragged red pigment deep into green
+  // Dab 3: moved to x=64, y=50 with a medium pressure-derived radius (r=8) -> dragged red pigment deep into green
   smudgeEngine.renderDab(
     {
       x: 64,
       y: 50,
       radius: 8,
       opacity: 0.85,
-      flow: 1.0,
       hardness: 0.5,
       roundness: 1.0,
       angleRad: 0,
-      color: { r: 0, g: 0, b: 0, a: 1 },
-      pressure: 0.5,
-      tiltRad: 0,
-      tiltAzimuthRad: 0,
+      color: { r: 0, g: 0, b: 0, a: 255 },
+      erase: false,
       textureId: 'none',
       textureStrength: 0,
       wetMix: 0,
     },
     smudgePreset,
-    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: null }
+    { grid, canvasWidth: 128, canvasHeight: 128, alphaLock: false, selection: undefined }
   );
 
   const tEnd = performance.now();
@@ -1486,7 +1551,7 @@ test('Fase 8 Core (Material 6 - Smudge / Esfuminho): 2D Spatial Tip Reservoir Tr
     canvasWidth: 128,
     canvasHeight: 128,
     alphaLock: false,
-    selection: null,
+    selection: undefined,
   });
 
   // Verify pigment transport: pixel at (60, 50) was originally solid green (R=0, G=200, B=0)
@@ -1550,14 +1615,11 @@ test('Smudge Anti-Aliasing & Two-Pass Continuity: Diagonal strokes exhibit zero 
         y: py,
         radius: 12,
         opacity: 0.8,
-        flow: 1.0,
         hardness: 0.4,
         roundness: 1.0,
         angleRad: 0,
-        color: { r: 0, g: 0, b: 0, a: 1 },
-        pressure: 0.6,
-        tiltRad: 0,
-        tiltAzimuthRad: 0,
+        color: { r: 0, g: 0, b: 0, a: 255 },
+        erase: false,
         textureId: 'none',
         textureStrength: 0,
         wetMix: 0,
@@ -1636,11 +1698,8 @@ test('Fase 9 Core (Material 7 - Dual-Filtering Pyramid Blur): Creamy optical def
         hardness: 0.25,
         angleRad: 0,
         roundness: 1.0,
-        color: { r: 0, g: 0, b: 0, a: 1 },
-        pressure: 0.7,
-        flow: 1.0,
-        tiltRad: 0,
-        tiltAzimuthRad: 0,
+        color: { r: 0, g: 0, b: 0, a: 255 },
+        erase: false,
         textureId: 'none',
         textureStrength: 0,
         wetMix: 0,
@@ -1702,11 +1761,8 @@ test('Fase 10 Core (Material 8 - Premium Artistic Eraser): Razor-sharp subpixel 
       hardness: 0.9,
       angleRad: 0,
       roundness: 1.0,
-      color: { r: 0, g: 0, b: 0, a: 1 },
-      pressure: 1.0,
-      flow: 1.0,
-      tiltRad: 0,
-      tiltAzimuthRad: 0,
+      color: { r: 0, g: 0, b: 0, a: 255 },
+      erase: true,
       textureId: 'none',
       textureStrength: 0,
       wetMix: 0,
@@ -1747,11 +1803,8 @@ test('Fase 10 Core (Material 8 - Premium Artistic Eraser): Razor-sharp subpixel 
       hardness: 0.9,
       angleRad: 0,
       roundness: 1.0,
-      color: { r: 0, g: 0, b: 0, a: 1 },
-      pressure: 1.0,
-      flow: 1.0,
-      tiltRad: 0,
-      tiltAzimuthRad: 0,
+      color: { r: 0, g: 0, b: 0, a: 255 },
+      erase: true,
       textureId: 'none',
       textureStrength: 0,
       wetMix: 0,
@@ -1789,7 +1842,7 @@ test('Fase 11 Core (Material 9 - Standard & Soft Studio Airbrush): Asymptotic Op
   assert.equal(airbrushPreset.engineType, 'standard', 'Soft Airbrush must use standard material engine');
 
   const standardEngine = BrushMaterialFactory.getEngine('standard');
-  const grid = new SparseTileGrid('rgba8');
+  const grid = new SparseTileGrid(PixelFormat.RGBA8);
   const ledger = new StrokeInkLedger();
 
   const airbrushColor: ColorRGBA = { r: 30, g: 120, b: 240, a: 255 };
@@ -1836,7 +1889,7 @@ test('Fase 11 Core (Material 9 - Standard & Soft Studio Airbrush): Asymptotic Op
 
   // 2. Smooth Quintic Atomization Falloff (Zero flat core discs for hardness < 0.5)
   // Tested on a fresh single airbrush spray dab before ceiling saturation
-  const sprayGrid = new SparseTileGrid('rgba8');
+  const sprayGrid = new SparseTileGrid(PixelFormat.RGBA8);
   const sprayLedger = new StrokeInkLedger();
   standardEngine.renderDab(baseDab, airbrushPreset, {
     grid: sprayGrid,
@@ -1894,7 +1947,7 @@ test('Fase 11 Core (Material 9 - Standard & Soft Studio Airbrush): Asymptotic Op
     opacity: 1.0,
     flow: 1.0,
   };
-  const hardGrid = new SparseTileGrid('rgba8');
+  const hardGrid = new SparseTileGrid(PixelFormat.RGBA8);
   const hardLedger = new StrokeInkLedger();
   const hardDab: DabInstance = {
     x: 64,
@@ -1992,7 +2045,7 @@ test('Manifesto da Geometria de Pontas: TipShapeEngine procedural sampling, supe
   assert.ok(tineTrough < tineCenter * 0.4, 'Trough between comb tines must have low pigment');
 
   // 6. Full BrushEngine Dab Rasterization with Organic Tip Shape
-  const grid = new SparseTileGrid('rgba8');
+  const grid = new SparseTileGrid(PixelFormat.RGBA8);
   const ledger = new StrokeInkLedger();
   const standardEngine = BrushMaterialFactory.getEngine('standard');
 
@@ -2075,7 +2128,7 @@ test('Estabilizador Padrão ON 20%, Arremate OFF (none) & Spline C1 1-Knot Looka
 
   // 2. Active stroke with stabilizer ON (20%) produces active tip with 1-knot lookahead
   const bridge = new EngineBridgeClient(256, 256, false);
-  bridge.createDocument(256, 256, 'Test Doc');
+  bridge.createDocument({ name: 'Test Doc', width: 256, height: 256, dpi: 300 });
   const snap = bridge.getSnapshot();
   assert.equal(snap.activePreset.stabilizer, 0.20);
   assert.equal(snap.activePreset.stabilizerEnabled, true);
@@ -2085,7 +2138,7 @@ test('Estabilizador Padrão ON 20%, Arremate OFF (none) & Spline C1 1-Knot Looka
   bridge.pointerMove({ x: 80, y: 50, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 16 });
   const tipPos = bridge.getActiveStrokeTipPos();
   assert.ok(tipPos !== null, 'Stabilizer ON must report stabilized tip position');
-  bridge.pointerUp({ x: 80, y: 50, pressure: 0.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
+  bridge.pointerUp();
 
   // 3. User can toggle stabilizer OFF for raw 1:1 input without latency
   bridge.updateActivePreset({ stabilizerEnabled: false });
@@ -2096,7 +2149,7 @@ test('Estabilizador Padrão ON 20%, Arremate OFF (none) & Spline C1 1-Knot Looka
   bridge.pointerDown({ x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 0 });
   bridge.pointerMove({ x: 40, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, timestampMs: 16 });
   assert.equal(bridge.getActiveStrokeTipPos(), null, 'Stabilizer OFF must bypass tip lag completely');
-  bridge.pointerUp({ x: 40, y: 10, pressure: 0.0, tiltX: 0, tiltY: 0, timestampMs: 32 });
+  bridge.pointerUp();
 
   // 4. Mathematical verification of 1-knot lookahead spline for rapid mouse circles:
   // Circle R=80px, 30 points at 60Hz. Max radial deformation error must be < 0.5px (vs 14.50px in 0-lookahead)

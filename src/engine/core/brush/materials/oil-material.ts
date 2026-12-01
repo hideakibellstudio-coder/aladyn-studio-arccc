@@ -39,6 +39,37 @@ const INV_H = 1.0 / Math.sqrt(HX * HX + HY * HY + HZ * HZ);
 const HALF_X = HX * INV_H;
 const HALF_Y = HY * INV_H;
 const HALF_Z = HZ * INV_H;
+const FULL_DEPLETION_DISTANCE_BRUSH_DIAMETERS = 8;
+
+/**
+ * Remaining pigment load from stabilized stroke travel.
+ * A depletion value of zero is an infinite reservoir; one depletes over eight brush diameters.
+ */
+export function oilPaintLoadFactor(
+  strokeDistancePx: number,
+  brushSizePx: number,
+  depletion: number,
+): number {
+  if (!Number.isFinite(strokeDistancePx) || !Number.isFinite(brushSizePx)) {
+    return 1;
+  }
+
+  const strength = Number.isFinite(depletion)
+    ? clamp(depletion, 0, 1)
+    : 0;
+  if (strength <= 0) return 1;
+
+  const diameter = Math.max(1, brushSizePx);
+  const progress = clamp(
+    (Math.max(0, strokeDistancePx) / diameter)
+      * strength
+      / FULL_DEPLETION_DISTANCE_BRUSH_DIAMETERS,
+    0,
+    1,
+  );
+  const smoothFade = progress * progress * (3 - 2 * progress);
+  return 1 - smoothFade;
+}
 
 export class OilImpastoMaterial implements IBrushMaterialEngine {
   public readonly engineType = 'oil_impasto' as const;
@@ -74,6 +105,11 @@ export class OilImpastoMaterial implements IBrushMaterialEngine {
     const impasto = clamp(preset.oilParams?.impastoDepth ?? 0.65, 0.0, 1.0);
     const grooves = clamp(preset.oilParams?.bristleGrooves ?? 0.55, 0.0, 1.0);
     const specular = clamp(preset.oilParams?.specularBrilliance ?? 0.45, 0.0, 1.0);
+    const paintLoad = oilPaintLoadFactor(
+      ctx.strokeDistancePx ?? 0,
+      preset.sizePx,
+      preset.oilParams?.paintDepletion ?? 0,
+    );
 
     // Nyquist-compliant band-limited bristle bundle frequency
     const numBundles = clamp(Math.round(r / 3.0), 3, 14);
@@ -162,7 +198,12 @@ export class OilImpastoMaterial implements IBrushMaterialEngine {
             const cosU = Math.cos(u * bristleFreqU);
             const bristleHeight = 1.0 - (1.0 - cosU * cosU) * grooves * 0.38;
 
-            const dabHeight = clamp(dab.opacity * shape * bristleHeight, 0.0, 1.0);
+            // Depletion consumes both the visible paint film and its impasto volume.
+            const dabHeight = clamp(
+              dab.opacity * shape * bristleHeight * paintLoad,
+              0.0,
+              1.0,
+            );
             if (dabHeight <= 0.002) {
               continue;
             }

@@ -53,6 +53,7 @@ export class StandardMaterial implements IBrushMaterialEngine {
     preset: BrushPreset,
     ctx: MaterialRenderContext
   ): Rect | null {
+    if (dab.opacity <= 0.0 || preset.flow <= 0.0) return null;
     const { grid, canvasWidth, canvasHeight, alphaLock, selection, ledger } = ctx;
     const r = dab.radius;
     const pad = Math.ceil(r + 1.0);
@@ -100,8 +101,8 @@ export class StandardMaterial implements IBrushMaterialEngine {
     }
 
     // Asymptotic stroke ceiling & flow deposit rate
-    const ceiling = clamp(dab.opacity, 0.01, 1.0);
-    const flow = clamp(preset?.flow ?? 1.0, 0.01, 1.0);
+    const ceiling = clamp(dab.opacity, 0.0, 1.0);
+    const flow = clamp(preset.flow, 0.0, 1.0);
 
     // Wet pigment mixing with underlying canvas if enabled
     let paintColor = dab.color;

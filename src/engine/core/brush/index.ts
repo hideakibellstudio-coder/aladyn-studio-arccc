@@ -55,6 +55,42 @@ const DEFAULT_FALLBACK_PRESET: BrushPreset = {
 };
 
 export class BrushEngine {
+  /** Resolve independent pressure and velocity sensors into one size multiplier. */
+  public static calculateSizeFactor(
+    pressure: number,
+    velocityPxMs: number | undefined,
+    preset: BrushPreset,
+  ): number {
+    const rawPressure = clamp(pressure, 0.0, 1.0);
+    const mappedPressure = preset.pressureSizeCurve
+      ? preset.pressureSizeCurve.sample(rawPressure)
+      : rawPressure;
+    const minimumPressureSize = typeof preset.minSizeRatio === 'number'
+      ? clamp(preset.minSizeRatio, 0.0, 1.0)
+      : 0.25;
+    const pressureFactor = preset.pressureSize
+      ? minimumPressureSize + (1.0 - minimumPressureSize) * mappedPressure
+      : 1.0;
+
+    const velocityCurve = preset.velocitySizeCurve;
+    let velocityFactor = 1.0;
+    if (
+      velocityCurve?.enabled &&
+      typeof velocityPxMs === 'number' &&
+      Number.isFinite(velocityPxMs)
+    ) {
+      const normalizedVelocity = clamp((velocityPxMs - 0.4) / 2.2, 0.0, 1.0);
+      const mappedVelocity = velocityCurve.sample(normalizedVelocity);
+      const minimumVelocitySize = typeof preset.minVelocitySizeRatio === 'number'
+        ? clamp(preset.minVelocitySizeRatio, 0.0, 1.0)
+        : 0.1;
+      velocityFactor = minimumVelocitySize +
+        (1.0 - minimumVelocitySize) * mappedVelocity;
+    }
+
+    return clamp(pressureFactor * velocityFactor, 0.0, 1.0);
+  }
+
   /**
    * Builds one or more symmetrical DabInstances from a stabilized PointerSample.
    * Modulates radius and opacity via universal minSizeRatio and minOpacityRatio
@@ -70,12 +106,16 @@ export class BrushEngine {
     symmetry: SymmetryMode,
     velocityPxMs?: number
   ): DabInstance[] {
+    const presetOpacity = clamp(preset.opacity, 0.0, 1.0);
+    const presetFlow = clamp(preset.flow, 0.0, 1.0);
+    if (presetOpacity <= 0.0 || presetFlow <= 0.0) return [];
+
     const rawPressure = clamp(sample.pressure, 0.0, 1.0);
-    const mappedSizePressure = preset.pressureSizeCurve ? preset.pressureSizeCurve.sample(rawPressure) : rawPressure;
-    const minSize = typeof preset.minSizeRatio === 'number' ? clamp(preset.minSizeRatio, 0.0, 1.0) : 0.25;
-    const sizeFactor = preset.pressureSize
-      ? minSize + (1.0 - minSize) * mappedSizePressure
-      : 1.0;
+    const sizeFactor = BrushEngine.calculateSizeFactor(
+      rawPressure,
+      velocityPxMs,
+      preset,
+    );
     const radius = Math.max(0.5, (preset.sizePx * sizeFactor) * 0.5);
 
     const mappedFlowPressure = preset.pressureFlowCurve ? preset.pressureFlowCurve.sample(rawPressure) : rawPressure;
@@ -91,7 +131,13 @@ export class BrushEngine {
       velocityFlowFactor = 1.0 - normalizedVel * preset.velocityToFlow * 0.75;
     }
 
-    const dabOpacity = clamp(preset.opacity * preset.flow * opacityFactor * velocityFlowFactor, 0.005, 1.0);
+    // Standard material owns flow deposition; opacity is its stroke ceiling.
+    // Other materials consume one combined dab strength and must not apply flow twice.
+    const materialType = preset.engineType ?? 'standard';
+    const materialStrength = materialType === 'standard'
+      ? presetOpacity
+      : presetOpacity * presetFlow;
+    const dabOpacity = clamp(materialStrength * opacityFactor * velocityFlowFactor, 0.0, 1.0);
 
     const baseAngleRad = (preset.angleDeg * Math.PI) / 180;
     const finalAngleRad = preset.followTrajectory ? trajectoryAngleRad + baseAngleRad : baseAngleRad;
@@ -101,14 +147,23 @@ export class BrushEngine {
     let dabRoundness = preset.roundness;
     let dabAngleRad = finalAngleRad;
 
-    if (preset.pencilParams?.tiltShadingEnabled && (Math.abs(sample.tiltX) > 5 || Math.abs(sample.tiltY) > 5)) {
-      const tiltMag = clamp(Math.hypot(sample.tiltX, sample.tiltY) / 75.0, 0.0, 1.0);
-      if (tiltMag > 0.12) {
-        // Widen radius for side-shading contact area (up to 2.5x)
-        dabRadius = radius * (1.0 + tiltMag * 1.5);
-        // Flatten roundness into an elongated contact oval
-        dabRoundness = clamp(preset.roundness * (1.0 - tiltMag * 0.5), 0.25, 1.0);
-        // Align oval perpendicular to stylus tilt azimuth
+    if (preset.pencilParams?.tiltShadingEnabled) {
+      const tiltMagnitudeDeg = Math.min(
+        90,
+        Math.hypot(
+          clamp(sample.tiltX, -90, 90),
+          clamp(sample.tiltY, -90, 90),
+        ),
+      );
+      if (tiltMagnitudeDeg > 25.0) {
+        const tiltRatio = (tiltMagnitudeDeg - 25.0) / 65.0;
+        // Keep the native Rust contact-area expansion and oval response identical.
+        dabRadius = radius * (1.0 + tiltRatio * 2.2);
+        dabRoundness = clamp(
+          preset.roundness * (1.0 - tiltRatio * 0.55),
+          0.25,
+          1.0,
+        );
         dabAngleRad = Math.atan2(sample.tiltY, sample.tiltX) + Math.PI * 0.5;
       }
     }
@@ -167,7 +222,7 @@ export class BrushEngine {
           const partX = pt.x + cosPerp * perpDist + cosTang * tangDist;
           const partY = pt.y + sinPerp * perpDist + sinTang * tangDist;
           const partRadius = Math.max(0.6, (dabRadius * (0.35 + 0.65 * r3)) / Math.sqrt(scatterN * 0.4 + 0.6));
-          const partOpacity = clamp(dabOpacity * (0.7 + 0.3 * r3), 0.005, 1.0);
+          const partOpacity = clamp(dabOpacity * (0.7 + 0.3 * r3), 0.0, 1.0);
 
           allDabs.push({
             x: partX,
@@ -208,8 +263,10 @@ export class BrushEngine {
     ledger?: StrokeInkLedger,
     scratchGrid?: SparseTileGrid,
     baseGrid?: SparseTileGrid,
-    paperColor?: ColorRGBA
+    paperColor?: ColorRGBA,
+    strokeDistancePx: number = 0,
   ): Rect | null {
+    if (dab.opacity <= 0.0) return null;
     let resolvedType: EngineType = preset?.engineType ?? 'standard';
     if (dab.erase) {
       resolvedType = 'eraser';
@@ -225,6 +282,7 @@ export class BrushEngine {
       scratchGrid,
       baseGrid,
       paperColor,
+      strokeDistancePx,
     });
   }
 
