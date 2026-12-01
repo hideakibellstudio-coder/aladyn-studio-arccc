@@ -1,0 +1,4 @@
+path,comparison,mean_abs_channel_delta,p95_channel_delta,p99_channel_delta,max_channel_delta,channels_over_1,channels_over_4,roi_channel_count
+gentle_curve,30hz_vs_60hz,0.045116,0,1,114,2032,628,313992
+gentle_curve,60hz_vs_120hz,0.012172,0,0,118,363,52,313992
+gentle_curve,30hz_vs_120hz,0.055677,0,1,118,2338,832,313992

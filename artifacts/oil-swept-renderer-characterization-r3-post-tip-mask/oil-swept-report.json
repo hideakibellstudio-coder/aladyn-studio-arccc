@@ -1,0 +1,10 @@
+{
+  "benchmark": "oil-swept-renderer-prototype-v1",
+  "engine": "native Rust BrushEngine + experimental OilSweptStrokeRenderer",
+  "canvas": {"width": 760, "height": 200},
+  "brush": {"preset": "flat-oil-impasto", "diameter_px": 36, "opacity": 0.95, "flow": 0.85, "roundness": 0.45, "wet_mix": 0.35, "bristle_grooves": 0.55, "paint_depletion": 0},
+  "path_lengths": "straight=672.0000px; gentle_curve=683.3706px; tight_turns=819.6748px; ",
+  "variants": ["dab_stamp_8pct", "swept_pose_8px", "swept_pose_8px_no_texture", "swept_pose_8px_low_viscosity", "swept_pose_8px_high_viscosity", "swept_pose_4px", "swept_pose_2p88px", "swept_input_30hz_pressure_tilt", "swept_input_60hz_pressure_tilt", "swept_input_120hz_pressure_tilt", "swept_size_12px_60hz", "swept_size_72px_60hz", "swept_input_30hz_fixed_pose", "swept_input_60hz_fixed_pose", "swept_input_120hz_fixed_pose"],
+  "method": "Same three arc-length paths for all variants. Seven material/spacing controls at size 36px, then five swept input-shape variants: 30/60/120Hz and sizes 12/36/72px at 60Hz. Dynamic scenarios apply deterministic pressure (0.30-0.95) and tilt (±24°/±18°) profiles over arc distance. Rate targets use 1000 document px/s and every generated sequence includes the exact final endpoint. One warm-up and five measured repetitions per combination; median includes pose construction and native rasterization, excludes UI/bridge/presentation. Output hashes must match between repetitions. CSV includes size, requested event rate, pressure/tilt profile and per-tile pixel work counters.",
+  "outputs": ["oil-swept-straight-matrix.bmp", "oil-swept-gentle_curve-matrix.bmp", "oil-swept-tight_turns-matrix.bmp", "oil-swept-results.csv", "oil-swept-straight-input-rate-parity.csv", "oil-swept-gentle_curve-input-rate-parity.csv", "oil-swept-tight_turns-input-rate-parity.csv", "oil-swept-*-fixed-input-rate-parity.csv", "oil-swept-*-fixed-input-*.bmp", "oil-swept-*-fixed-rate-delta-*.bmp"]
+}

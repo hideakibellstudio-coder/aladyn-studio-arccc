@@ -1,0 +1,7 @@
+# Benchmark CSVs and concise summaries are versioned; raw raster/report dumps stay local.
+*
+!*/
+!*.csv
+!oil-continuity-report.json
+!oil-swept-report.json
+!smudge-blur-profile-final/smudge-blur-report.json

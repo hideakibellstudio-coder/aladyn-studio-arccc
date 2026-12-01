@@ -1,0 +1,5 @@
+# Benchmark CSVs and the paired A/B summary are versioned; raw captures stay local.
+*
+!*/
+!*.csv
+!eraser-cache-ab-summary.json

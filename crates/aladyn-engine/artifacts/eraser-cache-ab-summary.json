@@ -1,0 +1,206 @@
+﻿{
+    "benchmark":  "aladyn-eraser-tile-buffer-cache-ab",
+    "version":  "1.0.0",
+    "git_head":  "687cee7",
+    "scenes":  7,
+    "variants":  11,
+    "rows_per_process":  77,
+    "independent_process_pairs":  3,
+    "measured_samples_per_row":  5,
+    "warmup_samples_per_row":  1,
+    "total_paired_rows":  231,
+    "overall":  {
+                    "cached_mean_row_median_ms":  0.37196709956709945,
+                    "uncached_mean_row_median_ms":  0.89488658008658017,
+                    "aggregate_mean_cached_ms":  28.64146666666667,
+                    "aggregate_mean_uncached_ms":  68.906266666666667,
+                    "aggregate_gain_percent":  58.434162737012784,
+                    "mean_paired_row_gain_percent":  53.956134182121581,
+                    "median_paired_row_gain_percent":  55.662792987985043,
+                    "minimum_paired_row_gain_percent":  27.061310782241009,
+                    "maximum_paired_row_gain_percent":  77.153558052434462,
+                    "faster_paired_rows":  231
+                },
+    "process_totals":  [
+                           {
+                               "run":  1,
+                               "cached_sum_of_77_scene_variant_medians_ms":  29.038300000000003,
+                               "uncached_sum_of_77_scene_variant_medians_ms":  68.629699999999971,
+                               "aggregate_gain_percent":  57.688435181852725,
+                               "exact_rgba_matches":  77
+                           },
+                           {
+                               "run":  2,
+                               "cached_sum_of_77_scene_variant_medians_ms":  28.4083,
+                               "uncached_sum_of_77_scene_variant_medians_ms":  68.595800000000025,
+                               "aggregate_gain_percent":  58.585948410835663,
+                               "exact_rgba_matches":  77
+                           },
+                           {
+                               "run":  3,
+                               "cached_sum_of_77_scene_variant_medians_ms":  28.477800000000006,
+                               "uncached_sum_of_77_scene_variant_medians_ms":  69.493299999999991,
+                               "aggregate_gain_percent":  59.020797688410241,
+                               "exact_rgba_matches":  77
+                           }
+                       ],
+    "variant_summary":  [
+                            {
+                                "variant":  "baseline",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.30560000000000004,
+                                "uncached_mean_of_scene_medians_ms":  0.79761428571428572,
+                                "median_paired_gain_percent":  61.585884353741491,
+                                "mean_paired_gain_percent":  62.167733172905152
+                            },
+                            {
+                                "variant":  "pressure-light",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.087552380952380937,
+                                "uncached_mean_of_scene_medians_ms":  0.13579999999999998,
+                                "median_paired_gain_percent":  35,
+                                "mean_paired_gain_percent":  36.124748242664609
+                            },
+                            {
+                                "variant":  "pressure-size-fixed",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.37537142857142858,
+                                "uncached_mean_of_scene_medians_ms":  0.86320476190476181,
+                                "median_paired_gain_percent":  56.0070326235593,
+                                "mean_paired_gain_percent":  57.336096926465522
+                            },
+                            {
+                                "variant":  "pressure-opacity-fixed",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.08147619047619048,
+                                "uncached_mean_of_scene_medians_ms":  0.13306666666666667,
+                                "median_paired_gain_percent":  39.024390243902438,
+                                "mean_paired_gain_percent":  39.098161638997375
+                            },
+                            {
+                                "variant":  "hardness-soft",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.46440000000000009,
+                                "uncached_mean_of_scene_medians_ms":  0.89966666666666673,
+                                "median_paired_gain_percent":  47.618147448015115,
+                                "mean_paired_gain_percent":  49.404360058503883
+                            },
+                            {
+                                "variant":  "hardness-hard",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.27091428571428572,
+                                "uncached_mean_of_scene_medians_ms":  0.76923333333333332,
+                                "median_paired_gain_percent":  64.570517202096141,
+                                "mean_paired_gain_percent":  65.090263858867161
+                            },
+                            {
+                                "variant":  "opacity-light",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.38552857142857144,
+                                "uncached_mean_of_scene_medians_ms":  0.8654047619047619,
+                                "median_paired_gain_percent":  55.691975248010991,
+                                "mean_paired_gain_percent":  55.722994550879832
+                            },
+                            {
+                                "variant":  "rotated-oval",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.32991428571428572,
+                                "uncached_mean_of_scene_medians_ms":  0.632195238095238,
+                                "median_paired_gain_percent":  47.782258064516128,
+                                "mean_paired_gain_percent":  48.218301259464113
+                            },
+                            {
+                                "variant":  "cold-press-texture",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.5706619047619047,
+                                "uncached_mean_of_scene_medians_ms":  1.0364190476190476,
+                                "median_paired_gain_percent":  44.269224516338816,
+                                "mean_paired_gain_percent":  45.94473382093728
+                            },
+                            {
+                                "variant":  "spacing-dense",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.55380952380952386,
+                                "uncached_mean_of_scene_medians_ms":  1.5431000000000001,
+                                "median_paired_gain_percent":  63.679505573336272,
+                                "mean_paired_gain_percent":  64.499884822430346
+                            },
+                            {
+                                "variant":  "diameter-large",
+                                "paired_rows":  21,
+                                "cached_mean_of_scene_medians_ms":  0.6664095238095239,
+                                "uncached_mean_of_scene_medians_ms":  2.168047619047619,
+                                "median_paired_gain_percent":  68.913375693718322,
+                                "mean_paired_gain_percent":  69.910197651222163
+                            }
+                        ],
+    "scene_summary":  [
+                          {
+                              "scene":  "fine-line",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.44483636363636359,
+                              "uncached_mean_ms":  1.048221212121212,
+                              "median_paired_gain_percent":  55.0862760834671,
+                              "mean_paired_gain_percent":  52.492510875817295
+                          },
+                          {
+                              "scene":  "two-color-ltr",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.44247878787878792,
+                              "uncached_mean_ms":  1.046781818181818,
+                              "median_paired_gain_percent":  55.273924758008185,
+                              "mean_paired_gain_percent":  52.6897259013694
+                          },
+                          {
+                              "scene":  "two-color-rtl",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.445690909090909,
+                              "uncached_mean_ms":  1.0538121212121212,
+                              "median_paired_gain_percent":  53.826455234905943,
+                              "mean_paired_gain_percent":  52.74609721242706
+                          },
+                          {
+                              "scene":  "flat-field",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.44793333333333341,
+                              "uncached_mean_ms":  1.0595333333333332,
+                              "median_paired_gain_percent":  55.070628348757907,
+                              "mean_paired_gain_percent":  52.599305057992183
+                          },
+                          {
+                              "scene":  "transparent-edge",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.22303030303030302,
+                              "uncached_mean_ms":  0.5274,
+                              "median_paired_gain_percent":  55.988142292490117,
+                              "mean_paired_gain_percent":  52.51653131892806
+                          },
+                          {
+                              "scene":  "partial-alpha-ramp",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.44042424242424244,
+                              "uncached_mean_ms":  1.0488606060606058,
+                              "median_paired_gain_percent":  54.949514947535135,
+                              "mean_paired_gain_percent":  52.98036943203158
+                          },
+                          {
+                              "scene":  "sparse-island",
+                              "paired_rows":  33,
+                              "cached_mean_ms":  0.1593757575757575,
+                              "uncached_mean_ms":  0.47959696969696963,
+                              "median_paired_gain_percent":  66.237513873473915,
+                              "mean_paired_gain_percent":  61.668399476285522
+                          }
+                      ],
+    "integrity":  {
+                      "exact_source_rgba_matches":  231,
+                      "exact_pre_prune_rgba_matches":  231,
+                      "exact_post_prune_rgba_matches":  231,
+                      "alpha_only_failures":  0,
+                      "non_deterministic_rows":  0,
+                      "prune_alpha_mismatch_pixels":  0,
+                      "prune_visible_rgb_mismatch_pixels":  0,
+                      "transparent_rgb_canonicalized_by_prune_pixels_across_cached_runs":  2592,
+                      "tiles_pruned_across_cached_runs":  18
+                  }
+}

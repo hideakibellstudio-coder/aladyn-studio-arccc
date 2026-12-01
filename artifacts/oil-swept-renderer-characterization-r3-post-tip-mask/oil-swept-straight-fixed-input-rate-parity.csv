@@ -1,0 +1,4 @@
+path,comparison,mean_abs_channel_delta,p95_channel_delta,p99_channel_delta,max_channel_delta,channels_over_1,channels_over_4,channels_over_16,channels_over_64,changed_pixels,changed_bounds,top_pixel_locations,roi_channel_count
+straight,30hz_vs_60hz,0.000000,0,0,0,0,0,0,0,0,none,,194376
+straight,60hz_vs_120hz,0.000000,0,0,0,0,0,0,0,0,none,,194376
+straight,30hz_vs_120hz,0.000000,0,0,0,0,0,0,0,0,none,,194376

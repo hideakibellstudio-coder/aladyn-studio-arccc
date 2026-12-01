@@ -1,0 +1,11 @@
+{
+  "benchmark": "oil-continuity-microbenchmark-v2",
+  "engine": "native Rust BrushEngine / OilImpastoMaterial",
+  "canvas": {"width": 760, "height": 200},
+  "brush": {"preset": "flat-oil-impasto", "diameter_px": 36, "opacity": 0.95, "flow": 0.85, "roundness": 0.45, "wet_mix": 0.35, "paint_depletion": 0},
+  "path_lengths": "straight=672.0000px; gentle_curve=683.3706px; tight_turns=819.6748px; ",
+  "method": "Three deterministic paths (straight, gentle curve, tight turns), arc-length sampled. Every path is rendered with the same six controlled variants through the production dab/rasterizer path. Only spacing, groove strength and texture strength vary. Each variant runs one unmeasured warm-up plus five measured runs; engine_processing_median_ms is the median time for dab generation and native oil rendering (not UI or bridge latency). Output hashes must match across repeats. Relief metrics are read from StrokeInkLedger. Images are composited over white.",
+  "variant_order": ["baseline_8pct","spacing_4pct","spacing_2pct","grooves_0pct","texture_0pct","clean_2pct"],
+  "metrics": ["dab_count", "native_engine_processing_median_ms", "centerline_relief_mean_and_std", "centerline_relief_rms_delta", "low_relief_percentage", "cross_section_width_mean_and_cv", "rgb_fnv1a64"],
+  "outputs": ["oil-continuity-straight-matrix.bmp", "oil-continuity-gentle_curve-matrix.bmp", "oil-continuity-tight_turns-matrix.bmp", "oil-continuity-results.csv"]
+}

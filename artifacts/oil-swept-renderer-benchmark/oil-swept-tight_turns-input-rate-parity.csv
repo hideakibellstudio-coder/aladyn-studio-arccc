@@ -1,0 +1,4 @@
+path,comparison,mean_abs_channel_delta,p95_channel_delta,p99_channel_delta,max_channel_delta,channels_over_1,channels_over_4,roi_channel_count
+tight_turns,30hz_vs_60hz,0.113571,0,2,125,4834,2495,425064
+tight_turns,60hz_vs_120hz,0.026177,0,1,105,1779,335,425064
+tight_turns,30hz_vs_120hz,0.132615,0,2,131,5346,2865,425064
