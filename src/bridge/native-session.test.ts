@@ -413,6 +413,39 @@ describe("Native Engine Session protocol v2", () => {
       ],
     };
     assert.doesNotThrow(() => validateNativeSessionRequest(request));
+    assert.doesNotThrow(() => validateNativeSessionRequest({
+      ...request,
+      operations: [{
+        kind: "update_active_preset",
+        patch: {
+          minVelocitySizeRatio: 0.35,
+          velocitySizeCurve: {
+            p1: { x: 0.33, y: 0.33 },
+            p2: { x: 0.66, y: 0.66 },
+            enabled: true,
+            inverted: true,
+          },
+          textureStrength: 0,
+          pencilParams: { graphiteHardness: 0, tiltShadingEnabled: false },
+          markerParams: { solventWetness: 1, edgeDarkening: 0 },
+          watercolorParams: {
+            waterLevel: 1,
+            pigmentBleed: 0,
+            fringeIntensity: 0,
+            granulation: 1,
+          },
+          oilParams: {
+            impastoDepth: 0,
+            bristleGrooves: 1,
+            specularBrilliance: 0,
+            viscosity: 1,
+            paintDepletion: 0,
+          },
+          smudgeParams: { mixRatio: 0, colorPickup: 0, smudgeStretch: 1 },
+          blurParams: { blurRadius: 5, blurStrength: 0 },
+        },
+      }],
+    }));
   });
 
   it("rejects invalid selection, resize, color, calibration and preset operations", () => {
@@ -443,6 +476,46 @@ describe("Native Engine Session protocol v2", () => {
     expectProtocolError(() => validateNativeSessionRequest({
       ...base,
       operations: [{ kind: "update_active_preset", patch: { unknownParameter: 1 } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { minVelocitySizeRatio: -0.01 } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { minVelocitySizeRatio: 1.01 } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { minVelocitySizeRatio: Number.NaN } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { watercolorParams: { pigmentBleed: -0.01 } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { blurParams: { blurRadius: 5.01 } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { smudgeParams: { mixRatio: "high" } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { markerParams: { solventWetness: 0.5, unknown: true } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { pencilParams: { tiltShadingEnabled: 1 } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { oilParams: { viscosity: 1.01 } } }],
+    }), "INVALID_PRESET_PATCH");
+    expectProtocolError(() => validateNativeSessionRequest({
+      ...base,
+      operations: [{ kind: "update_active_preset", patch: { textureStrength: -0.01 } }],
     }), "INVALID_PRESET_PATCH");
   });
 

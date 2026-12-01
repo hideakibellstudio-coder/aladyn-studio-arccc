@@ -29,7 +29,7 @@ import type {
 } from "../engine";
 import type { NativePointerDeliveryEvent } from "./boundary/contracts/pointer-delivery";
 import { ColorEngine } from "../engine/core/color";
-import { TILE_SIZE } from "../engine/core/canvas";
+import { TILE_SIZE } from "../engine/utils/tile-constants";
 import {
   documentToScreenPoint,
   screenToDocumentPoint,
@@ -201,18 +201,28 @@ export class NativeStudioBridgeAdapter implements StudioBridge {
   }
 
   async setTool(tool: ActiveToolId): Promise<void> {
-    if (tool === "eraser") {
-      const current = this.session.snapshot.activePreset;
-      if (!current.isEraser) {
-        await this.execute({ kind: "select_preset", presetId: "hard-eraser" });
-        this.lastNonEraserPresetId = current.id;
+    const current = this.session.snapshot.activePreset;
+
+    if (tool === "eraser" && !current.isEraser) {
+      // The native Rust session owns the preset catalog. Resolve the eraser
+      // from that catalog instead of assuming a legacy WASM preset identifier.
+      const eraserPreset = this.session.snapshot.presets.find((preset) => preset.isEraser);
+      if (!eraserPreset) {
+        throw new NativeSessionProtocolError(
+          "ERASER_PRESET_UNAVAILABLE",
+          "The native Engine session does not expose a registered eraser preset.",
+        );
       }
-    } else if (tool === "brush" && this.session.snapshot.activePreset.isEraser) {
+
+      await this.execute({ kind: "select_preset", presetId: eraserPreset.id });
+      this.lastNonEraserPresetId = current.id;
+    } else if (tool === "brush" && current.isEraser) {
       await this.execute({
         kind: "select_preset",
         presetId: this.lastNonEraserPresetId,
       });
     }
+
     this.localToolChange(tool);
   }
 
@@ -251,8 +261,24 @@ export class NativeStudioBridgeAdapter implements StudioBridge {
     pressureFlowCurve?: BezierLutCurve;
     velocitySizeCurve?: BezierLutCurve;
   }): Promise<void> {
-    const serialized = JSON.parse(JSON.stringify(patch)) as Partial<BrushPreset>;
-    return this.updateActivePreset(serialized);
+    const serializeCurve = (curve: BezierLutCurve): BezierLutCurve => ({
+      p1: { ...curve.p1 },
+      p2: { ...curve.p2 },
+      enabled: curve.enabled,
+      inverted: curve.inverted,
+    } as BezierLutCurve);
+
+    const serialized: Record<string, unknown> = {};
+    if (patch.pressureSizeCurve) {
+      serialized.pressureSizeCurve = serializeCurve(patch.pressureSizeCurve);
+    }
+    if (patch.pressureFlowCurve) {
+      serialized.pressureFlowCurve = serializeCurve(patch.pressureFlowCurve);
+    }
+    if (patch.velocitySizeCurve) {
+      serialized.velocitySizeCurve = serializeCurve(patch.velocitySizeCurve);
+    }
+    return this.updateActivePreset(serialized as Partial<BrushPreset>);
   }
 
   setColorRgba(color: ColorRGBA): Promise<void> {
@@ -264,7 +290,7 @@ export class NativeStudioBridgeAdapter implements StudioBridge {
   }
 
   setColorHsv(hsv: ColorHSV): Promise<void> {
-    return this.setColorRgba(ColorEngine.hsvToRgb(hsv, 255));
+    return this.setColorRgba(ColorEngine.hsvToRgb(hsv, this.session.snapshot.activeColor.a));
   }
 
   swapPrimarySecondaryColors(): Promise<void> {

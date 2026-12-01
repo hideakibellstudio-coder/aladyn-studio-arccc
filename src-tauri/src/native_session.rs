@@ -1388,8 +1388,11 @@ impl NativeEngineSession {
                     for (key, value) in patch_object {
                         current_object.insert(key.clone(), value.clone());
                     }
-                    serde_json::from_value::<BrushPreset>(current).map_err(|error| {
+                    let updated_preset = serde_json::from_value::<BrushPreset>(current).map_err(|error| {
                         protocol_error("INVALID_PRESET_PATCH", &error.to_string())
+                    })?;
+                    updated_preset.validate_material_parameters().map_err(|error| {
+                        protocol_error("INVALID_PRESET_PATCH", error)
                     })?;
                 }
                 _ => {}
@@ -1605,6 +1608,71 @@ fn validate_selection_rect(rect: Option<Rect>) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_preset_numeric_range(
+    value: &serde_json::Value,
+    field: &str,
+    label: &str,
+    minimum: f64,
+    maximum: f64,
+) -> Result<(), String> {
+    if let Some(raw) = value.get(field) {
+        let number = raw.as_f64().ok_or_else(|| {
+            protocol_error(
+                "INVALID_PRESET_PATCH",
+                &format!("{label}.{field} must be a finite number in [{minimum},{maximum}]."),
+            )
+        })?;
+        if !number.is_finite() || !(minimum..=maximum).contains(&number) {
+            return Err(protocol_error(
+                "INVALID_PRESET_PATCH",
+                &format!("{label}.{field} must be a finite number in [{minimum},{maximum}]."),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_preset_material_block(
+    patch: &serde_json::Value,
+    field: &str,
+    allowed: &[&str],
+    ranges: &[(&str, f64, f64)],
+    boolean_fields: &[&str],
+) -> Result<(), String> {
+    let Some(value) = patch.get(field) else {
+        return Ok(());
+    };
+    if value.is_null() {
+        return Ok(());
+    }
+    let object = value.as_object().ok_or_else(|| {
+        protocol_error(
+            "INVALID_PRESET_PATCH",
+            &format!("{field} must be an object or null."),
+        )
+    })?;
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(protocol_error(
+            "INVALID_PRESET_PATCH",
+            &format!("{field} contains unsupported property {key}."),
+        ));
+    }
+    for (name, minimum, maximum) in ranges {
+        validate_preset_numeric_range(value, name, field, *minimum, *maximum)?;
+    }
+    for name in boolean_fields {
+        if let Some(raw) = value.get(*name) {
+            if !raw.is_boolean() {
+                return Err(protocol_error(
+                    "INVALID_PRESET_PATCH",
+                    &format!("{field}.{name} must be boolean."),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_preset_patch(patch: &serde_json::Value) -> Result<(), String> {
     let object = patch.as_object().ok_or_else(|| {
         protocol_error(
@@ -1646,6 +1714,7 @@ fn validate_preset_patch(patch: &serde_json::Value) -> Result<(), String> {
         "pressureSizeCurve",
         "pressureFlowCurve",
         "velocitySizeCurve",
+        "minVelocitySizeRatio",
         "velocityToFlow",
         "scatterCount",
         "scatterRadius",
@@ -1664,6 +1733,72 @@ fn validate_preset_patch(patch: &serde_json::Value) -> Result<(), String> {
             &format!("Preset patch contains unsupported property {key}."),
         ));
     }
+
+    validate_preset_numeric_range(patch, "minVelocitySizeRatio", "preset", 0.0, 1.0)?;
+    validate_preset_numeric_range(patch, "textureStrength", "preset", 0.0, 1.0)?;
+    validate_preset_material_block(
+        patch,
+        "pencilParams",
+        &["graphiteHardness", "tiltShadingEnabled"],
+        &[("graphiteHardness", 0.0, 1.0)],
+        &["tiltShadingEnabled"],
+    )?;
+    validate_preset_material_block(
+        patch,
+        "markerParams",
+        &["solventWetness", "edgeDarkening"],
+        &[("solventWetness", 0.0, 1.0), ("edgeDarkening", 0.0, 1.0)],
+        &[],
+    )?;
+    validate_preset_material_block(
+        patch,
+        "watercolorParams",
+        &["waterLevel", "pigmentBleed", "fringeIntensity", "granulation"],
+        &[
+            ("waterLevel", 0.0, 1.0),
+            ("pigmentBleed", 0.0, 1.0),
+            ("fringeIntensity", 0.0, 1.0),
+            ("granulation", 0.0, 1.0),
+        ],
+        &[],
+    )?;
+    validate_preset_material_block(
+        patch,
+        "oilParams",
+        &[
+            "impastoDepth",
+            "bristleGrooves",
+            "specularBrilliance",
+            "viscosity",
+            "paintDepletion",
+        ],
+        &[
+            ("impastoDepth", 0.0, 1.0),
+            ("bristleGrooves", 0.0, 1.0),
+            ("specularBrilliance", 0.0, 1.0),
+            ("viscosity", 0.0, 1.0),
+            ("paintDepletion", 0.0, 1.0),
+        ],
+        &[],
+    )?;
+    validate_preset_material_block(
+        patch,
+        "smudgeParams",
+        &["mixRatio", "colorPickup", "smudgeStretch"],
+        &[
+            ("mixRatio", 0.0, 1.0),
+            ("colorPickup", 0.0, 1.0),
+            ("smudgeStretch", 0.0, 1.0),
+        ],
+        &[],
+    )?;
+    validate_preset_material_block(
+        patch,
+        "blurParams",
+        &["blurRadius", "blurStrength"],
+        &[("blurRadius", 1.0, 5.0), ("blurStrength", 0.0, 1.0)],
+        &[],
+    )?;
     Ok(())
 }
 
@@ -1834,6 +1969,91 @@ mod tests {
             NativeSessionOperation::UpdateActivePreset { patch }
                 if patch["sizePx"] == 28.0
         ));
+    }
+
+    #[test]
+    fn velocity_size_minimum_patch_is_accepted_after_enabling_an_inverted_curve() {
+        let mut session = NativeEngineSession::new();
+        let enabled_curve = NativeSessionOperation::UpdateActivePreset {
+            patch: serde_json::json!({
+                "velocitySizeCurve": {
+                    "p1": { "x": 0.33, "y": 0.33 },
+                    "p2": { "x": 0.66, "y": 0.66 },
+                    "enabled": true,
+                    "inverted": true
+                }
+            }),
+        };
+
+        let curve_frame = session
+            .execute_frame(current_request(&session, 1, vec![enabled_curve]))
+            .expect("native protocol must accept an enabled inverted velocity curve");
+        let curve_snapshot = snapshot_value(&curve_frame);
+        assert_eq!(
+            curve_snapshot["activePreset"]["velocitySizeCurve"]["enabled"],
+            true,
+        );
+        assert_eq!(
+            curve_snapshot["activePreset"]["velocitySizeCurve"]["inverted"],
+            true,
+        );
+
+        let floor_frame = session
+            .execute_frame(current_request(
+                &session,
+                2,
+                vec![NativeSessionOperation::UpdateActivePreset {
+                    patch: serde_json::json!({ "minVelocitySizeRatio": 0.3 }),
+                }],
+            ))
+            .expect("native protocol must accept the velocity size floor");
+        let floor_snapshot = snapshot_value(&floor_frame);
+        assert_eq!(floor_snapshot["activePreset"]["minVelocitySizeRatio"], 0.3);
+        assert_eq!(
+            floor_snapshot["activePreset"]["velocitySizeCurve"]["inverted"],
+            true,
+            "updating the floor must preserve the accepted curve",
+        );
+    }
+
+    #[test]
+    fn native_preset_patch_validates_nested_material_contracts() {
+        let valid = serde_json::json!({
+            "textureStrength": 0.0,
+            "pencilParams": { "graphiteHardness": 0.0, "tiltShadingEnabled": false },
+            "markerParams": { "solventWetness": 1.0, "edgeDarkening": 0.0 },
+            "watercolorParams": {
+                "waterLevel": 1.0,
+                "pigmentBleed": 0.0,
+                "fringeIntensity": 0.0,
+                "granulation": 1.0
+            },
+            "oilParams": {
+                "impastoDepth": 0.0,
+                "bristleGrooves": 1.0,
+                "specularBrilliance": 0.0,
+                "viscosity": 1.0,
+                "paintDepletion": 0.0
+            },
+            "smudgeParams": { "mixRatio": 0.0, "colorPickup": 0.0, "smudgeStretch": 1.0 },
+            "blurParams": { "blurRadius": 5.0, "blurStrength": 0.0 }
+        });
+        assert!(validate_preset_patch(&valid).is_ok());
+
+        let invalid_patches = [
+            serde_json::json!({ "watercolorParams": { "pigmentBleed": -0.01 } }),
+            serde_json::json!({ "oilParams": { "viscosity": 1.01 } }),
+            serde_json::json!({ "smudgeParams": { "mixRatio": "high" } }),
+            serde_json::json!({ "blurParams": { "blurRadius": 5.01 } }),
+            serde_json::json!({ "markerParams": { "solventWetness": 0.5, "mystery": true } }),
+            serde_json::json!({ "pencilParams": { "tiltShadingEnabled": 1 } }),
+        ];
+        for patch in invalid_patches {
+            assert!(
+                validate_preset_patch(&patch).is_err(),
+                "invalid material patch was accepted: {patch}",
+            );
+        }
     }
 
     #[test]
@@ -2270,6 +2490,169 @@ mod tests {
         assert_eq!(deleted_snapshot["documentGeneration"], 1);
         assert_eq!(session.last_ack_sequence(), 8);
         assert_eq!(session.state_revision(), 8);
+    }
+
+    #[test]
+    fn native_snapshot_serializes_selected_oil_preset_with_ui_engine_id_and_parameters() {
+        let mut session = NativeEngineSession::new();
+        let create = NativeSessionOperation::CreateDocument {
+            spec: NativeCreateDocumentSpec {
+                name: Some("Native brush preset snapshot".to_string()),
+                width: 128,
+                height: 128,
+                dpi: Some(300.0),
+                paper_color: None,
+                paper_visible: Some(false),
+                paper_texture_id: None,
+                paper_texture_strength: None,
+                color_space: None,
+                icc_profile: None,
+                seed_starter_artwork: Some(false),
+            },
+        };
+        session
+            .execute_frame(request(&session, 1, vec![create]))
+            .expect("document creation must execute");
+
+        let selected = session
+            .execute_frame(current_request(
+                &session,
+                2,
+                vec![NativeSessionOperation::SelectPreset {
+                    preset_id: "flat-oil-impasto".to_string(),
+                }],
+            ))
+            .expect("built-in oil preset must be selectable");
+
+        let snapshot = snapshot_value(&selected);
+        assert_eq!(snapshot["activePresetId"], "flat-oil-impasto");
+        assert_eq!(snapshot["activePreset"]["id"], "flat-oil-impasto");
+        assert_eq!(snapshot["activePreset"]["engineType"], "oil_impasto");
+        assert_eq!(snapshot["activePreset"]["category"], "paint");
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["impastoDepth"],
+            0.65
+        );
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["bristleGrooves"],
+            0.55
+        );
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["specularBrilliance"],
+            0.45
+        );
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["viscosity"],
+            0.75
+        );
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["paintDepletion"],
+            0.15
+        );
+        assert!(snapshot["activePreset"]["oilParams"].get("impasto_depth").is_none());
+        let listed = snapshot["presets"]
+            .as_array()
+            .expect("preset catalog must be present")
+            .iter()
+            .find(|preset| preset["id"] == "flat-oil-impasto")
+            .expect("oil preset must be in the native catalog");
+        assert_eq!(listed["engineType"], "oil_impasto");
+        assert!(listed["oilParams"].is_object());
+    }
+
+    #[test]
+    fn native_oil_stroke_accumulates_stabilized_distance_through_tauri_pointer_batches() {
+        let mut session = NativeEngineSession::new();
+        let operations = vec![
+            NativeSessionOperation::CreateDocument {
+                spec: NativeCreateDocumentSpec {
+                    name: Some("Native oil depletion path".to_string()),
+                    width: 256,
+                    height: 128,
+                    dpi: Some(300.0),
+                    paper_color: None,
+                    paper_visible: Some(false),
+                    paper_texture_id: None,
+                    paper_texture_strength: None,
+                    color_space: None,
+                    icc_profile: None,
+                    seed_starter_artwork: Some(false),
+                },
+            },
+            NativeSessionOperation::SelectPreset {
+                preset_id: "flat-oil-impasto".to_string(),
+            },
+            NativeSessionOperation::UpdateActivePreset {
+                patch: serde_json::json!({
+                    "sizePx": 20.0,
+                    "pressureSize": false,
+                    "stabilizerEnabled": false,
+                    "oilParams": {
+                        "impastoDepth": 0.65,
+                        "bristleGrooves": 0.55,
+                        "specularBrilliance": 0.45,
+                        "viscosity": 0.75,
+                        "paintDepletion": 1.0
+                    }
+                }),
+            },
+            NativeSessionOperation::PointerDown {
+                sample: wire_sample(20.0, 64.0, 0.0),
+            },
+            NativeSessionOperation::PointerMoveBatch {
+                samples: vec![
+                    wire_sample(40.0, 64.0, 8.0),
+                    wire_sample(80.0, 64.0, 16.0),
+                    wire_sample(120.0, 64.0, 24.0),
+                ],
+            },
+        ];
+
+        session
+            .execute_frame(request(&session, 1, operations))
+            .expect("native oil pointer batch must execute");
+
+        let first_distance = {
+            let stroke = session
+                .engine
+                .context()
+                .active_stroke
+                .as_ref()
+                .expect("pointer batch must leave its native stroke active");
+            assert!(!stroke.preset.stabilizer_enabled);
+            assert!(stroke.stroke_distance_px > 20.0);
+            stroke.stroke_distance_px
+        };
+
+        let frame = session
+            .execute_frame(current_request(
+                &session,
+                2,
+                vec![NativeSessionOperation::PointerMoveBatch {
+                    samples: vec![
+                        wire_sample(160.0, 64.0, 32.0),
+                        wire_sample(200.0, 64.0, 40.0),
+                        wire_sample(240.0, 64.0, 48.0),
+                    ],
+                }],
+            ))
+            .expect("second native oil pointer batch must execute");
+
+        let stroke = session
+            .engine
+            .context()
+            .active_stroke
+            .as_ref()
+            .expect("second pointer batch must keep the native stroke active");
+        assert!(stroke.stroke_distance_px > first_distance);
+        assert!(stroke.stroke_distance_px.is_finite());
+        assert_eq!(stroke.preset.oil_params.as_ref().unwrap().paint_depletion, 1.0);
+
+        let snapshot = snapshot_value(&frame);
+        assert_eq!(
+            snapshot["activePreset"]["oilParams"]["paintDepletion"],
+            1.0
+        );
     }
 
     #[test]

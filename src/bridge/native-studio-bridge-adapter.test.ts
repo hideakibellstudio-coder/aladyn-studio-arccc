@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { NativeEngineSessionClient, type NativeSessionTransport } from "./native-session-client";
 import { NativeStudioBridgeAdapter } from "./native-studio-bridge-adapter";
+import { BezierLutCurve } from "../engine";
+import type { ColorRGBA } from "../engine";
 import type { NativeSessionRequest } from "./boundary/contracts/native-session";
 import type { NativePointerDeliveryEvent } from "./boundary/contracts/pointer-delivery";
 import {
@@ -13,12 +15,18 @@ import {
 const SESSION_ID = "native-adapter-test-session";
 const WIDTH = 2;
 const HEIGHT = 2;
+const TEST_PRESETS = [
+  { id: "g-pen-ink", isEraser: false },
+  { id: "precision-eraser", isEraser: true },
+] as const;
 
 function encodeFrame(
   sequence: number,
   stateRevision: number,
   documentGeneration: number,
   activeStrokeTipPos: { x: number; y: number } | null,
+  activeColor: ColorRGBA = { r: 0, g: 0, b: 0, a: 255 },
+  activePresetId = "g-pen-ink",
 ): Uint8Array {
   const snapshot = new TextEncoder().encode(JSON.stringify({
     contractVersion: "1.3.0",
@@ -32,11 +40,11 @@ function encodeFrame(
     dpi: 300,
     canvasWidth: WIDTH,
     canvasHeight: HEIGHT,
-    activePresetId: "g-pen-ink",
-    activePreset: { id: "g-pen-ink", isEraser: false },
-    presets: [],
+    activePresetId,
+    activePreset: TEST_PRESETS.find((preset) => preset.id === activePresetId) ?? TEST_PRESETS[0],
+    presets: TEST_PRESETS,
     textures: [],
-    activeColor: { r: 0, g: 0, b: 0, a: 255 },
+    activeColor,
     secondaryColor: { r: 255, g: 255, b: 255, a: 255 },
     activeHsv: { h: 0, s: 0, v: 0 },
     gamutWarning: false,
@@ -103,9 +111,17 @@ class RecordingTransport implements NativeSessionTransport {
   private revision = 0;
   private generation = 0;
   private tip: { x: number; y: number } | null = null;
+  private activeColor: ColorRGBA;
+  private activePresetId = "g-pen-ink";
+
+  constructor(
+    initialActiveColor: ColorRGBA = { r: 0, g: 0, b: 0, a: 255 },
+  ) {
+    this.activeColor = { ...initialActiveColor };
+  }
 
   async bootstrap(): Promise<Uint8Array> {
-    return encodeFrame(0, 0, 0, null);
+    return encodeFrame(0, 0, 0, null, this.activeColor, this.activePresetId);
   }
 
   async execute(request: NativeSessionRequest): Promise<Uint8Array> {
@@ -123,6 +139,10 @@ class RecordingTransport implements NativeSessionTransport {
         if (last) this.tip = { x: last.x, y: last.y };
       } else if (operation.kind === "pointer_up" || operation.kind === "pointer_cancel") {
         this.tip = null;
+      } else if (operation.kind === "set_active_color") {
+        this.activeColor = { ...operation.color };
+      } else if (operation.kind === "select_preset") {
+        this.activePresetId = operation.presetId;
       } else if (operation.kind === "create_document" ||
         operation.kind === "close_document" ||
         operation.kind === "import_lumen") {
@@ -130,7 +150,14 @@ class RecordingTransport implements NativeSessionTransport {
       }
     }
 
-    return encodeFrame(this.revision, this.revision, this.generation, this.tip);
+    return encodeFrame(
+      this.revision,
+      this.revision,
+      this.generation,
+      this.tip,
+      this.activeColor,
+      this.activePresetId,
+    );
   }
 
   async importRasterRgba(): Promise<Uint8Array> {
@@ -151,6 +178,91 @@ class RecordingTransport implements NativeSessionTransport {
 }
 
 describe("NativeStudioBridgeAdapter", () => {
+  it("selects the eraser from the native preset catalog and restores the previous brush", async () => {
+    const transport = new RecordingTransport();
+    const session = new NativeEngineSessionClient(transport);
+    await session.bootstrap();
+    const bridge = new NativeStudioBridgeAdapter(session);
+
+    await bridge.setTool("eraser");
+
+    assert.equal(bridge.getSnapshot().activeTool, "eraser");
+    assert.equal(session.snapshot.activePreset.id, "precision-eraser");
+    assert.equal(session.snapshot.activePreset.isEraser, true);
+    assert.equal(transport.requests[0]?.operations[0]?.kind, "select_preset");
+    if (transport.requests[0]?.operations[0]?.kind === "select_preset") {
+      assert.equal(transport.requests[0].operations[0].presetId, "precision-eraser");
+    }
+
+    await bridge.setTool("brush");
+
+    assert.equal(bridge.getSnapshot().activeTool, "brush");
+    assert.equal(session.snapshot.activePreset.id, "g-pen-ink");
+    assert.equal(session.snapshot.activePreset.isEraser, false);
+    assert.equal(transport.requests[1]?.operations[0]?.kind, "select_preset");
+    if (transport.requests[1]?.operations[0]?.kind === "select_preset") {
+      assert.equal(transport.requests[1].operations[0].presetId, "g-pen-ink");
+    }
+  });
+
+  it("sends only Bézier control points and inversion state across native IPC", async () => {
+    const transport = new RecordingTransport();
+    const session = new NativeEngineSessionClient(transport);
+    await session.bootstrap();
+    const bridge = new NativeStudioBridgeAdapter(session);
+    const curve = new BezierLutCurve(
+      { x: 0.18, y: 0.08 },
+      { x: 0.82, y: 0.92 },
+      true,
+      true,
+    );
+
+    await bridge.updateActivePresetCurves({
+      pressureSizeCurve: curve,
+      velocitySizeCurve: curve,
+    });
+
+    const operation = transport.requests[0]?.operations[0];
+    assert.ok(operation);
+    assert.equal(operation.kind, "update_active_preset");
+    if (operation.kind === "update_active_preset") {
+      const patch = operation.patch as Record<string, unknown>;
+      for (const key of ["pressureSizeCurve", "velocitySizeCurve"]) {
+        const encodedCurve = patch[key] as Record<string, unknown>;
+        assert.deepEqual(Object.keys(encodedCurve).sort(), ["enabled", "inverted", "p1", "p2"]);
+        assert.equal(encodedCurve.inverted, true);
+        assert.deepEqual(encodedCurve.p1, { x: 0.18, y: 0.08 });
+      }
+    }
+  });
+
+  it("preserves the accepted primary-color alpha when setting a color through HSV", async () => {
+    const transport = new RecordingTransport({
+      r: 24,
+      g: 48,
+      b: 72,
+      a: 73,
+    });
+    const session = new NativeEngineSessionClient(transport);
+    await session.bootstrap();
+    const bridge = new NativeStudioBridgeAdapter(session);
+
+    await bridge.setColorHsv({ h: 210, s: 70, v: 80 });
+
+    const operation = transport.requests[0]?.operations[0];
+    assert.ok(operation);
+    assert.equal(operation.kind, "set_active_color");
+    if (operation.kind === "set_active_color") {
+      assert.deepEqual(operation.color, {
+        r: 61,
+        g: 133,
+        b: 204,
+        a: 73,
+      });
+    }
+    assert.equal(session.snapshot.activeColor.a, 73);
+  });
+
   it("requires a bootstrapped native session and preserves every pointer sample in protocol-sized batches", async () => {
     const transport = new RecordingTransport();
     const session = new NativeEngineSessionClient(transport);

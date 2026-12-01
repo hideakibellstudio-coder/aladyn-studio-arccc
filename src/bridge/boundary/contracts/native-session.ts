@@ -351,10 +351,45 @@ const VALID_PRESET_PATCH_KEYS = new Set([
   "spacingRatio", "stabilizer", "stabilizerEnabled", "roundness", "angleDeg",
   "followTrajectory", "pressureSize", "pressureOpacity", "textureId",
   "textureStrength", "wetMix", "isEraser", "pressureSizeCurve",
-  "pressureFlowCurve", "velocitySizeCurve", "velocityToFlow", "scatterCount",
+  "pressureFlowCurve", "velocitySizeCurve", "minVelocitySizeRatio", "velocityToFlow", "scatterCount",
   "scatterRadius", "endTaperMode", "endTaperLength", "pencilParams",
   "markerParams", "watercolorParams", "oilParams", "smudgeParams", "blurParams",
 ]);
+
+function validatePresetMaterialBlock(
+  value: unknown,
+  label: string,
+  ranges: readonly (readonly [string, number, number])[],
+  booleanFields: readonly string[] = [],
+): void {
+  if (value === undefined || value === null) return;
+  if (!isRecord(value)) fail("INVALID_PRESET_PATCH", label + " must be an object or null.");
+
+  const allowed = new Set([
+    ...ranges.map(([field]) => field),
+    ...booleanFields,
+  ]);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      fail("INVALID_PRESET_PATCH", label + " contains unsupported property " + key + ".");
+    }
+  }
+  for (const [field, minimum, maximum] of ranges) {
+    const raw = value[field];
+    if (raw !== undefined &&
+      (!isFiniteNumber(raw) || raw < minimum || raw > maximum)) {
+      fail(
+        "INVALID_PRESET_PATCH",
+        label + "." + field + " must be finite and in [" + minimum + "," + maximum + "].",
+      );
+    }
+  }
+  for (const field of booleanFields) {
+    if (value[field] !== undefined && typeof value[field] !== "boolean") {
+      fail("INVALID_PRESET_PATCH", label + "." + field + " must be boolean.");
+    }
+  }
+}
 
 function validatePresetPatch(value: unknown, label: string): void {
   if (!isRecord(value)) fail("INVALID_PRESET_PATCH", label + " must be an object.");
@@ -365,6 +400,42 @@ function validatePresetPatch(value: unknown, label: string): void {
       fail("INVALID_PRESET_PATCH", label + " contains unsupported preset property " + key + ".");
     }
   }
+  for (const field of ["minVelocitySizeRatio", "textureStrength"] as const) {
+    const raw = value[field];
+    if (raw !== undefined &&
+      (!isFiniteNumber(raw) || raw < 0 || raw > 1)) {
+      fail("INVALID_PRESET_PATCH", label + "." + field + " must be finite and in [0,1].");
+    }
+  }
+  validatePresetMaterialBlock(value.pencilParams, label + ".pencilParams", [
+    ["graphiteHardness", 0, 1],
+  ], ["tiltShadingEnabled"]);
+  validatePresetMaterialBlock(value.markerParams, label + ".markerParams", [
+    ["solventWetness", 0, 1],
+    ["edgeDarkening", 0, 1],
+  ]);
+  validatePresetMaterialBlock(value.watercolorParams, label + ".watercolorParams", [
+    ["waterLevel", 0, 1],
+    ["pigmentBleed", 0, 1],
+    ["fringeIntensity", 0, 1],
+    ["granulation", 0, 1],
+  ]);
+  validatePresetMaterialBlock(value.oilParams, label + ".oilParams", [
+    ["impastoDepth", 0, 1],
+    ["bristleGrooves", 0, 1],
+    ["specularBrilliance", 0, 1],
+    ["viscosity", 0, 1],
+    ["paintDepletion", 0, 1],
+  ]);
+  validatePresetMaterialBlock(value.smudgeParams, label + ".smudgeParams", [
+    ["mixRatio", 0, 1],
+    ["colorPickup", 0, 1],
+    ["smudgeStretch", 0, 1],
+  ]);
+  validatePresetMaterialBlock(value.blurParams, label + ".blurParams", [
+    ["blurRadius", 1, 5],
+    ["blurStrength", 0, 1],
+  ]);
 }
 
 function validateSelectionRect(value: unknown, label: string): void {

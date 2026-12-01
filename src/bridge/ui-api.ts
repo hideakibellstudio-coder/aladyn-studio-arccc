@@ -16,12 +16,19 @@ export {
 export {
   BEZIER_CURVE_PRESETS,
   BezierLutCurve,
+  VIEWPORT_ZOOM_MIN,
+  VIEWPORT_ZOOM_MAX,
+  clampViewportZoom,
+  calculateViewportFitZoom,
+  zoomViewportAtScreenPoint,
+  panViewportToCenterDocumentPoint,
+  panViewportToPlaceDocumentPointAtScreenPoint,
 } from "../engine/core/math";
 export {
   PressureCalibration,
   suggestCalibrationFromSamples,
   summarizePressures,
-} from "../engine/core/stroke";
+} from "../engine/core/stroke/pressure-calibration";
 export type {
   CurvePresetId,
   ViewportTransform,

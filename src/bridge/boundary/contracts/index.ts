@@ -8,12 +8,14 @@
 import {
   BEZIER_CURVE_PRESETS,
   BezierLutCurve,
+} from '../../../engine/core/math';
+import {
   BlendMode,
   ColorSpaceMode,
   ICCProfileId,
   PixelFormat,
   SymmetryMode,
-} from '../../../engine';
+} from '../../../engine/utils';
 import type {
   BrushPreset,
   DabInstance,

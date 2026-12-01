@@ -8,9 +8,10 @@
  */
 
 import { ColorRGBA, PixelFormat, Rect, clamp, unionRect } from '../../utils';
+import { TILE_SIZE } from '../../utils/tile-constants';
+export { TILE_SIZE } from '../../utils/tile-constants';
 import { CowBuffer } from '../../infrastructure';
 
-export const TILE_SIZE = 128;
 export const TILE_PIXEL_COUNT = TILE_SIZE * TILE_SIZE;
 export const TILE_BYTE_SIZE_RGBA8 = TILE_PIXEL_COUNT * 4; // 65,536 bytes (64 KiB)
 
