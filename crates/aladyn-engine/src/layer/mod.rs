@@ -553,12 +553,110 @@ impl LayerStackEngine {
             }
         }
 
-        if let Some(layer) = self.get_layer_by_uid_mut(uid) {
-            layer.parent_uid = parent_uid;
-            true
-        } else {
-            false
+        let Some(layer) = self.get_layer_by_uid_mut(uid) else {
+            return false;
+        };
+        layer.parent_uid = parent_uid;
+
+        if let Some(parent_uid) = parent_uid {
+            if let Some(parent) = self.get_layer_by_uid_mut(parent_uid) {
+                parent.collapsed = false;
+            }
         }
+
+        self.rebuild_hierarchical_order();
+        true
+    }
+
+    /// Rebuild the compositor stack as a deterministic depth-first traversal
+    /// of the hierarchy. Root and sibling order are preserved from the current
+    /// stack; every group's complete subtree remains contiguous.
+    fn rebuild_hierarchical_order(&mut self) {
+        fn append_subtree(
+            uid: u32,
+            children_by_parent: &HashMap<Option<u32>, Vec<u32>>,
+            group_uids: &HashSet<u32>,
+            visited: &mut HashSet<u32>,
+            ordered_uids: &mut Vec<u32>,
+        ) {
+            if !visited.insert(uid) {
+                return;
+            }
+            ordered_uids.push(uid);
+
+            if !group_uids.contains(&uid) {
+                return;
+            }
+
+            if let Some(children) = children_by_parent.get(&Some(uid)) {
+                for child_uid in children {
+                    append_subtree(
+                        *child_uid,
+                        children_by_parent,
+                        group_uids,
+                        visited,
+                        ordered_uids,
+                    );
+                }
+            }
+        }
+
+        let original_uids: Vec<u32> = self.layers.iter().map(|layer| layer.uid).collect();
+        let known_uids: HashSet<u32> = original_uids.iter().copied().collect();
+        let group_uids: HashSet<u32> = self
+            .layers
+            .iter()
+            .filter(|layer| layer.is_group())
+            .map(|layer| layer.uid)
+            .collect();
+        let mut children_by_parent: HashMap<Option<u32>, Vec<u32>> = HashMap::new();
+
+        // Scanning the current stack preserves z-order within every sibling set.
+        for layer in &self.layers {
+            let parent_uid = layer
+                .parent_uid
+                .filter(|parent_uid| known_uids.contains(parent_uid));
+            children_by_parent
+                .entry(parent_uid)
+                .or_default()
+                .push(layer.uid);
+        }
+
+        let mut visited = HashSet::with_capacity(self.layers.len());
+        let mut ordered_uids = Vec::with_capacity(self.layers.len());
+
+        if let Some(roots) = children_by_parent.get(&None) {
+            for root_uid in roots {
+                append_subtree(
+                    *root_uid,
+                    &children_by_parent,
+                    &group_uids,
+                    &mut visited,
+                    &mut ordered_uids,
+                );
+            }
+        }
+
+        // Preserve malformed/orphaned or cyclic legacy nodes deterministically
+        // rather than dropping document data during a structural operation.
+        for uid in original_uids {
+            append_subtree(
+                uid,
+                &children_by_parent,
+                &group_uids,
+                &mut visited,
+                &mut ordered_uids,
+            );
+        }
+
+        let mut nodes_by_uid: HashMap<u32, RasterLayerNode> = std::mem::take(&mut self.layers)
+            .into_iter()
+            .map(|layer| (layer.uid, layer))
+            .collect();
+        self.layers = ordered_uids
+            .into_iter()
+            .filter_map(|uid| nodes_by_uid.remove(&uid))
+            .collect();
     }
 
     pub fn set_layer_collapsed(&mut self, uid: u32, collapsed: bool) -> bool {
@@ -702,6 +800,7 @@ impl LayerStackEngine {
                 self.layers.insert(insert_pos + offset, node);
             }
 
+            self.rebuild_hierarchical_order();
             self.active_layer_uid = new_group_uid;
             Some(new_group_uid)
         }
@@ -739,24 +838,43 @@ impl LayerStackEngine {
         true
     }
 
+    /// Move a layer one position within its sibling set. Groups move with
+    /// their complete subtrees; a move never crosses a parent boundary.
     pub fn reorder_layer(&mut self, uid: u32, direction_up: bool) -> bool {
-        let idx = match self.layers.iter().position(|l| l.uid == uid) {
-            Some(i) => i,
-            None => return false,
+        let Some(layer) = self.layers.iter().find(|layer| layer.uid == uid) else {
+            return false;
         };
-        let target_idx = if direction_up {
-            if idx + 1 >= self.layers.len() {
-                return false;
-            }
-            idx + 1
+        let parent_uid = layer.parent_uid;
+        let siblings: Vec<u32> = self
+            .layers
+            .iter()
+            .filter(|candidate| candidate.parent_uid == parent_uid)
+            .map(|candidate| candidate.uid)
+            .collect();
+        let Some(sibling_idx) = siblings.iter().position(|sibling_uid| *sibling_uid == uid) else {
+            return false;
+        };
+
+        let target_sibling_idx = if direction_up {
+            sibling_idx + 1
+        } else if sibling_idx > 0 {
+            sibling_idx - 1
         } else {
-            if idx == 0 {
-                return false;
-            }
-            idx - 1
+            return false;
         };
-        let item = self.layers.remove(idx);
-        self.layers.insert(target_idx, item);
+        let Some(target_uid) = siblings.get(target_sibling_idx).copied() else {
+            return false;
+        };
+
+        let Some(current_idx) = self.layers.iter().position(|layer| layer.uid == uid) else {
+            return false;
+        };
+        let Some(target_idx) = self.layers.iter().position(|layer| layer.uid == target_uid) else {
+            return false;
+        };
+
+        self.layers.swap(current_idx, target_idx);
+        self.rebuild_hierarchical_order();
         true
     }
 
@@ -814,6 +932,7 @@ impl LayerStackEngine {
         if !self.layers.iter().any(|l| l.uid == self.active_layer_uid) {
             self.active_layer_uid = self.layers.last().map(|l| l.uid).unwrap_or(0);
         }
+        self.rebuild_hierarchical_order();
         true
     }
 
@@ -828,12 +947,38 @@ impl LayerStackEngine {
             Some(i) => i,
             None => return (false, None),
         };
-        if idx == 0 {
+        let top_layer = &self.layers[idx];
+        if top_layer.is_group() {
+            return (false, None);
+        }
+
+        let parent_uid = top_layer.parent_uid;
+        let siblings: Vec<u32> = self
+            .layers
+            .iter()
+            .filter(|layer| layer.parent_uid == parent_uid)
+            .map(|layer| layer.uid)
+            .collect();
+        let Some(sibling_idx) = siblings.iter().position(|sibling_uid| *sibling_uid == uid) else {
+            return (false, None);
+        };
+        if sibling_idx == 0 {
+            return (false, None);
+        }
+        let bottom_uid = siblings[sibling_idx - 1];
+        let Some(bottom_idx) = self.layers.iter().position(|layer| layer.uid == bottom_uid) else {
+            return (false, None);
+        };
+
+        // Merge only into the immediately preceding drawing sibling. This
+        // prevents a nested layer from merging into a parent group or across
+        // a group boundary.
+        if self.layers[bottom_idx].is_group() || bottom_idx + 1 != idx {
             return (false, None);
         }
 
         let top = self.layers.remove(idx);
-        let bottom = &mut self.layers[idx - 1];
+        let bottom = &mut self.layers[bottom_idx];
 
         let can_reuse_untouched_bottom_cow = bottom.visible && bottom.opacity >= 0.999;
         let mut next_grid = if can_reuse_untouched_bottom_cow {

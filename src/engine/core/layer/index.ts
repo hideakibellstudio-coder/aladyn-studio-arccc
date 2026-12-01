@@ -395,7 +395,60 @@ export class LayerStackEngine {
       }
     }
     layer.parentUid = parentUid ?? null;
+    if (parentUid !== null && parentUid !== undefined) {
+      const parent = this.getLayerByUid(parentUid);
+      if (parent) parent.collapsed = false;
+    }
+    this.rebuildHierarchicalOrder();
     return true;
+  }
+
+  /** Keep the flat compositor stack in the same depth-first order as the layer tree. */
+  private rebuildHierarchicalOrder(): void {
+    const originalUids = this._layers.map((layer) => layer.uid);
+    const knownUids = new Set(originalUids);
+    const groupUids = new Set(
+      this._layers.filter((layer) => layer.isGroup()).map((layer) => layer.uid),
+    );
+    const childrenByParent = new Map<number | null, number[]>();
+
+    // Scanning bottom-to-top preserves the current z-order for each sibling set.
+    for (const layer of this._layers) {
+      const parentUid =
+        layer.parentUid !== null && knownUids.has(layer.parentUid)
+          ? layer.parentUid
+          : null;
+      const children = childrenByParent.get(parentUid) ?? [];
+      children.push(layer.uid);
+      childrenByParent.set(parentUid, children);
+    }
+
+    const visited = new Set<number>();
+    const orderedUids: number[] = [];
+    const appendSubtree = (uid: number): void => {
+      if (visited.has(uid)) return;
+      visited.add(uid);
+      orderedUids.push(uid);
+
+      if (!groupUids.has(uid)) return;
+      for (const childUid of childrenByParent.get(uid) ?? []) {
+        appendSubtree(childUid);
+      }
+    };
+
+    for (const rootUid of childrenByParent.get(null) ?? []) {
+      appendSubtree(rootUid);
+    }
+
+    // Keep legacy orphaned/cyclic nodes deterministically instead of losing data.
+    for (const uid of originalUids) {
+      appendSubtree(uid);
+    }
+
+    const nodesByUid = new Map(this._layers.map((layer) => [layer.uid, layer]));
+    this._layers = orderedUids
+      .map((uid) => nodesByUid.get(uid))
+      .filter((layer): layer is RasterLayerNode => layer !== undefined);
   }
 
   public setLayerCollapsed(uid: number, collapsed: boolean): boolean {
@@ -590,6 +643,7 @@ export class LayerStackEngine {
     }
 
     this._layers.splice(idx + 1, 0, ...clonedLayers);
+    this.rebuildHierarchicalOrder();
     this._activeLayerUid = newGroupUid;
     return groupCopy;
   }
@@ -737,13 +791,29 @@ export class LayerStackEngine {
     return true;
   }
 
+  /** Move within the sibling set; a group always travels with its subtree. */
   public reorderLayer(uid: number, direction: 'up' | 'down'): boolean {
-    const idx = this._layers.findIndex((l) => l.uid === uid);
-    if (idx < 0) return false;
-    const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
-    if (targetIdx < 0 || targetIdx >= this._layers.length) return false;
-    const [item] = this._layers.splice(idx, 1);
-    this._layers.splice(targetIdx, 0, item);
+    const layer = this.getLayerByUid(uid);
+    if (!layer) return false;
+    const siblings = this._layers
+      .filter((candidate) => candidate.parentUid === layer.parentUid)
+      .map((candidate) => candidate.uid);
+    const siblingIndex = siblings.indexOf(uid);
+    if (siblingIndex < 0) return false;
+
+    const targetIndex = direction === 'up' ? siblingIndex + 1 : siblingIndex - 1;
+    const targetUid = siblings[targetIndex];
+    if (targetUid === undefined) return false;
+
+    const currentIndex = this._layers.findIndex((candidate) => candidate.uid === uid);
+    const targetLayerIndex = this._layers.findIndex((candidate) => candidate.uid === targetUid);
+    if (currentIndex < 0 || targetLayerIndex < 0) return false;
+
+    [this._layers[currentIndex], this._layers[targetLayerIndex]] = [
+      this._layers[targetLayerIndex],
+      this._layers[currentIndex],
+    ];
+    this.rebuildHierarchicalOrder();
     return true;
   }
 
@@ -760,9 +830,27 @@ export class LayerStackEngine {
     colorSpace: ColorSpaceMode
   ): { merged: boolean; dirtyRect: { x: number; y: number; width: number; height: number } | null } {
     const idx = this._layers.findIndex((l) => l.uid === uid);
-    if (idx <= 0) return { merged: false, dirtyRect: null };
+    if (idx < 0) return { merged: false, dirtyRect: null };
+    const topLayer = this._layers[idx];
+    if (topLayer.isGroup()) return { merged: false, dirtyRect: null };
+
+    const siblings = this._layers.filter(
+      (layer) => layer.parentUid === topLayer.parentUid,
+    );
+    const siblingIndex = siblings.findIndex((layer) => layer.uid === uid);
+    if (siblingIndex <= 0) return { merged: false, dirtyRect: null };
+    const bottomUid = siblings[siblingIndex - 1].uid;
+    const bottomIndex = this._layers.findIndex((layer) => layer.uid === bottomUid);
+    if (
+      bottomIndex < 0 ||
+      this._layers[bottomIndex].isGroup() ||
+      bottomIndex + 1 !== idx
+    ) {
+      return { merged: false, dirtyRect: null };
+    }
+
     const top = this._layers[idx];
-    const bottom = this._layers[idx - 1];
+    const bottom = this._layers[bottomIndex];
 
     const canReuseUntouchedBottomCow = bottom.visible && bottom.opacity >= 0.999;
     const nextGrid = canReuseUntouchedBottomCow
