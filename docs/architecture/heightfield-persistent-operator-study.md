@@ -94,7 +94,7 @@ H' = 1-(1-H)(1-D)
 
 Portanto, armazenamento em profundidade óptica e união probabilística produzem o mesmo campo normalizado. A diferença é a representação intermediária e o custo das conversões, não o resultado físico.
 
-No teste, a união probabilística levou aproximadamente 6,7 ms para 50 aplicações; a rota óptica explícita, incluindo ln_1p por depósito e reconstrução para altura, levou aproximadamente 107,4 ms nesse harness escalar. Isso é um custo deste protótipo e implementação, não uma afirmação sobre LUT, SIMD, GPU ou uma implementação de produção. A forma explícita pode ser útil para uma representação em profundidade, mas não deve ser tratada como uma regra de acumulação diferente.
+Na execução release validada, a união probabilística levou 9,557 ms para 50 aplicações; a rota óptica explícita, incluindo ln_1p por depósito e reconstrução para altura, levou 110,147 ms nesse harness escalar. Isso é um custo deste protótipo e implementação, não uma afirmação sobre LUT, SIMD, GPU ou uma implementação de produção. A forma explícita pode ser útil para uma representação em profundidade, mas não deve ser tratada como uma regra de acumulação diferente.
 
 ## 4. Fusão de strokes diferentes e invariantes
 
@@ -131,7 +131,7 @@ O protótipo desloca o campo por um vetor subpixel e distribui cada pixel de ori
 - clip_outside_canvas: descarta a fração que sai do documento;
 - clamp_to_edge: redireciona a fração fora do canvas para o pixel de borda.
 
-**Limitação de execução:** na primeira execução, o vetor testado foi insuficiente para deslocar pixels para fora do canvas; não houve perda de massa mensurável. O harness foi atualizado para um deslocamento maior, mas a execução do novo binário foi bloqueada pela política local de Controle de Aplicativo do Windows (OS error 4551). O código final passou em cargo check e cargo fmt --check, mas a medição desse segundo deslocamento ainda não foi executada. Portanto, este estudo não conclui quantitativamente a política correta de clipping para smudge.
+**Medição executada:** foi usado o campo top_edge de 84 px com deslocamento global dx = -100,25 px e dy = 0,375 px, suficiente para cruzar a borda esquerda. Com clip_outside_canvas, a massa caiu 2,618889%, o pico remanescente foi 0,690688 e o gradiente RMS foi 0,013039. Com clamp_to_edge, a massa integral foi preservada (delta abaixo da precisão exibida), mas o pico chegou a 22,619850 e o gradiente RMS a 0,047772. O clamp concentra contribuições deslocadas no pixel de borda e cria um pico artificial; preservar o integral, por si só, não torna essa política válida para altura. O clipping descarta explicitamente o material que sai do documento, portanto sua adequação depende de a borda representar uma fronteira aberta ou uma superfície física fechada. Nenhuma política foi aprovada para produção: este harness ainda é advecção global simplificada, não smudge localizado.
 
 O splatting aqui é uma sondagem de advecção global simplificada, não uma implementação do smudge real do Aladyn. Ainda faltam campo de velocidade localizado, pickup no ponto de contato, mistura com o material de destino e restrição à região afetada pelo gesto.
 
@@ -169,6 +169,7 @@ Isso sugere separar semanticamente erase (redução deliberada de volume) de smu
 5. Profundidade óptica corretamente convertida é matematicamente equivalente à união probabilística, com custo adicional de conversão neste protótipo.
 6. Difusão com fronteira no-flux reduz picos e gradientes preservando o integral.
 7. Borracha é uma operação subtrativa, não uma operação de redistribuição.
+8. No splatting global testado, clip_outside_canvas perde 2,618889% da massa; clamp_to_edge preserva o integral, mas gera um pico artificial de 22,619850. Portanto, clamp não é uma política aceitável de redistribuição de altura sem um tratamento físico específico da fronteira.
 
 ### O que continua sem decisão
 
@@ -198,12 +199,11 @@ A validação deve cobrir strokes sobrepostos, cruzamentos, camadas diferentes, 
 
 ## 8. Validação da execução
 
-- cargo fmt --manifest-path crates/aladyn-engine/Cargo.toml -- --check: passou.
-- Uma execução release da matriz produziu dez cargas reais, resultados de deposição e fusão; o processo chegou ao teste de redistribuição.
-- Os invariantes de ordem e associatividade passaram para as formulações válidas; a tentativa inicial de misturar altura normalizada com incremento óptico bruto falhou e foi substituída por conversão dimensional correta.
-- A difusão e o teste da borracha completaram.
-- O deslocamento inicial de splatting não atravessou a borda e, portanto, não provou clipping.
-- O código foi atualizado para deslocamento maior e igualdade explícita entre profundidade óptica e união probabilística.
+- cargo fmt --manifest-path crates/aladyn-engine/Cargo.toml -- --check: passou na etapa de implementação; o documento atualizado não altera código Rust.
 - cargo check --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_persistent_operator_study: passou.
-- A tentativa de executar o binário release recompilado foi bloqueada pelo Controle de Aplicativo local do Windows (OS error 4551); não houve tentativa de contornar a política.
+- Em 2026-12-01, o executável release foi iniciado diretamente e terminou com exit code 0 em 5,59 s. As dez cargas reais, a matriz de deposição, a fusão, a redistribuição, a difusão e a borracha completaram.
+- As verificações de comutatividade e associatividade passaram para as formulações válidas. A equivalência entre profundidade óptica e união probabilística teve delta máximo de 0,000000119 em f32.
+- O splatting com dx = -100,25 px e dy = 0,375 px cruzou efetivamente a borda: clip_outside_canvas perdeu 2,618889% da massa; clamp_to_edge preservou a massa, mas alcançou pico 22,619850. O resultado agora está medido, substituindo a pendência da execução anterior.
+- A difusão no-flux preservou o integral nas 1, 5 e 20 iterações; a borracha removeu 4,642336% da massa na faixa de 41 px.
+- Na primeira tentativa, o Controle de Aplicativo do Windows havia bloqueado o binário (eventos Code Integrity 3077/3033, OS error 4551). Após a alteração de configuração feita pelo usuário, a mesma versão do executável rodou sem bloqueio. Nenhuma política foi contornada por automação.
 - Nenhuma dependência foi adicionada e nenhum caminho de produção foi alterado.
