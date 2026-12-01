@@ -129,6 +129,7 @@ export interface TranslationDictionary {
     readonly secondaryColor: string;
     readonly swapColors: string;
     readonly swatches: string;
+    readonly colorHistory: string;
     readonly iccProfile: string;
     readonly gamutWarning: string;
     readonly gamutSafe: string;
@@ -143,6 +144,19 @@ export interface TranslationDictionary {
     readonly toolEyedropper: string;
     readonly toolSelection: string;
     readonly toolPan: string;
+    readonly toolRotate: string;
+    readonly toolbarControls: string;
+    readonly toolbarCollapse: string;
+    readonly toolbarMove: string;
+    readonly toolbarMoveHelp: string;
+    readonly toolbarCenter: string;
+    readonly fillTolerance: string;
+    readonly fillToleranceHint: string;
+    readonly selectionExpandAmount: string;
+    readonly selectionExpand: string;
+    readonly selectionContract: string;
+    readonly toolbarActionFailed: string;
+    readonly toolbarDismissError: string;
     readonly presetsLabel: string;
     readonly size: string;
     readonly opacity: string;
@@ -391,9 +405,10 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       secondaryColor: 'Cor Secundária',
       swapColors: 'Alternar Cores (X)',
       swatches: 'Paleta Rápida',
+      colorHistory: 'Histórico',
       iccProfile: 'Perfil de Cor ICC',
-      gamutWarning: 'Fora do Gamut ICC',
-      gamutSafe: 'Gamut ICC Seguro',
+      gamutWarning: 'Alerta heurístico: cor pode exceder limites do perfil',
+      gamutSafe: 'Sem alerta heurístico; não é validação ICC',
       compositingSpace: 'Espaço de Mistura',
 
       brushTitle: 'Pincéis & Ferramentas',
@@ -404,7 +419,20 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       toolFill: 'Balde de Tinta (G)',
       toolEyedropper: 'Conta-Gotas (I)',
       toolSelection: 'Seleção Retangular (M)',
-      toolPan: 'Mover Tela (Espaço)',
+      toolPan: 'Mover Tela (H · Espaço)',
+      toolRotate: 'Rotacionar Vista (R)',
+      toolbarControls: 'Controles avançados da barra',
+      toolbarCollapse: 'Ocultar controles avançados',
+      toolbarMove: 'Mover barra flutuante',
+      toolbarMoveHelp: 'Arraste para mover · setas para ajustar · Shift amplia o passo',
+      toolbarCenter: 'Centralizar barra (Home ou duplo clique)',
+      fillTolerance: 'Tolerância do preenchimento',
+      fillToleranceHint: 'Valores baixos preservam diferenças de cor; valores altos incluem tons mais próximos.',
+      selectionExpandAmount: 'Deslocamento da seleção',
+      selectionExpand: 'Expandir',
+      selectionContract: 'Contrair',
+      toolbarActionFailed: 'Não foi possível concluir o comando.',
+      toolbarDismissError: 'Dispensar aviso',
       presetsLabel: 'Pincéis Predefinidos',
       size: 'Tamanho',
       opacity: 'Opacidade',
@@ -651,9 +679,10 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       secondaryColor: 'Secondary Color',
       swapColors: 'Swap Colors (X)',
       swatches: 'Quick Swatches',
+      colorHistory: 'Recent',
       iccProfile: 'ICC Color Profile',
-      gamutWarning: 'Out of Safe ICC Gamut',
-      gamutSafe: 'Within ICC Safe Gamut',
+      gamutWarning: 'Heuristic alert: color may exceed profile thresholds',
+      gamutSafe: 'No heuristic alert; not ICC gamut validation',
       compositingSpace: 'Compositing Space',
 
       brushTitle: 'Brushes & Tools',
@@ -664,7 +693,20 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       toolFill: 'Flood Fill (G)',
       toolEyedropper: 'Eyedropper (I)',
       toolSelection: 'Rect Selection (M)',
-      toolPan: 'Pan Canvas (Space)',
+      toolPan: 'Pan Canvas (H · Space)',
+      toolRotate: 'Rotate View (R)',
+      toolbarControls: 'Advanced toolbar controls',
+      toolbarCollapse: 'Hide advanced controls',
+      toolbarMove: 'Move floating toolbar',
+      toolbarMoveHelp: 'Drag to move · arrow keys to adjust · Shift increases the step',
+      toolbarCenter: 'Center toolbar (Home or double-click)',
+      fillTolerance: 'Fill tolerance',
+      fillToleranceHint: 'Lower values preserve subtle color differences; higher values include more similar tones.',
+      selectionExpandAmount: 'Selection offset',
+      selectionExpand: 'Expand',
+      selectionContract: 'Contract',
+      toolbarActionFailed: 'The command could not be completed.',
+      toolbarDismissError: 'Dismiss warning',
       presetsLabel: 'Brush Presets',
       size: 'Size',
       opacity: 'Opacity',
@@ -911,9 +953,10 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       secondaryColor: 'Color Secundario',
       swapColors: 'Alternar Colores (X)',
       swatches: 'Muestras Rápidas',
+      colorHistory: 'Historial',
       iccProfile: 'Perfil de Color ICC',
-      gamutWarning: 'Fuera de Gamut ICC',
-      gamutSafe: 'Dentro de Gamut ICC',
+      gamutWarning: 'Alerta heurística: el color puede superar los límites del perfil',
+      gamutSafe: 'Sin alerta heurística; no es una validación ICC',
       compositingSpace: 'Espacio de Mezcla',
 
       brushTitle: 'Pinceles y Herramientas',
@@ -924,7 +967,20 @@ export const TRANSLATIONS: Record<LocaleId, TranslationDictionary> = {
       toolFill: 'Cubo de Pintura (G)',
       toolEyedropper: 'Cuentagotas (I)',
       toolSelection: 'Selección Rectangular (M)',
-      toolPan: 'Mover Lienzo (Espacio)',
+      toolPan: 'Mover Lienzo (H · Espacio)',
+      toolRotate: 'Rotar Vista (R)',
+      toolbarControls: 'Controles avanzados de la barra',
+      toolbarCollapse: 'Ocultar controles avanzados',
+      toolbarMove: 'Mover barra flotante',
+      toolbarMoveHelp: 'Arrastra para mover · flechas para ajustar · Shift amplía el paso',
+      toolbarCenter: 'Centrar barra (Home o doble clic)',
+      fillTolerance: 'Tolerancia de relleno',
+      fillToleranceHint: 'Los valores bajos respetan diferencias de color; los altos incluyen tonos más similares.',
+      selectionExpandAmount: 'Desplazamiento de selección',
+      selectionExpand: 'Expandir',
+      selectionContract: 'Contraer',
+      toolbarActionFailed: 'No se pudo completar el comando.',
+      toolbarDismissError: 'Descartar aviso',
       presetsLabel: 'Ajustes de Pincel',
       size: 'Tamaño',
       opacity: 'Opacidad',

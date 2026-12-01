@@ -7,10 +7,10 @@
  *   1. Row 1: `BrushDropdown` (Preset Selector) + `btn_adv` (26x26px Gear button for Advanced Brush Studio)
  *   2. Row 2: Live `StrokePreview` canvas (48px tall sinusoidal S-curve preview over checkerboard)
  *   3. Row 3: `QuickSlidersSection` (`PARÂMETROS RÁPIDOS`) using `CompactSlider` (`[-] [Tam: 24px] [+]`)
- *   4. Curated Brush Presets Grid & Expandable Advanced Brush Studio (`CompactSlider` dynamics)
+ *   4. Scrollable categorized preset library & Advanced Brush Studio (`CompactSlider` dynamics)
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Brush,
   ChevronDown,
@@ -20,6 +20,7 @@ import {
   Pipette,
   Settings,
   SquareDashedMousePointer,
+  RotateCw,
 } from 'lucide-react';
 import {
   ActiveToolId,
@@ -30,6 +31,7 @@ import { FloatingPanelGeometry, FloatingPanelId, StudioThemeTokens } from '../..
 import { TranslationDictionary } from '../../../utils/i18n';
 import { FloatingPanelFrame } from '../floating-panel-frame';
 import { CompactSlider } from '../compact-slider';
+import { useBrushPresetEditor } from './use-brush-preset-editor';
 
 interface BrushPanelProps {
   snapshot: StudioStateSnapshot;
@@ -54,9 +56,59 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
   onToggleAdvanced,
   onOpenBrushStudio,
 }) => {
-  const { activeTool, activePreset, presets, textures, activeColor } = snapshot;
+  const { activeTool, presets, activeColor } = snapshot;
+  const brushEditor = useBrushPresetEditor(snapshot.activePreset, bridge);
+  const {
+    activePreset,
+    commitError,
+    previewPresetPatch,
+    commitPresetDraft,
+    flushPresetDraft,
+    updatePreset,
+    selectPreset,
+    setTool,
+  } = brushEditor;
   const [presetPopupOpen, setPresetPopupOpen] = useState<boolean>(false);
+  const presetPopupId = useId();
+  const presetSelectorRef = useRef<HTMLDivElement | null>(null);
+  const presetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const strokePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isStrokeTool = activeTool === 'brush' || activeTool === 'eraser';
+
+  useEffect(() => {
+    if (!presetPopupOpen) return;
+
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (
+        presetSelectorRef.current &&
+        !presetSelectorRef.current.contains(event.target as Node)
+      ) {
+        setPresetPopupOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setPresetPopupOpen(false);
+      presetTriggerRef.current?.focus();
+    };
+
+    window.addEventListener('pointerdown', closeOnOutsidePointer, true);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [presetPopupOpen]);
+
+  const handleOpenBrushStudio = async () => {
+    setPresetPopupOpen(false);
+    // The dock panel and the Studio own separate optimistic draft hooks.
+    // Acknowledge every quick edit before the Studio reads its accepted base.
+    if (!await flushPresetDraft()) return;
+    if (onOpenBrushStudio) onOpenBrushStudio();
+    else onToggleAdvanced('brush');
+  };
 
   const tools: { id: ActiveToolId; label: string; icon: React.ReactNode }[] = [
     { id: 'brush', label: t.panels.toolBrush, icon: <Brush className="w-3.5 h-3.5" /> },
@@ -65,6 +117,7 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
     { id: 'eyedropper', label: t.panels.toolEyedropper, icon: <Pipette className="w-3.5 h-3.5" /> },
     { id: 'selection', label: t.panels.toolSelection, icon: <SquareDashedMousePointer className="w-3.5 h-3.5" /> },
     { id: 'pan', label: t.panels.toolPan, icon: <Hand className="w-3.5 h-3.5" /> },
+    { id: 'rotate', label: t.panels.toolRotate, icon: <RotateCw className="w-3.5 h-3.5" /> },
   ];
 
   // Render live sinusoidal S-curve StrokePreview (ported from Lumenia V2 `stroke_preview.py`)
@@ -100,6 +153,48 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
     const gCol = activeTool === 'eraser' ? 255 : activeColor.g;
     const bCol = activeTool === 'eraser' ? 255 : activeColor.b;
 
+    // Geometry-only thumbnail for oil. Actual deposition and material response
+    // are produced by the Rust swept renderer, never by this UI canvas.
+    if (activePreset.oilParams != null) {
+      const lineWidth = Math.max(1.0, previewSize * Math.max(0.2, activePreset.roundness));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.02, Math.min(1.0, activePreset.opacity * activePreset.flow));
+      ctx.strokeStyle = 'rgb(' + rCol + ', ' + gCol + ', ' + bCol + ')';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(margin, h * 0.5);
+      ctx.bezierCurveTo(
+        margin + usableW * 0.28,
+        h * 0.5 + amp * 0.78,
+        margin + usableW * 0.68,
+        h * 0.5 - amp * 0.78,
+        w - margin,
+        h * 0.5,
+      );
+      ctx.stroke();
+
+      const grooveCount = Math.round((activePreset.oilParams?.bristleGrooves ?? 0.55) * 6);
+      ctx.lineWidth = Math.max(0.5, lineWidth * 0.04);
+      ctx.globalAlpha *= 0.2;
+      for (let groove = 1; groove <= grooveCount; groove++) {
+        const offset = (groove - (grooveCount + 1) * 0.5) * Math.max(0.8, lineWidth * 0.1);
+        ctx.beginPath();
+        ctx.moveTo(margin, h * 0.5 + offset);
+        ctx.bezierCurveTo(
+          margin + usableW * 0.28,
+          h * 0.5 + amp * 0.78 + offset,
+          margin + usableW * 0.68,
+          h * 0.5 - amp * 0.78 + offset,
+          w - margin,
+          h * 0.5 + offset,
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
     for (let xPos = margin; xPos <= w - margin; xPos += stepPx) {
       const tNorm = (xPos - margin) / usableW;
       const yPos = h * 0.5 + Math.sin(tNorm * Math.PI * 2) * amp * 0.65;
@@ -129,6 +224,8 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
     activePreset.flow,
     activePreset.hardness,
     activePreset.spacingRatio,
+    activePreset.roundness,
+    activePreset.oilParams?.bristleGrooves,
     activePreset.pressureSize,
     activePreset.pressureOpacity,
     activeColor.r,
@@ -151,6 +248,8 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
         {/* Left: ToolSelectionColumn (42px wide vertical strip with comfortable breathing room) */}
         <div
           data-testid="tool-selection-column"
+          role="group"
+          aria-label={t.panels.toolsLabel}
           className={`w-[42px] shrink-0 py-2 px-1.5 rounded-[8px] bg-black/25 border ${theme.borderSolid} flex flex-col items-center gap-1.5`}
         >
           {tools.map((tool) => {
@@ -161,7 +260,8 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
                 type="button"
                 title={tool.label}
                 aria-label={tool.label}
-                onClick={() => bridge.setTool(tool.id)}
+                aria-pressed={isActive}
+                onClick={() => { void setTool(tool.id); }}
                 className={`w-[28px] h-[28px] rounded-[6px] flex items-center justify-center border transition-colors ${
                   isActive
                     ? `${theme.accentBg} text-white border-transparent shadow-sm`
@@ -177,15 +277,21 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
         {/* Vertical Divider */}
         <div className={`w-[1px] ${theme.surfaceSubtle} border-l ${theme.borderSolid} shrink-0`} />
 
-        {/* Right: BrushDropdown + Gear Button + StrokePreview + QuickSlidersSection */}
+        {/* Right: settings are contextual to the active tool. */}
         <div className="flex-1 min-w-0 flex flex-col gap-2">
+          {isStrokeTool ? (
+            <>
           {/* Row 1: BrushDropdown + Advanced Gear Button (26x26px) */}
-          <div className="relative flex items-center gap-1">
+          <div ref={presetSelectorRef} className="relative flex items-center gap-1">
             <button
+              ref={presetTriggerRef}
               type="button"
               data-testid="brush-preset-dropdown-btn"
               onClick={() => setPresetPopupOpen((v) => !v)}
               title={`${t.panels.presetsLabel}: ${activePreset.defaultName}`}
+              aria-haspopup="true"
+              aria-controls={presetPopupId}
+              aria-expanded={presetPopupOpen}
               className={`flex-1 h-[26px] px-2 rounded-[4px] border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} hover:border-amber-400 text-[11px] font-bold flex items-center justify-between min-w-0 transition-colors`}
             >
               <span className="truncate">{activePreset.defaultName}</span>
@@ -195,7 +301,7 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
             <button
               type="button"
               data-testid="brush-advanced-gear-btn"
-              onClick={() => (onOpenBrushStudio ? onOpenBrushStudio() : onToggleAdvanced('brush'))}
+              onClick={() => { void handleOpenBrushStudio(); }}
               title="Estúdio de Pincel (Opções Avançadas)"
               aria-label="Estúdio de Pincel"
               className={`w-[26px] h-[26px] shrink-0 rounded-[4px] flex items-center justify-center border transition-colors ${theme.surfaceSubtle} ${theme.borderSolid} ${theme.textSecondary} hover:border-amber-400 hover:${theme.textPrimary}`}
@@ -203,35 +309,62 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
               <Settings className="w-3.5 h-3.5" />
             </button>
 
-            {/* Popover 3-Column Grid of Brush Presets when Dropdown is clicked */}
+            {/* Single preset library; avoids duplicating the same catalog below the quick controls. */}
             {presetPopupOpen && (
               <div
+                id={presetPopupId}
                 data-testid="brush-preset-popup"
+                role="group"
+                aria-label={t.panels.presetsLabel}
                 className={`absolute left-0 right-0 top-full mt-1 p-2 rounded-[8px] border ${theme.borderSolid} ${theme.panelBg} shadow-2xl z-40 space-y-1.5`}
               >
-                <div className={`text-[9px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                  {t.panels.presetsLabel}
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[9px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                    Biblioteca de presets
+                  </span>
+                  <span className={`text-[9px] font-mono tabular-nums ${theme.textMuted}`}>
+                    {presets.length}
+                  </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="max-h-[220px] overflow-y-auto space-y-1 pr-0.5">
                   {presets.map((preset) => {
                     const isSelected = preset.id === activePreset.id;
+                    const categoryLabel = {
+                      sketch: 'ESBOÇO',
+                      ink: 'TINTA',
+                      paint: 'PINTURA',
+                      airbrush: 'AERÓGRAFO',
+                      eraser: 'BORRACHA',
+                      pixel: 'PIXEL',
+                    }[preset.category];
+
                     return (
                       <button
                         key={preset.id}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() => {
-                          bridge.selectPreset(preset.id);
-                          setPresetPopupOpen(false);
+                          void selectPreset(preset.id).then((selected) => {
+                            if (selected) setPresetPopupOpen(false);
+                          });
                         }}
-                        className={`p-1.5 rounded-[5px] border text-center flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                        className={`w-full min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-[5px] border text-left transition-colors ${
                           isSelected
-                            ? `${theme.accentBg} text-white border-transparent font-bold`
+                            ? `${theme.accentBg} text-white border-transparent font-semibold`
                             : `${theme.surfaceSubtle} ${theme.textSecondary} ${theme.borderSolid} hover:${theme.textPrimary}`
                         }`}
                       >
-                        <Brush className="w-3.5 h-3.5" />
-                        <span className="text-[9px] leading-tight truncate w-full">
-                          {preset.defaultName}
+                        <Brush className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        <span className="min-w-0 flex-1 flex flex-col">
+                          <span className="text-[10px] leading-tight truncate">
+                            {preset.defaultName}
+                          </span>
+                          <span className="text-[8px] leading-tight opacity-65">
+                            {categoryLabel}
+                          </span>
+                        </span>
+                        <span className="text-[9px] font-mono tabular-nums shrink-0 opacity-75">
+                          {preset.sizePx}px
                         </span>
                       </button>
                     );
@@ -250,6 +383,8 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
               width={210}
               height={48}
               data-testid="brush-stroke-preview-canvas"
+              aria-label="Prévia simulada local do preset; não é uma rasterização do motor"
+              title="Prévia simulada local do preset"
               className="w-full h-full block"
             />
           </div>
@@ -269,24 +404,43 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
               ariaLabel={t.panels.size}
               testId="quick-slider-size"
               theme={theme}
-              onChange={(sizePx) => bridge.updateActivePreset({ sizePx })}
+              onChange={(sizePx) => previewPresetPatch({ sizePx })}
+              onChangeComplete={() => { void commitPresetDraft(); }}
             />
 
             <CompactSlider
               prefix="Opac:"
               value={Math.round(activePreset.opacity * 100)}
-              min={1}
+              min={0}
               max={100}
               unit="%"
               ariaLabel={t.panels.opacity}
               testId="quick-slider-opacity"
               theme={theme}
-              onChange={(pct) => bridge.updateActivePreset({ opacity: pct / 100 })}
+              onChange={(pct) => previewPresetPatch({ opacity: pct / 100 })}
+              onChangeComplete={() => { void commitPresetDraft(); }}
             />
 
+            <div className="flex items-center justify-between gap-2">
+              <span className={`text-[9px] font-medium ${theme.textMuted}`}>
+                {t.panels.stabilizer}
+              </span>
+              <button
+                type="button"
+                aria-pressed={!!activePreset.stabilizerEnabled}
+                onClick={() => {
+                  void updatePreset({
+                    stabilizerEnabled: !activePreset.stabilizerEnabled,
+                  });
+                }}
+                className={`px-1.5 py-0.5 rounded-[4px] border text-[9px] font-semibold transition-colors ${activePreset.stabilizerEnabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : `${theme.surfaceSubtle} ${theme.borderSolid} ${theme.textMuted}`}`}
+              >
+                {activePreset.stabilizerEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
             <CompactSlider
-              prefix="Estabilizador:"
-              value={Math.round((activePreset.stabilizer ?? 0.20) * 100)}
+              prefix="Força:"
+              value={activePreset.stabilizerEnabled ? Math.round((activePreset.stabilizer ?? 0.20) * 100) : 0}
               min={0}
               max={95}
               unit="%"
@@ -294,11 +448,12 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
               testId="quick-slider-stabilizer"
               theme={theme}
               onChange={(pct) =>
-                bridge.updateActivePreset({
+                previewPresetPatch({
                   stabilizer: pct / 100,
                   stabilizerEnabled: true,
                 })
               }
+              onChangeComplete={() => { void commitPresetDraft(); }}
             />
 
             <div className="flex items-center justify-between text-[10px] pt-0.5">
@@ -311,7 +466,7 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
                     <button
                       key={m}
                       type="button"
-                      onClick={() => bridge.updateActivePreset({ endTaperMode: m })}
+                      onClick={() => { void updatePreset({ endTaperMode: m }); }}
                       className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border transition-colors ${
                         isCur
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
@@ -333,34 +488,39 @@ export const BrushPanel: React.FC<BrushPanelProps> = ({
             </div>
           </div>
 
-          {/* Direct Curated Preset Chips */}
-          <div>
-            <div className={`text-[9px] font-bold uppercase tracking-wider ${theme.textMuted} mb-1`}>
-              {t.panels.presetsLabel}
+            </>
+          ) : (
+            <div
+              data-testid="tool-context-panel"
+              className={`flex-1 min-h-[120px] p-3 rounded-[8px] border ${theme.borderSolid} ${theme.surfaceSubtle} flex flex-col gap-2`}
+            >
+              <div className={`text-[9px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                Ferramenta ativa
+              </div>
+              <div className={`text-xs font-semibold ${theme.textPrimary}`}>
+                {tools.find((tool) => tool.id === activeTool)?.label}
+              </div>
+              <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>
+                {activeTool === 'fill'
+                  ? 'Preenche áreas contíguas usando a cor principal. Ajuste a tolerância nos controles avançados da barra flutuante.'
+                  : activeTool === 'eyedropper'
+                  ? 'Captura a cor composta no ponto selecionado e retorna automaticamente ao pincel.'
+                  : activeTool === 'selection'
+                  ? 'Cria e modifica uma seleção retangular no documento.'
+                  : activeTool === 'pan'
+                  ? 'Arraste no canvas para navegar pelo documento sem alterar os pixels. Espaço + arrasto também ativa a navegação temporária.'
+                  : 'Arraste ao redor do centro do viewport para girar a visualização. A rotação não modifica os pixels do documento.'}
+              </p>
+              <div className={`pt-2 border-t ${theme.borderSolid} text-[10px] ${theme.textMuted}`}>
+                Os parâmetros do preset ficam preservados e reaparecem ao selecionar Pincel ou Borracha.
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-1">
-              {presets.map((preset) => {
-                const isSelected = preset.id === activePreset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => bridge.selectPreset(preset.id)}
-                    className={`flex items-center justify-between px-2 py-1 rounded-[4px] text-left border transition-colors ${
-                      isSelected
-                        ? `${theme.accentBorder} ${theme.surfaceSubtle} ${theme.textPrimary} ring-1 ring-blue-500/40 font-semibold`
-                        : `${theme.surfaceSubtle} ${theme.textSecondary} ${theme.borderSolid} hover:${theme.textPrimary}`
-                    }`}
-                  >
-                    <span className="text-[10px] truncate">{preset.defaultName}</span>
-                    <span className={`text-[9px] font-mono ${theme.textMuted} ml-1 shrink-0`}>
-                      {preset.sizePx}
-                    </span>
-                  </button>
-                );
-              })}
+          )}
+          {commitError && (
+            <div role="alert" aria-live="assertive" className="text-[10px] leading-relaxed text-rose-300">
+              Não foi possível concluir a operação: {commitError}
             </div>
-          </div>
+          )}
         </div>
       </div>
     </FloatingPanelFrame>

@@ -40,58 +40,101 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
   bridge,
   onClose,
 }) => {
+  const makeCurve = (
+    curve: BezierLutCurve | undefined,
+    enabledFallback: boolean,
+  ) => new BezierLutCurve(
+    curve?.p1 ?? { x: 0.33, y: 0.33 },
+    curve?.p2 ?? { x: 0.66, y: 0.66 },
+    curve?.enabled ?? enabledFallback,
+    curve?.inverted ?? false,
+  );
+
   const [activeCurveType, setActiveCurveType] = useState<CurveTargetType>('pressure_size');
-
-  // Curve instances held per type
-  const [sizeCurve, setSizeCurve] = useState<BezierLutCurve>(() => {
-    return snapshot.activePreset.pressureSizeCurve ?? new BezierLutCurve({ x: 0.33, y: 0.33 }, { x: 0.66, y: 0.66 }, true);
-  });
-  const [flowCurve, setFlowCurve] = useState<BezierLutCurve>(() => {
-    return snapshot.activePreset.pressureFlowCurve ?? new BezierLutCurve({ x: 0.33, y: 0.33 }, { x: 0.66, y: 0.66 }, true);
-  });
-  const [velocityCurve, setVelocityCurve] = useState<BezierLutCurve>(() => {
-    return snapshot.activePreset.velocitySizeCurve ?? new BezierLutCurve({ x: 0.33, y: 0.33 }, { x: 0.66, y: 0.66 }, false);
-  });
-
+  const [sizeCurve, setSizeCurve] = useState<BezierLutCurve>(() =>
+    makeCurve(snapshot.activePreset.pressureSizeCurve, true));
+  const [flowCurve, setFlowCurve] = useState<BezierLutCurve>(() =>
+    makeCurve(snapshot.activePreset.pressureFlowCurve, true));
+  const [velocityCurve, setVelocityCurve] = useState<BezierLutCurve>(() =>
+    makeCurve(snapshot.activePreset.velocitySizeCurve, false));
   const [draggingHandle, setDraggingHandle] = useState<1 | 2 | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSynced, setIsSynced] = useState(true);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const draggingCurveTypeRef = useRef<CurveTargetType | null>(null);
+  const curveDraftsRef = useRef({
+    pressure_size: sizeCurve,
+    pressure_flow: flowCurve,
+    velocity_size: velocityCurve,
+  });
 
-  // Synchronize when dialog opens or active preset changes
+  // Rehydrate every curve on each preset change. Missing curves get their own
+  // documented defaults; never retain the previous preset's handles by accident.
   useEffect(() => {
-    if (isOpen) {
-      if (snapshot.activePreset.pressureSizeCurve) {
-        setSizeCurve(snapshot.activePreset.pressureSizeCurve);
-      }
-      if (snapshot.activePreset.pressureFlowCurve) {
-        setFlowCurve(snapshot.activePreset.pressureFlowCurve);
-      }
-      if (snapshot.activePreset.velocitySizeCurve) {
-        setVelocityCurve(snapshot.activePreset.velocitySizeCurve);
-      }
-    }
+    if (!isOpen) return;
+    const next = {
+      pressure_size: makeCurve(snapshot.activePreset.pressureSizeCurve, true),
+      pressure_flow: makeCurve(snapshot.activePreset.pressureFlowCurve, true),
+      velocity_size: makeCurve(snapshot.activePreset.velocitySizeCurve, false),
+    };
+    curveDraftsRef.current = next;
+    setSizeCurve(next.pressure_size);
+    setFlowCurve(next.pressure_flow);
+    setVelocityCurve(next.velocity_size);
+    setSaveError(null);
+    setIsSynced(true);
   }, [isOpen, snapshot.activePresetId]);
 
-  const currentCurve =
-    activeCurveType === 'pressure_size'
-      ? sizeCurve
-      : activeCurveType === 'pressure_flow'
-      ? flowCurve
-      : velocityCurve;
+  const currentCurve = curveDraftsRef.current[activeCurveType];
 
-  const setCurrentCurve = (updated: BezierLutCurve) => {
-    if (activeCurveType === 'pressure_size') {
-      setSizeCurve(updated);
-      bridge.updateActivePresetCurves({ pressureSizeCurve: updated });
-    } else if (activeCurveType === 'pressure_flow') {
-      setFlowCurve(updated);
-      bridge.updateActivePresetCurves({ pressureFlowCurve: updated });
-    } else {
-      setVelocityCurve(updated);
-      bridge.updateActivePresetCurves({ velocitySizeCurve: updated });
+  const setCurrentCurve = (
+    updated: BezierLutCurve,
+    curveType: CurveTargetType = activeCurveType,
+  ) => {
+    curveDraftsRef.current[curveType] = updated;
+    if (curveType === 'pressure_size') setSizeCurve(updated);
+    else if (curveType === 'pressure_flow') setFlowCurve(updated);
+    else setVelocityCurve(updated);
+    setIsSynced(false);
+    setSaveError(null);
+  };
+
+  const persistCurve = async (
+    curveType: CurveTargetType,
+    curve: BezierLutCurve,
+  ): Promise<boolean> => {
+    setIsSaving(true);
+    setSaveError(null);
+    setIsSynced(false);
+    const patch = curveType === 'pressure_size'
+      ? { pressureSizeCurve: curve }
+      : curveType === 'pressure_flow'
+      ? { pressureFlowCurve: curve }
+      : { velocitySizeCurve: curve };
+
+    try {
+      await bridge.updateActivePresetCurves(patch);
+      setIsSynced(true);
+      return true;
+    } catch (error) {
+      setSaveError(
+        error instanceof Error && error.message.trim()
+          ? error.message
+          : 'Não foi possível confirmar esta curva no motor nativo.',
+      );
+      return false;
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  // Screen to normalized (0..1) coordinates inside graph
+  const commitCurrentCurve = (curve: BezierLutCurve) => {
+    setCurrentCurve(curve);
+    void persistCurve(activeCurveType, curve);
+  };
+
+  // Screen to normalized (0..1) coordinates inside graph.
   const screenToNorm = (screenX: number, screenY: number): Point2D => {
     const innerW = CANVAS_W - 2 * PAD;
     const innerH = CANVAS_H - 2 * PAD;
@@ -100,7 +143,6 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
     return { x: nx, y: ny };
   };
 
-  // Normalized to SVG screen coordinates
   const normToScreen = (norm: Point2D): Point2D => {
     const innerW = CANVAS_W - 2 * PAD;
     const innerH = CANVAS_H - 2 * PAD;
@@ -113,64 +155,81 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
   const handlePointerDownHandle = (handleIndex: 1 | 2, e: React.PointerEvent) => {
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
+    draggingCurveTypeRef.current = activeCurveType;
     setDraggingHandle(handleIndex);
+    setIsSynced(false);
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!draggingHandle || !svgRef.current) return;
+    const curveType = draggingCurveTypeRef.current;
+    if (!draggingHandle || !curveType || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
-    const screenX = e.clientX - rect.left;
-    const screenY = e.clientY - rect.top;
-    const norm = screenToNorm(screenX, screenY);
-
+    const norm = screenToNorm(e.clientX - rect.left, e.clientY - rect.top);
+    const curve = curveDraftsRef.current[curveType];
+    const controlPoint = curve.inverted ? { ...norm, y: 1.0 - norm.y } : norm;
     const next = new BezierLutCurve(
-      draggingHandle === 1 ? norm : currentCurve.p1,
-      draggingHandle === 2 ? norm : currentCurve.p2,
-      currentCurve.enabled
+      draggingHandle === 1 ? controlPoint : curve.p1,
+      draggingHandle === 2 ? controlPoint : curve.p2,
+      curve.enabled,
+      curve.inverted,
     );
-    setCurrentCurve(next);
+    setCurrentCurve(next, curveType);
   };
 
-  const handleSvgPointerUp = (e: React.PointerEvent) => {
-    if (draggingHandle) {
-      setDraggingHandle(null);
-    }
+  const handleSvgPointerUp = () => {
+    const curveType = draggingCurveTypeRef.current;
+    if (!curveType || !draggingHandle) return;
+    setDraggingHandle(null);
+    draggingCurveTypeRef.current = null;
+    void persistCurve(curveType, curveDraftsRef.current[curveType]);
   };
 
   const handlePreset = (presetId: CurvePresetId) => {
     const config = BEZIER_CURVE_PRESETS[presetId];
     if (config) {
-      const next = new BezierLutCurve(config.p1, config.p2, currentCurve.enabled);
-      setCurrentCurve(next);
+      commitCurrentCurve(new BezierLutCurve(
+        config.p1,
+        config.p2,
+        currentCurve.enabled,
+        currentCurve.inverted,
+      ));
     }
   };
 
   const handleInvert = () => {
-    const next = new BezierLutCurve(
-      { x: currentCurve.p1.x, y: 1.0 - currentCurve.p1.y },
-      { x: currentCurve.p2.x, y: 1.0 - currentCurve.p2.y },
-      currentCurve.enabled
-    );
-    setCurrentCurve(next);
+    commitCurrentCurve(new BezierLutCurve(
+      currentCurve.p1,
+      currentCurve.p2,
+      currentCurve.enabled,
+      !currentCurve.inverted,
+    ));
   };
 
   const handleToggleEnabled = (enabled: boolean) => {
-    const next = new BezierLutCurve(currentCurve.p1, currentCurve.p2, enabled);
-    setCurrentCurve(next);
+    commitCurrentCurve(new BezierLutCurve(
+      currentCurve.p1,
+      currentCurve.p2,
+      enabled,
+      currentCurve.inverted,
+    ));
   };
 
   if (!isOpen) return null;
 
-  const p0Screen = normToScreen(currentCurve.p0);
-  const p1Screen = normToScreen(currentCurve.p1);
-  const p2Screen = normToScreen(currentCurve.p2);
-  const p3Screen = normToScreen(currentCurve.p3);
+  const toVisiblePoint = (point: Point2D): Point2D => ({
+    x: point.x,
+    y: currentCurve.inverted ? 1.0 - point.y : point.y,
+  });
+  const p0Screen = normToScreen(toVisiblePoint(currentCurve.p0));
+  const p1Screen = normToScreen(toVisiblePoint(currentCurve.p1));
+  const p2Screen = normToScreen(toVisiblePoint(currentCurve.p2));
+  const p3Screen = normToScreen(toVisiblePoint(currentCurve.p3));
 
   // Path data for Cubic Bezier
   const bezierPathD = `M ${p0Screen.x} ${p0Screen.y} C ${p1Screen.x} ${p1Screen.y}, ${p2Screen.x} ${p2Screen.y}, ${p3Screen.x} ${p3Screen.y}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[180] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div
         className={`relative w-full max-w-md rounded-xl shadow-2xl border ${theme.panelBg} ${theme.borderSolid} ${theme.textPrimary} flex flex-col overflow-hidden`}
       >
@@ -182,7 +241,7 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
             <Activity className="w-5 h-5 text-indigo-400" />
             <div>
               <span className="font-semibold text-sm tracking-wide">
-                Perfis & Curvas de Pressão (LUT)
+                Curvas de Sensibilidade (LUT)
               </span>
               <div className="text-[11px] text-slate-400">
                 Pincel Ativo: <strong className="text-slate-200">{snapshot.activePreset.defaultName}</strong>
@@ -192,7 +251,9 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-white/10 transition-colors text-slate-400 hover:text-white"
+            disabled={isSaving || draggingHandle !== null}
+            aria-label="Fechar editor de curvas"
+            className="p-1.5 rounded-lg hover:bg-white/10 transition-colors text-slate-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
@@ -233,7 +294,7 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
             }`}
           >
-            Velocidade
+            Velocidade → Tamanho
           </button>
         </div>
 
@@ -274,10 +335,15 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
               <button
                 type="button"
                 onClick={handleInvert}
-                className="px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
-                title="Inverter Curva"
+                aria-pressed={currentCurve.inverted}
+                className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                  currentCurve.inverted
+                    ? 'border-indigo-400/70 bg-indigo-500/20 text-indigo-200'
+                    : 'border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-300'
+                }`}
+                title="Inverter a direção de resposta: entrada baixa passa a gerar saída alta"
               >
-                Inverter
+                {currentCurve.inverted ? 'Saída invertida' : 'Inverter saída'}
               </button>
             </div>
           </div>
@@ -410,16 +476,29 @@ export const CurveLutDialog: React.FC<CurveLutDialogProps> = ({
 
         {/* Footer */}
         <div
-          className={`flex items-center justify-between px-5 py-3 border-t ${theme.borderSolid} ${theme.panelHeaderBg}`}
+          className={`flex items-center justify-between gap-3 px-5 py-3 border-t ${theme.borderSolid} ${theme.panelHeaderBg}`}
         >
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
-            <Check className="w-3.5 h-3.5" />
-            Sincronizado ao motor nativo
+          <div className="min-w-0 text-xs flex items-center gap-1.5">
+            {saveError ? (
+              <span role="alert" aria-live="assertive" className="text-rose-300 truncate">
+                Falha ao salvar: {saveError}
+              </span>
+            ) : isSaving ? (
+              <span className="text-amber-300">Salvando no motor nativo…</span>
+            ) : isSynced ? (
+              <span className="text-emerald-400 flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5" />
+                Confirmado pelo motor nativo
+              </span>
+            ) : (
+              <span className="text-amber-300">Arraste e solte para confirmar a curva</span>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            disabled={isSaving || draggingHandle !== null}
+            className="px-4 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Concluir
           </button>

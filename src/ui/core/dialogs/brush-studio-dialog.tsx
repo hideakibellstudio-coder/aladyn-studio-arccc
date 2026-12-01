@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   BUILTIN_TIP_SHAPES,
+  BezierLutCurve,
   BrushPreset,
   StudioBridge,
   EngineType,
@@ -42,6 +43,7 @@ import {
 import { TranslationDictionary } from '../../utils/i18n';
 import { StudioThemeTokens } from '../../utils/theme';
 import { CompactSlider } from '../panels/compact-slider';
+import { useBrushPresetEditor } from '../panels/brush-panel/use-brush-preset-editor';
 
 interface BrushStudioDialogProps {
   readonly isOpen: boolean;
@@ -52,9 +54,22 @@ interface BrushStudioDialogProps {
   readonly theme: StudioThemeTokens;
   readonly t: TranslationDictionary;
   readonly onClose: () => void;
+  readonly onOpenCurveLut?: () => void;
 }
 
 type StudioCategoryTab = 'stroke' | 'dynamics' | 'material_physics' | 'wet_mix' | 'texture';
+
+function samplePreviewCurve(
+  curve: BezierLutCurve | undefined,
+  input: number,
+): number {
+  const normalized = Math.max(0, Math.min(1, input));
+  if (!curve) return normalized;
+  const runtimeCurve = typeof curve.sample === 'function'
+    ? curve
+    : new BezierLutCurve(curve.p1, curve.p2, curve.enabled, curve.inverted ?? false);
+  return runtimeCurve.sample(normalized);
+}
 
 const TexturePreviewCard: React.FC<{
   readonly descriptor: TextureDescriptor;
@@ -268,11 +283,33 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
   theme,
   t,
   onClose,
+  onOpenCurveLut,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioCategoryTab>('stroke');
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { textures, activeColor, activeTool } = snapshot;
+  const brushEditor = useBrushPresetEditor(snapshot.activePreset, bridge);
+  const {
+    activePreset,
+    commitError,
+    previewPresetPatch,
+    commitPresetDraft,
+    updatePreset,
+    flushPresetDraft,
+  } = brushEditor;
+  const isOilImpasto = activePreset.engineType === 'oil_impasto';
 
-  const { activePreset, textures, activeColor, activeTool } = snapshot;
+  const closeAfterCommit = () => {
+    void flushPresetDraft().then((committed) => {
+      if (committed) onClose();
+    });
+  };
+
+  const handleOpenCurveEditor = async () => {
+    if (!onOpenCurveLut) return;
+    if (!await flushPresetDraft()) return;
+    onOpenCurveLut();
+  };
 
   // Render live interactive preview of the active brush preset
   useEffect(() => {
@@ -310,8 +347,42 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
     const gCol = isEraser ? 255 : activeColor.g;
     const bCol = isEraser ? 255 : activeColor.b;
 
-    const minSize = typeof activePreset.minSizeRatio === 'number' ? activePreset.minSizeRatio : 0.0;
-    const minOpac = typeof activePreset.minOpacityRatio === 'number' ? activePreset.minOpacityRatio : 0.0;
+    const resolvePreviewDynamics = (progress: number) => {
+      const normalizedVelocity = Math.max(0, Math.min(1, progress));
+      const rawPressure = Math.max(0, Math.min(1, Math.sin(progress * Math.PI)));
+      const pressureSize = samplePreviewCurve(activePreset.pressureSizeCurve, rawPressure);
+      const minPressureSize = Math.max(0, Math.min(1, activePreset.minSizeRatio ?? 0));
+      const pressureSizeFactor = activePreset.pressureSize
+        ? minPressureSize + (1.0 - minPressureSize) * pressureSize
+        : 1.0;
+
+      const velocityCurve = activePreset.velocitySizeCurve;
+      const minVelocitySize = Math.max(0, Math.min(1, activePreset.minVelocitySizeRatio ?? 0.1));
+      const velocitySizeFactor = velocityCurve?.enabled
+        ? minVelocitySize + (1.0 - minVelocitySize) *
+          samplePreviewCurve(velocityCurve, normalizedVelocity)
+        : 1.0;
+
+      const pressureFlow = samplePreviewCurve(activePreset.pressureFlowCurve, rawPressure);
+      const minPressureFlow = Math.max(0, Math.min(1, activePreset.minOpacityRatio ?? 0));
+      const pressureFlowFactor = activePreset.pressureOpacity
+        ? minPressureFlow + (1.0 - minPressureFlow) * pressureFlow
+        : 1.0;
+
+      // Match Rust's contract: Standard receives opacity as its stroke ceiling
+      // and applies flow inside the material; other materials combine them here.
+      const materialStrength = engineType === 'standard'
+        ? activePreset.opacity
+        : activePreset.opacity * activePreset.flow;
+      const velocityFlowFactor = 1.0 -
+        normalizedVelocity * Math.max(0, Math.min(1, activePreset.velocityToFlow ?? 0)) * 0.75;
+
+      return {
+        sizeFactor: pressureSizeFactor * velocitySizeFactor,
+        alpha: Math.max(0, Math.min(1, materialStrength * pressureFlowFactor * velocityFlowFactor)),
+      };
+    };
+
     const scatterN =
       activePreset.scatterCount && activePreset.scatterCount > 1
         ? Math.min(16, Math.round(activePreset.scatterCount))
@@ -363,6 +434,62 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
       }
     }
 
+    // Geometry-only UI preview. Sensor curves and strength semantics mirror
+    // the engine; pigment, relief, wet interaction and final rasterization stay in Rust.
+    if (isOilImpasto) {
+      const segmentCount = Math.max(32, Math.round(usableW / 2));
+      const grooveCount = Math.round((activePreset.oilParams?.bristleGrooves ?? 0.55) * 7);
+      ctx.save();
+      ctx.strokeStyle = 'rgb(' + rCol + ', ' + gCol + ', ' + bCol + ')';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      let previousX = margin;
+      let previousY = h * 0.5;
+      for (let i = 1; i <= segmentCount; i++) {
+        const progress = i / segmentCount;
+        const x = margin + usableW * progress;
+        const y = h * 0.5 + Math.sin(progress * Math.PI * 2) * amp * 0.7;
+        const dynamics = resolvePreviewDynamics(progress);
+        if (dynamics.alpha <= 0) {
+          previousX = x;
+          previousY = y;
+          continue;
+        }
+        ctx.globalAlpha = dynamics.alpha;
+        ctx.lineWidth = Math.max(
+          1.0,
+          previewSize * dynamics.sizeFactor * roundness,
+        );
+        ctx.beginPath();
+        ctx.moveTo(previousX, previousY);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        previousX = x;
+        previousY = y;
+      }
+
+      const averageSize = resolvePreviewDynamics(0.5).sizeFactor;
+      const lineWidth = Math.max(1.0, previewSize * averageSize * roundness);
+      ctx.lineWidth = Math.max(0.55, lineWidth * 0.035);
+      ctx.globalAlpha = activePreset.opacity * activePreset.flow * 0.18;
+      for (let groove = 1; groove <= grooveCount; groove++) {
+        const offset = (groove - (grooveCount + 1) * 0.5) * Math.max(1.0, lineWidth * 0.12);
+        ctx.beginPath();
+        ctx.moveTo(margin, h * 0.5 + offset);
+        ctx.bezierCurveTo(
+          margin + usableW * 0.28,
+          h * 0.5 + amp * 0.7 + offset,
+          margin + usableW * 0.68,
+          h * 0.5 - amp * 0.7 + offset,
+          w - margin,
+          h * 0.5 + offset,
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
     for (let xPos = margin; xPos <= w - margin; xPos += stepPx) {
       const tNorm = (xPos - margin) / usableW;
       const yPos = h * 0.5 + Math.sin(tNorm * Math.PI * 2) * amp * 0.7;
@@ -372,17 +499,22 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
       const trajectoryAngle = Math.atan2(slope, 1.0);
       const dabAngle = followTrajectory ? trajectoryAngle + baseAngleRad : baseAngleRad;
 
-      // Simulated pressure bell curve: 0.0 at stroke tips, 1.0 in center
-      const rawSimPressure = Math.sin(tNorm * Math.PI);
-      const sizeRatio = activePreset.pressureSize
-        ? minSize + (1.0 - minSize) * rawSimPressure
+      // Synthetic pressure profile plus a slow-to-fast velocity sweep from left to right.
+      const dynamics = resolvePreviewDynamics(tNorm);
+      if (dynamics.alpha <= 0) continue;
+      const watercolorSpread = engineType === 'watercolor'
+        ? 1.0 +
+          Math.max(0, Math.min(1, activePreset.watercolorParams?.waterLevel ?? 0.65)) * 0.08 +
+          Math.max(0, Math.min(1, activePreset.watercolorParams?.pigmentBleed ?? 0.35)) * 0.16
         : 1.0;
-      const radius = Math.max(0.6, previewSize * sizeRatio * 0.5);
-
-      const opacRatio = activePreset.pressureOpacity
-        ? minOpac + (1.0 - minOpac) * rawSimPressure
+      const markerSpread = engineType === 'marker'
+        ? 1.0 + Math.max(0, Math.min(1, activePreset.markerParams?.solventWetness ?? 0.35)) * 0.18
         : 1.0;
-      const alphaBase = activePreset.opacity * activePreset.flow * opacRatio;
+      const radius = Math.max(
+        0.6,
+        previewSize * dynamics.sizeFactor * watercolorSpread * markerSpread * 0.5,
+      );
+      const alphaBase = dynamics.alpha;
       const stop = Math.max(0.05, Math.min(0.98, activePreset.hardness));
 
       if (scatterN > 1) {
@@ -424,21 +556,31 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
           const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
 
           if (engineType === 'watercolor') {
-            // Translucent wash with darker coffee-ring drying edge
-            grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.4})`);
-            grad.addColorStop(0.75, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.45})`);
-            grad.addColorStop(0.95, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.85})`);
+            const water = Math.max(0, Math.min(1, activePreset.watercolorParams?.waterLevel ?? 0.65));
+            const bleed = Math.max(0, Math.min(1, activePreset.watercolorParams?.pigmentBleed ?? 0.35));
+            const fringe = Math.max(0, Math.min(1, activePreset.watercolorParams?.fringeIntensity ?? 0.6));
+            const granulation = Math.max(0, Math.min(1, activePreset.watercolorParams?.granulation ?? 0.5));
+            const washAlpha = alphaBase * (1.0 - water * 0.35);
+            const edgeStart = 0.85 - bleed * 0.20;
+            // Approximate sensor directions; final pigment deposition remains Rust-owned.
+            grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${washAlpha * (0.48 - granulation * 0.08)})`);
+            grad.addColorStop(edgeStart, `rgba(${rCol}, ${gCol}, ${bCol}, ${washAlpha * 0.5})`);
+            grad.addColorStop(Math.min(0.99, edgeStart + 0.12), `rgba(${rCol}, ${gCol}, ${bCol}, ${washAlpha * (0.55 + fringe * 0.35)})`);
             grad.addColorStop(1, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
           } else if (engineType === 'marker') {
-            // Sharp marker edge with solvent bleed
+            const wetness = Math.max(0, Math.min(1, activePreset.markerParams?.solventWetness ?? 0.35));
+            const edgeDarkening = Math.max(0, Math.min(1, activePreset.markerParams?.edgeDarkening ?? 0.45));
+            const softenedEdge = stop * (1.0 - wetness * 0.55);
             grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.65})`);
-            grad.addColorStop(stop, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.7})`);
-            grad.addColorStop(0.98, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.95})`);
+            grad.addColorStop(Math.max(0.05, softenedEdge), `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.72})`);
+            grad.addColorStop(0.96, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * (0.75 + edgeDarkening * 0.2)})`);
             grad.addColorStop(1, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
-          } else if (engineType === 'oil_impasto') {
-            // Rich opaque paste with specular crest
-            grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase})`);
-            grad.addColorStop(stop, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase * 0.9})`);
+
+          } else if (engineType === 'pencil') {
+            const graphiteHardness = Math.max(0, Math.min(1, activePreset.pencilParams?.graphiteHardness ?? 0.45));
+            const graphiteAlpha = alphaBase * (1.0 - graphiteHardness * 0.25);
+            grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${graphiteAlpha * 0.68})`);
+            grad.addColorStop(stop, `rgba(${rCol}, ${gCol}, ${bCol}, ${graphiteAlpha * 0.82})`);
             grad.addColorStop(1, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
           } else {
             grad.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alphaBase})`);
@@ -450,20 +592,11 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
           ctx.beginPath();
           ctx.arc(0, 0, radius, 0, Math.PI * 2);
           ctx.fill();
-
-          // 3D Impasto specular glint accent on top-left of the stroke
-          if (engineType === 'oil_impasto' && radius > 4) {
-            ctx.fillStyle = `rgba(255, 255, 255, ${alphaBase * 0.22})`;
-            ctx.beginPath();
-            ctx.arc(-radius * 0.3, -radius * 0.3, radius * 0.25, 0, Math.PI * 2);
-            ctx.fill();
-          }
         }
-
         ctx.restore();
       }
     }
-  }, [isOpen, activePreset, activeColor, activeTool]);
+  }, [isOpen, activePreset, activeColor, activeTool, isOilImpasto]);
 
   if (!isOpen) return null;
 
@@ -487,7 +620,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
   ];
 
   const handleResetPresetDefaults = () => {
-    bridge.updateActivePreset({
+    void updatePreset({
       sizePx: 32,
       opacity: 1.0,
       flow: 1.0,
@@ -501,6 +634,12 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
       minSizeRatio: 0.0,
       minOpacityRatio: 0.0,
       velocityToFlow: 0.0,
+      minVelocitySizeRatio: 0.1,
+      velocitySizeCurve: new BezierLutCurve(
+        { x: 0.33, y: 0.33 },
+        { x: 0.66, y: 0.66 },
+        false,
+      ),
       scatterCount: 1,
       scatterRadius: 1.0,
       engineType: 'standard',
@@ -529,7 +668,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
       data-testid="brush-studio-dialog-backdrop"
       className="fixed inset-0 z-[160] pointer-events-auto"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) closeAfterCommit();
       }}
     >
       <div
@@ -556,7 +695,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
           <button
             type="button"
             data-testid="brush-studio-close-btn"
-            onClick={onClose}
+            onClick={closeAfterCommit}
             aria-label="Fechar Estúdio de Pincel"
             className={`w-[26px] h-[26px] rounded-[6px] flex items-center justify-center ${theme.textSecondary} hover:bg-rose-500 hover:text-white transition-colors`}
           >
@@ -582,6 +721,20 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
               width={480}
               height={44}
               data-testid="brush-studio-preview-canvas"
+              aria-label={
+                activePreset.engineType === 'blur'
+                  ? "Prévia geométrica do pincel de desfoque; o efeito real depende dos pixels existentes sob o cursor"
+                  : activePreset.engineType === 'smudge'
+                  ? "Prévia geométrica do esfuminho; mistura e captura reais dependem das cores existentes no canvas"
+                  : "Prévia simulada local das dinâmicas e do perfil de material; não é uma rasterização do motor"
+              }
+              title={
+                activePreset.engineType === 'blur'
+                  ? "Amostra geométrica. O desfoque real precisa de conteúdo no canvas."
+                  : activePreset.engineType === 'smudge'
+                  ? "Amostra geométrica. A mistura real precisa de conteúdo no canvas."
+                  : "Prévia simulada local; o traço final é rasterizado pelo motor Rust."
+              }
               className="w-full h-full block"
             />
           </div>
@@ -627,6 +780,11 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
 
           {/* Right Parameters Editor */}
           <div className="flex-1 p-3.5 overflow-y-auto space-y-3">
+            {commitError && (
+              <div role="alert" className="rounded-[6px] border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[10px] leading-relaxed text-rose-200">
+                Não foi possível confirmar a alteração do preset: {commitError}
+              </div>
+            )}
             {activeTab === 'stroke' && (
               <div className="space-y-2.5">
                 <div className={`text-[10px] font-bold uppercase tracking-wider text-amber-400 mb-1`}>
@@ -641,29 +799,32 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="px"
                   ariaLabel="Tamanho do Pincel"
                   theme={theme}
-                  onChange={(sizePx) => bridge.updateActivePreset({ sizePx })}
+                  onChange={(sizePx) => previewPresetPatch({ sizePx })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
                   prefix="Opacidade:"
                   value={Math.round(activePreset.opacity * 100)}
-                  min={1}
+                  min={0}
                   max={100}
                   unit="%"
                   ariaLabel="Opacidade"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ opacity: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ opacity: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
                   prefix="Fluxo:"
                   value={Math.round(activePreset.flow * 100)}
-                  min={1}
+                  min={0}
                   max={100}
                   unit="%"
                   ariaLabel="Fluxo de Tinta"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ flow: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ flow: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
@@ -674,18 +835,20 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="%"
                   ariaLabel="Dureza da Borda"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ hardness: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ hardness: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
-                  prefix="Espaçamento:"
+                  prefix={isOilImpasto ? "Cadência do Traço:" : "Espaçamento:"}
                   value={Math.round(activePreset.spacingRatio * 100)}
                   min={4}
-                  max={60}
+                  max={isOilImpasto ? 35 : 60}
                   unit="%"
-                  ariaLabel="Espaçamento dos Dabs"
+                  ariaLabel={isOilImpasto ? "Cadência de Poses do Traço de Óleo" : "Espaçamento dos Dabs"}
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ spacingRatio: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ spacingRatio: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 {/* Visual Tip Shape Matrix Gallery (Passo 4) */}
@@ -707,7 +870,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         descriptor={shape}
                         isSelected={(activePreset.tipShapeId ?? 'round') === shape.id}
                         theme={theme}
-                        onSelect={() => bridge.updateActivePreset({ tipShapeId: shape.id })}
+                        onSelect={() => updatePreset({ tipShapeId: shape.id })}
                       />
                     ))}
                   </div>
@@ -780,7 +943,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     unit="%"
                     ariaLabel="Achatamento da Ponta"
                     theme={theme}
-                    onChange={(pct) => bridge.updateActivePreset({ roundness: pct / 100 })}
+                    onChange={(pct) => previewPresetPatch({ roundness: pct / 100 })}
+                  onChangeComplete={() => { void commitPresetDraft(); }}
                   />
 
                   <CompactSlider
@@ -791,17 +955,18 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     unit="°"
                     ariaLabel="Ângulo de Rotação da Ponta"
                     theme={theme}
-                    onChange={(angleDeg) => bridge.updateActivePreset({ angleDeg })}
+                    onChange={(angleDeg) => previewPresetPatch({ angleDeg })}
+                  onChangeComplete={() => { void commitPresetDraft(); }}
                   />
 
                   {/* Follow Trajectory Toggle Switch */}
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => bridge.updateActivePreset({ followTrajectory: !activePreset.followTrajectory })}
+                    onClick={() => updatePreset({ followTrajectory: !activePreset.followTrajectory })}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
-                        bridge.updateActivePreset({ followTrajectory: !activePreset.followTrajectory });
+                        updatePreset({ followTrajectory: !activePreset.followTrajectory });
                       }
                     }}
                     className={`w-full p-2.5 rounded-[6px] border cursor-pointer transition-all flex items-center justify-between ${
@@ -861,11 +1026,12 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   ariaLabel="Estabilizador de Traço"
                   theme={theme}
                   onChange={(pct) =>
-                    bridge.updateActivePreset({
+                    previewPresetPatch({
                       stabilizer: pct / 100,
                       stabilizerEnabled: true,
                     })
                   }
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <div className="pt-1 pb-1 space-y-1.5">
@@ -882,7 +1048,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => bridge.updateActivePreset({ endTaperMode: 'none' })}
+                      onClick={() => updatePreset({ endTaperMode: 'none' })}
                       className={`py-1.5 px-2 rounded-[5px] border text-center text-[10px] transition-colors ${
                         (activePreset.endTaperMode ?? 'none') === 'none'
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
@@ -894,7 +1060,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => bridge.updateActivePreset({ endTaperMode: 'natural' })}
+                      onClick={() => updatePreset({ endTaperMode: 'natural' })}
                       className={`py-1.5 px-2 rounded-[5px] border text-center text-[10px] transition-colors ${
                         activePreset.endTaperMode === 'natural'
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
@@ -906,7 +1072,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => bridge.updateActivePreset({ endTaperMode: 'curved' })}
+                      onClick={() => updatePreset({ endTaperMode: 'curved' })}
                       className={`py-1.5 px-2 rounded-[5px] border text-center text-[10px] transition-colors ${
                         activePreset.endTaperMode === 'curved'
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
@@ -928,7 +1094,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     unit="px"
                     ariaLabel="Comprimento do Arremate Curvo"
                     theme={theme}
-                    onChange={(len) => bridge.updateActivePreset({ endTaperLength: len })}
+                    onChange={(len) => previewPresetPatch({ endTaperLength: len })}
+                  onChangeComplete={() => { void commitPresetDraft(); }}
                   />
                 )}
 
@@ -940,7 +1107,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="%"
                   ariaLabel="Tamanho Mínimo da Ponta"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ minSizeRatio: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ minSizeRatio: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
@@ -951,7 +1119,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="%"
                   ariaLabel="Opacidade Mínima"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ minOpacityRatio: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ minOpacityRatio: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <CompactSlider
@@ -962,8 +1131,40 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="%"
                   ariaLabel="Atenuação de Fluxo por Velocidade"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ velocityToFlow: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ velocityToFlow: pct / 100 })}
+                  onChangeComplete={() => { void commitPresetDraft(); }}
                 />
+
+                <div className={`rounded-md border p-2 space-y-1.5 ${theme.borderSolid} ${theme.surfaceSubtle}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold text-zinc-200">
+                      Tamanho por velocidade
+                    </span>
+                    <span className={`text-[9px] font-mono ${theme.textMuted}`}>
+                      {activePreset.velocitySizeCurve?.enabled ? 'ATIVO' : 'DESATIVADO'}
+                    </span>
+                  </div>
+                  <div className={`text-[9px] leading-relaxed ${theme.textMuted}`}>
+                    Modula o diâmetro em conjunto com a pressão. A curva determina se o pincel cresce ou diminui conforme o traço acelera.
+                  </div>
+                  {activePreset.velocitySizeCurve?.enabled ? (
+                    <CompactSlider
+                      prefix="Tamanho mínimo:"
+                      value={Math.round((activePreset.minVelocitySizeRatio ?? 0.1) * 100)}
+                      min={0}
+                      max={100}
+                      unit="%"
+                      ariaLabel="Tamanho mínimo por velocidade"
+                      theme={theme}
+                      onChange={(pct) => previewPresetPatch({ minVelocitySizeRatio: pct / 100 })}
+                      onChangeComplete={() => { void commitPresetDraft(); }}
+                    />
+                  ) : (
+                    <div className={`text-[9px] ${theme.textMuted}`}>
+                      Ative a curva no editor Bézier para habilitar este piso.
+                    </div>
+                  )}
+                </div>
 
                 <CompactSlider
                   prefix="Partículas Scatter:"
@@ -973,7 +1174,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="un"
                   ariaLabel="Partículas de Dispersão Scatter"
                   theme={theme}
-                  onChange={(count) => bridge.updateActivePreset({ scatterCount: count })}
+                  onChange={(count) => previewPresetPatch({ scatterCount: count })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 {(activePreset.scatterCount ?? 1) > 1 && (
@@ -985,20 +1187,35 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     unit="%"
                     ariaLabel="Raio de Dispersão Scatter"
                     theme={theme}
-                    onChange={(pct) => bridge.updateActivePreset({ scatterRadius: pct / 100 })}
+                    onChange={(pct) => previewPresetPatch({ scatterRadius: pct / 100 })}
+                  onChangeComplete={() => { void commitPresetDraft(); }}
                   />
                 )}
 
                 <div className="pt-1.5 space-y-2">
-                  <label className="text-[11px] font-bold block text-zinc-300">
-                    Chaves de Sensibilidade de Hardware
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold block text-zinc-300">
+                      Sensores e curvas de resposta
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="brush-open-curve-editor"
+                      onClick={() => { void handleOpenCurveEditor(); }}
+                      disabled={!onOpenCurveLut}
+                      className={`px-2.5 py-1 rounded-md border text-[10px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${theme.accentBorder} ${theme.surfaceSubtle} ${theme.textPrimary} hover:border-amber-400`}
+                    >
+                      Editar curvas Bézier
+                    </button>
+                  </div>
+                  <p className={`text-[9px] leading-relaxed ${theme.textMuted}`}>
+                    Ajuste a resposta de pressão e velocidade separadamente. As curvas são confirmadas no motor ao soltar os pontos.
+                  </p>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() =>
-                        bridge.updateActivePreset({ pressureSize: !activePreset.pressureSize })
+                        updatePreset({ pressureSize: !activePreset.pressureSize })
                       }
                       className={`p-2 rounded-[6px] border text-left text-xs flex items-center justify-between ${
                         activePreset.pressureSize
@@ -1013,7 +1230,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        bridge.updateActivePreset({ pressureOpacity: !activePreset.pressureOpacity })
+                        updatePreset({ pressureOpacity: !activePreset.pressureOpacity })
                       }
                       className={`p-2 rounded-[6px] border text-left text-xs flex items-center justify-between ${
                         activePreset.pressureOpacity
@@ -1042,7 +1259,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => bridge.updateActivePreset({ engineType: opt.id })}
+                        onClick={() => updatePreset({ engineType: opt.id })}
                         className={`p-2 rounded-[6px] border text-left flex flex-col justify-between transition-colors ${
                           isCur
                             ? `${theme.accentBg} text-white border-transparent font-bold shadow-sm`
@@ -1080,14 +1297,40 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Dureza do Grafite"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             pencilParams: {
                               graphiteHardness: pct / 100,
                               tiltShadingEnabled: activePreset.pencilParams?.tiltShadingEnabled ?? true,
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
+                      <div className="flex items-center justify-between gap-3 rounded-[6px] border border-zinc-700/70 px-2.5 py-2">
+                        <div className="min-w-0">
+                          <div className={`text-[10px] font-medium ${theme.textPrimary}`}>
+                            Sombreamento por inclinação
+                          </div>
+                          <div className={`text-[9px] ${theme.textMuted}`}>
+                            Alarga e orienta a ponta conforme a inclinação da caneta
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Sombreamento por inclinação"
+                          aria-pressed={!!activePreset.pencilParams?.tiltShadingEnabled}
+                          onClick={() => {
+                            void updatePreset({
+                              pencilParams: {
+                                tiltShadingEnabled: !activePreset.pencilParams?.tiltShadingEnabled,
+                              },
+                            });
+                          }}
+                          className={`shrink-0 px-2 py-1 rounded-[4px] border text-[9px] font-semibold transition-colors ${activePreset.pencilParams?.tiltShadingEnabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : `${theme.surfaceSubtle} ${theme.borderSolid} ${theme.textMuted}`}`}
+                        >
+                          {activePreset.pencilParams?.tiltShadingEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
                       <p className={`text-[10px] ${theme.textMuted}`}>
                         0% = 6B macio e escuro &middot; 100% = 2H duro e metálico. O grafite deposita pigmento nos picos microscópicos da textura de papel.
                       </p>
@@ -1105,13 +1348,14 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Solvente do Marcador"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             markerParams: {
                               solventWetness: pct / 100,
                               edgeDarkening: activePreset.markerParams?.edgeDarkening ?? 0.5,
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Borda Escurecida:"
@@ -1122,13 +1366,14 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Borda Escurecida do Marcador"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             markerParams: {
                               solventWetness: activePreset.markerParams?.solventWetness ?? 0.4,
                               edgeDarkening: pct / 100,
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <p className={`text-[10px] ${theme.textMuted}`}>
                         Simula o vidrado de álcool com StrokeInkLedger: camadas contínuas acumulam transparência sem queimar para lama preta.
@@ -1147,7 +1392,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Nível de Água da Aquarela"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             watercolorParams: {
                               ...(activePreset.watercolorParams ?? {
                                 waterLevel: 0.7,
@@ -1159,6 +1404,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Sangria Capilar:"
@@ -1169,7 +1415,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Sangria Capilar da Aquarela"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             watercolorParams: {
                               ...(activePreset.watercolorParams ?? {
                                 waterLevel: 0.7,
@@ -1181,6 +1427,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Anel de Secagem:"
@@ -1191,7 +1438,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Anel de Secagem da Aquarela"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             watercolorParams: {
                               ...(activePreset.watercolorParams ?? {
                                 waterLevel: 0.7,
@@ -1203,6 +1450,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Granulação do Papel:"
@@ -1213,7 +1461,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Granulação da Aquarela"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             watercolorParams: {
                               ...(activePreset.watercolorParams ?? {
                                 waterLevel: 0.7,
@@ -1225,6 +1473,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                     </div>
                   )}
@@ -1240,7 +1489,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Relevo Impasto 3D"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             oilParams: {
                               ...(activePreset.oilParams ?? {
                                 impastoDepth: 0.65,
@@ -1253,6 +1502,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Ranhuras de Cerdas:"
@@ -1263,7 +1513,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Ranhuras de Cerdas"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             oilParams: {
                               ...(activePreset.oilParams ?? {
                                 impastoDepth: 0.65,
@@ -1276,6 +1526,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Brilho Especular:"
@@ -1286,7 +1537,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Brilho Especular"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             oilParams: {
                               ...(activePreset.oilParams ?? {
                                 impastoDepth: 0.65,
@@ -1299,6 +1550,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Viscosidade:"
@@ -1309,7 +1561,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Viscosidade da Pasta"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             oilParams: {
                               ...(activePreset.oilParams ?? {
                                 impastoDepth: 0.65,
@@ -1322,6 +1574,31 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                        onChangeComplete={() => { void commitPresetDraft(); }}
+                      />
+                      <CompactSlider
+                        prefix="Depleção da Tinta:"
+                        value={Math.round((activePreset.oilParams?.paintDepletion ?? 0) * 100)}
+                        min={0}
+                        max={100}
+                        unit="%"
+                        ariaLabel="Depleção da Tinta"
+                        theme={theme}
+                        onChange={(pct) =>
+                          previewPresetPatch({
+                            oilParams: {
+                              ...(activePreset.oilParams ?? {
+                                impastoDepth: 0.65,
+                                bristleGrooves: 0.55,
+                                specularBrilliance: 0.45,
+                                viscosity: 0.7,
+                                paintDepletion: 0,
+                              }),
+                              paintDepletion: pct / 100,
+                            },
+                          })
+                        }
+                        onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                     </div>
                   )}
@@ -1337,7 +1614,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Taxa de Mistura do Esfuminho"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             smudgeParams: {
                               ...(activePreset.smudgeParams ?? {
                                 mixRatio: 0.7,
@@ -1348,6 +1625,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Captura de Pigmento:"
@@ -1358,7 +1636,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Captura de Pigmento"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             smudgeParams: {
                               ...(activePreset.smudgeParams ?? {
                                 mixRatio: 0.7,
@@ -1369,6 +1647,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Arrasto do Traço:"
@@ -1379,7 +1658,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                         ariaLabel="Arrasto do Traço"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             smudgeParams: {
                               ...(activePreset.smudgeParams ?? {
                                 mixRatio: 0.7,
@@ -1390,6 +1669,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                     </div>
                   )}
@@ -1397,38 +1677,40 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   {currentEngine === 'blur' && (
                     <div className="space-y-2">
                       <CompactSlider
-                        prefix="Raio do Kernel:"
+                        prefix="Escala do Kernel:"
                         value={activePreset.blurParams?.blurRadius ?? 2}
                         min={1}
                         max={5}
-                        unit="px"
-                        ariaLabel="Raio do Kernel de Desfoque"
+                        unit="×"
+                        ariaLabel="Escala do Kernel de Desfoque"
                         theme={theme}
                         onChange={(radius) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             blurParams: {
                               blurRadius: radius,
                               blurStrength: activePreset.blurParams?.blurStrength ?? 0.7,
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                       <CompactSlider
                         prefix="Intensidade Desfoque:"
                         value={Math.round((activePreset.blurParams?.blurStrength ?? 0.7) * 100)}
-                        min={1}
+                        min={0}
                         max={100}
                         unit="%"
                         ariaLabel="Intensidade do Desfoque"
                         theme={theme}
                         onChange={(pct) =>
-                          bridge.updateActivePreset({
+                          previewPresetPatch({
                             blurParams: {
                               blurRadius: activePreset.blurParams?.blurRadius ?? 2,
                               blurStrength: pct / 100,
                             },
                           })
                         }
+                      onChangeComplete={() => { void commitPresetDraft(); }}
                       />
                     </div>
                   )}
@@ -1462,7 +1744,8 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                   unit="%"
                   ariaLabel="Taxa de Mistura Úmida"
                   theme={theme}
-                  onChange={(pct) => bridge.updateActivePreset({ wetMix: pct / 100 })}
+                  onChange={(pct) => previewPresetPatch({ wetMix: pct / 100 })}
+                onChangeComplete={() => { void commitPresetDraft(); }}
                 />
 
                 <p className={`text-[11px] leading-relaxed ${theme.textMuted} p-2.5 rounded-[6px] ${theme.surfaceSubtle} border ${theme.borderSolid}`}>
@@ -1493,12 +1776,12 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                       isSelected={activePreset.textureId === tex.id}
                       theme={theme}
                       onSelect={() =>
-                        bridge.updateActivePreset({
+                        updatePreset({
                           textureId: tex.id,
                           textureStrength:
                             tex.id === 'none'
                               ? 0
-                              : Math.max(0.4, activePreset.textureStrength > 0.05 ? activePreset.textureStrength : 0.65),
+                              : activePreset.textureStrength > 0.05 ? activePreset.textureStrength : 0.65,
                         })
                       }
                     />
@@ -1510,14 +1793,15 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
                     <CompactSlider
                       prefix="Intensidade do Grão:"
                       value={Math.round(activePreset.textureStrength * 100)}
-                      min={1}
+                      min={0}
                       max={100}
                       unit="%"
                       ariaLabel="Intensidade do Grão"
                       theme={theme}
                       onChange={(pct) =>
-                        bridge.updateActivePreset({ textureStrength: pct / 100 })
+                        previewPresetPatch({ textureStrength: pct / 100 })
                       }
+                    onChangeComplete={() => { void commitPresetDraft(); }}
                     />
                   </div>
                 )}
@@ -1532,7 +1816,7 @@ export const BrushStudioDialog: React.FC<BrushStudioDialogProps> = ({
         >
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeAfterCommit}
             className="h-[28px] px-4 rounded-[6px] bg-amber-500 text-zinc-950 font-bold text-xs hover:bg-amber-400 transition-colors"
           >
             Concluir

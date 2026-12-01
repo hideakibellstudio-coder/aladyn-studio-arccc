@@ -26,6 +26,7 @@ interface CompactSliderProps {
   readonly fillColor?: string;
   readonly theme: StudioThemeTokens;
   readonly onChange: (nextValue: number) => void;
+  readonly onChangeComplete?: (nextValue: number) => void;
 }
 
 export const CompactSlider: React.FC<CompactSliderProps> = ({
@@ -44,9 +45,12 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
   fillColor,
   theme,
   onChange,
+  onChangeComplete,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ startX: number; startVal: number } | null>(null);
+  const lastValueRef = useRef(value);
+  const hasKeyboardChangeRef = useRef(false);
 
   const clamp = (val: number) => {
     const clamped = Math.max(min, Math.min(max, val));
@@ -70,7 +74,9 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width > 0) {
       const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      onChange(clamp(min + rel * (max - min)));
+      const nextValue = clamp(min + rel * (max - min));
+      lastValueRef.current = nextValue;
+      onChange(nextValue);
     }
   };
 
@@ -79,14 +85,35 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onChange(clamp(min + rel * (max - min)));
+    const nextValue = clamp(min + rel * (max - min));
+    lastValueRef.current = nextValue;
+    onChange(nextValue);
+  };
+
+  const finishPointerGesture = () => {
+    if (!dragStartRef.current) return;
+    dragStartRef.current = null;
+    onChangeComplete?.(lastValueRef.current);
   };
 
   const handleTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragStartRef.current = null;
+    finishPointerGesture();
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+  };
+
+  const commitKeyboardChange = () => {
+    if (!hasKeyboardChangeRef.current) return;
+    hasKeyboardChangeRef.current = false;
+    onChangeComplete?.(lastValueRef.current);
+  };
+
+  const applyStep = (nextValue: number) => {
+    const normalized = clamp(nextValue);
+    lastValueRef.current = normalized;
+    onChange(normalized);
+    onChangeComplete?.(normalized);
   };
 
   return (
@@ -98,7 +125,7 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
         <button
           type="button"
           aria-label={`Diminuir ${ariaLabel}`}
-          onClick={() => onChange(clamp(value - step))}
+          onClick={() => applyStep(value - step)}
           className={`w-5 h-full shrink-0 flex items-center justify-center rounded-[3px] border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} hover:border-amber-400 active:bg-amber-500/30 transition-colors`}
         >
           <Minus className="w-2.5 h-2.5" />
@@ -111,6 +138,8 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
         onPointerDown={handleTrackPointerDown}
         onPointerMove={handleTrackPointerMove}
         onPointerUp={handleTrackPointerUp}
+        onPointerCancel={handleTrackPointerUp}
+        onLostPointerCapture={finishPointerGesture}
         style={{
           ...(trackGradient ? { background: trackGradient } : {}),
           touchAction: 'none',
@@ -145,7 +174,14 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
           max={max}
           step={step}
           value={value}
-          onChange={(e) => onChange(clamp(Number(e.target.value)))}
+          onChange={(e) => {
+            const nextValue = clamp(Number(e.target.value));
+            lastValueRef.current = nextValue;
+            hasKeyboardChangeRef.current = true;
+            onChange(nextValue);
+          }}
+          onKeyUp={commitKeyboardChange}
+          onBlur={commitKeyboardChange}
           className="sr-only"
         />
       </div>
@@ -154,7 +190,7 @@ export const CompactSlider: React.FC<CompactSliderProps> = ({
         <button
           type="button"
           aria-label={`Aumentar ${ariaLabel}`}
-          onClick={() => onChange(clamp(value + step))}
+          onClick={() => applyStep(value + step)}
           className={`w-5 h-full shrink-0 flex items-center justify-center rounded-[3px] border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} hover:border-amber-400 active:bg-amber-500/30 transition-colors`}
         >
           <Plus className="w-2.5 h-2.5" />

@@ -8,26 +8,44 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Copy } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Info,
+} from 'lucide-react';
 import {
   ColorEngine,
   StudioBridge,
   StudioStateSnapshot,
+  ColorHSV,
+  ColorRGBA,
 } from '../../../infrastructure/bridge-client';
 import { FloatingPanelGeometry, FloatingPanelId, StudioThemeTokens } from '../../../utils/theme';
 import { TranslationDictionary } from '../../../utils/i18n';
 import { FloatingPanelFrame } from '../floating-panel-frame';
 import { CompactSlider } from '../compact-slider';
+import {
+  COLOR_WHEEL_INNER_RADIUS,
+  COLOR_WHEEL_OUTER_RADIUS,
+  COLOR_WHEEL_SIZE,
+  COLOR_WHEEL_SQUARE_HALF,
+  classifyColorWheelPoint,
+  colorRgbaKey,
+  parseHexColorDraft,
+  preserveHsvContext,
+  sameColorRgba,
+  sampleColorWheelPoint,
+  type ColorWheelDragMode,
+} from './color-panel-model';
 
 const STUDIO_SWATCHES = [
   '#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6',
   '#FFFFFF', '#9CA3AF', '#4B5563', '#1F2937', '#000000',
 ];
-
-const WHEEL_SIZE = 152;
-const OUTER_RADIUS = 72;
-const INNER_RADIUS = 54;
-const INSCRIBED_HALF = 36;
 
 interface ColorPanelProps {
   snapshot: StudioStateSnapshot;
@@ -40,6 +58,81 @@ interface ColorPanelProps {
   onToggleAdvanced: (id: FloatingPanelId) => void;
 }
 
+interface ColorValueInputProps {
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly ariaLabel: string;
+  readonly theme: StudioThemeTokens;
+  readonly onChange: (value: number) => void;
+  readonly onCommit: () => void;
+}
+
+const ColorValueInput: React.FC<ColorValueInputProps> = ({
+  value,
+  min,
+  max,
+  ariaLabel,
+  theme,
+  onChange,
+  onCommit,
+}) => {
+  const [draft, setDraft] = useState(String(value));
+  const isEditingRef = useRef(false);
+
+  useEffect(() => {
+    if (!isEditingRef.current) setDraft(String(value));
+  }, [value]);
+
+  const normalize = (raw: string): number | null => {
+    if (raw.trim() === '') return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return null;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+  };
+
+  const commit = () => {
+    const next = normalize(draft);
+    if (next === null) {
+      setDraft(String(value));
+      onCommit();
+      return;
+    }
+    setDraft(String(next));
+    if (next !== value) onChange(next);
+    onCommit();
+  };
+
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      aria-label={ariaLabel}
+      min={min}
+      max={max}
+      step={1}
+      value={draft}
+      onFocus={() => {
+        isEditingRef.current = true;
+      }}
+      onChange={(event) => {
+        const raw = event.currentTarget.value;
+        setDraft(raw);
+        const next = normalize(raw);
+        if (next !== null) onChange(next);
+      }}
+      onBlur={() => {
+        commit();
+        isEditingRef.current = false;
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
+      className={`w-[38px] h-[22px] shrink-0 px-1 text-[10px] font-mono tabular-nums text-right rounded-[3px] border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textPrimary} focus:outline-none focus:border-amber-400`}
+    />
+  );
+};
+
 export const ColorPanel: React.FC<ColorPanelProps> = ({
   snapshot,
   bridge,
@@ -51,54 +144,155 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
   onToggleAdvanced,
 }) => {
   const wheelCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dragModeRef = useRef<'ring' | 'sv' | null>(null);
+  const dragModeRef = useRef<ColorWheelDragMode | null>(null);
+  const draftColorRef = useRef<ColorRGBA>(snapshot.activeColor);
+  const draftHsvRef = useRef<ColorHSV>(snapshot.activeHsv);
+  const latestSubmittedColorRef = useRef<ColorRGBA | null>(null);
 
-  const { activeColor, secondaryColor, activeHsv, gamutWarning } = snapshot;
-  const activeHex = ColorEngine.rgbaToHex(activeColor);
-  const secondaryHex = ColorEngine.rgbaToHex(secondaryColor);
-
-  const [hexDraft, setHexDraft] = useState<string>(activeHex);
+  const {
+    activeColor: snapshotActiveColor,
+    secondaryColor,
+    activeHsv: snapshotActiveHsv,
+    gamutWarning,
+  } = snapshot;
+  const [draftColor, setDraftColorState] = useState<ColorRGBA>(snapshotActiveColor);
+  const [draftHsv, setDraftHsvState] = useState<ColorHSV>(snapshotActiveHsv);
+  const [hexDraft, setHexDraft] = useState<string>(
+    ColorEngine.rgbaToHex(snapshotActiveColor),
+  );
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
   const [rgbExpanded, setRgbExpanded] = useState<boolean>(false);
   const [hsvExpanded, setHsvExpanded] = useState<boolean>(false);
+  const [recentColors, setRecentColors] = useState<ColorRGBA[]>([]);
+
+  const activeColor = draftColor;
+  const activeHsv = draftHsv;
+  const activeHex = ColorEngine.rgbaToHex(activeColor);
+  const secondaryHex = ColorEngine.rgbaToHex(secondaryColor);
+
+  const rememberRecentColor = (color: ColorRGBA) => {
+    const key = colorRgbaKey(color);
+    setRecentColors((current) => [
+      { ...color },
+      ...current.filter((candidate) => colorRgbaKey(candidate) !== key),
+    ].slice(0, 5));
+  };
+
+  const updateDraftColor = (color: ColorRGBA, hsv?: ColorHSV) => {
+    const nextHsv = hsv ?? preserveHsvContext(color, draftHsvRef.current);
+    draftColorRef.current = color;
+    draftHsvRef.current = nextHsv;
+    setDraftColorState(color);
+    setDraftHsvState(nextHsv);
+    setHexDraft(ColorEngine.rgbaToHex(color));
+  };
+
+  const updateDraftHsv = (hsv: ColorHSV) => {
+    updateDraftColor(
+      ColorEngine.hsvToRgb(hsv, draftColorRef.current.a),
+      hsv,
+    );
+  };
+
+  const syncDraftFromAcceptedSnapshot = () => {
+    const accepted = bridge.getSnapshot();
+    draftColorRef.current = accepted.activeColor;
+    draftHsvRef.current = accepted.activeHsv;
+    setDraftColorState(accepted.activeColor);
+    setDraftHsvState(accepted.activeHsv);
+    setHexDraft(ColorEngine.rgbaToHex(accepted.activeColor));
+  };
+
+  const commitDraftColor = (color: ColorRGBA = draftColorRef.current) => {
+    const previousTarget =
+      latestSubmittedColorRef.current ?? bridge.getSnapshot().activeColor;
+    if (sameColorRgba(color, previousTarget)) return;
+
+    latestSubmittedColorRef.current = { ...color };
+    void Promise.resolve(bridge.setColorRgba(color)).then(() => {
+      rememberRecentColor(color);
+      if (
+        latestSubmittedColorRef.current &&
+        sameColorRgba(latestSubmittedColorRef.current, color)
+      ) {
+        latestSubmittedColorRef.current = null;
+        syncDraftFromAcceptedSnapshot();
+      }
+    }).catch(() => {
+      if (
+        latestSubmittedColorRef.current &&
+        sameColorRgba(latestSubmittedColorRef.current, color)
+      ) {
+        latestSubmittedColorRef.current = null;
+        syncDraftFromAcceptedSnapshot();
+      }
+    });
+  };
 
   useEffect(() => {
-    setHexDraft(activeHex);
-  }, [activeHex]);
+    // Keep in-progress local gestures intact while their latest value waits in
+    // the native FIFO. Accepted engine state replaces the preview once caught up.
+    if (latestSubmittedColorRef.current) return;
+    draftColorRef.current = snapshotActiveColor;
+    draftHsvRef.current = snapshotActiveHsv;
+    setDraftColorState(snapshotActiveColor);
+    setDraftHsvState(snapshotActiveHsv);
+    setHexDraft(ColorEngine.rgbaToHex(snapshotActiveColor));
+    rememberRecentColor(snapshotActiveColor);
+  }, [
+    snapshotActiveColor.r,
+    snapshotActiveColor.g,
+    snapshotActiveColor.b,
+    snapshotActiveColor.a,
+    snapshotActiveHsv.h,
+    snapshotActiveHsv.s,
+    snapshotActiveHsv.v,
+  ]);
 
-  // Render the outer Hue Ring + inscribed Saturation-Value square + dual-ring markers
+  // Render the outer Hue Ring + inscribed Saturation-Value square + dual-ring markers.
+  // Local HSV preview changes continuously; native state is committed once per gesture.
   useEffect(() => {
     const canvas = wheelCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const cx = WHEEL_SIZE * 0.5;
-    const cy = WHEEL_SIZE * 0.5;
-    const imgData = ctx.createImageData(WHEEL_SIZE, WHEEL_SIZE);
+    const cx = COLOR_WHEEL_SIZE * 0.5;
+    const cy = COLOR_WHEEL_SIZE * 0.5;
+    const imgData = ctx.createImageData(COLOR_WHEEL_SIZE, COLOR_WHEEL_SIZE);
     const data = imgData.data;
 
-    const sqX0 = cx - INSCRIBED_HALF;
-    const sqY0 = cy - INSCRIBED_HALF;
-    const sqSize = INSCRIBED_HALF * 2;
+    const sqX0 = cx - COLOR_WHEEL_SQUARE_HALF;
+    const sqY0 = cy - COLOR_WHEEL_SQUARE_HALF;
+    const sqSize = COLOR_WHEEL_SQUARE_HALF * 2;
 
-    for (let y = 0; y < WHEEL_SIZE; y++) {
+    for (let y = 0; y < COLOR_WHEEL_SIZE; y++) {
       const dy = y - cy;
-      for (let x = 0; x < WHEEL_SIZE; x++) {
+      for (let x = 0; x < COLOR_WHEEL_SIZE; x++) {
         const dx = x - cx;
         const dist = Math.hypot(dx, dy);
-        const off = (y * WHEEL_SIZE + x) * 4;
+        const off = (y * COLOR_WHEEL_SIZE + x) * 4;
 
-        // 1. Outer Hue Ring (INNER_RADIUS <= dist <= OUTER_RADIUS)
-        if (dist >= INNER_RADIUS - 0.5 && dist <= OUTER_RADIUS + 0.5) {
+        if (
+          dist >= COLOR_WHEEL_INNER_RADIUS - 0.5 &&
+          dist <= COLOR_WHEEL_OUTER_RADIUS + 0.5
+        ) {
           let angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
           if (angleDeg < 0) angleDeg += 360;
-          const rgb = ColorEngine.hsvToRgb({ h: Math.round(angleDeg) % 360, s: 100, v: 100 });
+          const rgb = ColorEngine.hsvToRgb({
+            h: Math.round(angleDeg) % 360,
+            s: 100,
+            v: 100,
+          });
           let alpha = 255;
-          if (dist < INNER_RADIUS + 0.5) {
-            alpha = Math.round(Math.max(0, Math.min(1, dist - (INNER_RADIUS - 0.5))) * 255);
-          } else if (dist > OUTER_RADIUS - 0.5) {
-            alpha = Math.round(Math.max(0, Math.min(1, OUTER_RADIUS + 0.5 - dist)) * 255);
+          if (dist < COLOR_WHEEL_INNER_RADIUS + 0.5) {
+            alpha = Math.round(
+              Math.max(0, Math.min(1, dist - (COLOR_WHEEL_INNER_RADIUS - 0.5))) * 255,
+            );
+          } else if (dist > COLOR_WHEEL_OUTER_RADIUS - 0.5) {
+            alpha = Math.round(
+              Math.max(0, Math.min(1, COLOR_WHEEL_OUTER_RADIUS + 0.5 - dist)) * 255,
+            );
           }
           data[off] = rgb.r;
           data[off + 1] = rgb.g;
@@ -110,7 +304,6 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
           y >= sqY0 &&
           y <= sqY0 + sqSize
         ) {
-          // 2. Inscribed SV Square for the current Hue
           const s = Math.max(0, Math.min(100, ((x - sqX0) / sqSize) * 100));
           const v = Math.max(0, Math.min(100, (1 - (y - sqY0) / sqSize) * 100));
           const rgb = ColorEngine.hsvToRgb({ h: activeHsv.h, s, v });
@@ -123,15 +316,12 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
     }
 
     ctx.putImageData(imgData, 0, 0);
-
-    // Subtle border around inscribed SV square
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.lineWidth = 1;
     ctx.strokeRect(sqX0 - 0.5, sqY0 - 0.5, sqSize + 1, sqSize + 1);
 
-    // Hue Ring marker
     const hueRad = (activeHsv.h * Math.PI) / 180;
-    const midRadius = (OUTER_RADIUS + INNER_RADIUS) * 0.5;
+    const midRadius = (COLOR_WHEEL_OUTER_RADIUS + COLOR_WHEEL_INNER_RADIUS) * 0.5;
     const hx = cx + Math.cos(hueRad) * midRadius;
     const hy = cy + Math.sin(hueRad) * midRadius;
 
@@ -143,10 +333,8 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // SV Square dual-ring marker
     const svX = sqX0 + (activeHsv.s / 100) * sqSize;
     const svY = sqY0 + (1 - activeHsv.v / 100) * sqSize;
-
     ctx.beginPath();
     ctx.arc(svX, svY, 6, 0, Math.PI * 2);
     ctx.strokeStyle = '#000000';
@@ -159,67 +347,55 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
     ctx.stroke();
   }, [activeHsv.h, activeHsv.s, activeHsv.v]);
 
-  const handleWheelPointer = (clientX: number, clientY: number, isInitialDown: boolean) => {
+  const handleWheelPointer = (
+    clientX: number,
+    clientY: number,
+    isInitialDown: boolean,
+  ) => {
     const canvas = wheelCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const lx = ((clientX - rect.left) / rect.width) * WHEEL_SIZE;
-    const ly = ((clientY - rect.top) / rect.height) * WHEEL_SIZE;
-    const cx = WHEEL_SIZE * 0.5;
-    const cy = WHEEL_SIZE * 0.5;
-    const dx = lx - cx;
-    const dy = ly - cy;
-    const dist = Math.hypot(dx, dy);
+    if (rect.width <= 0 || rect.height <= 0) return;
 
-    const sqX0 = cx - INSCRIBED_HALF;
-    const sqY0 = cy - INSCRIBED_HALF;
-    const sqSize = INSCRIBED_HALF * 2;
-
+    const localX = ((clientX - rect.left) / rect.width) * COLOR_WHEEL_SIZE;
+    const localY = ((clientY - rect.top) / rect.height) * COLOR_WHEEL_SIZE;
     if (isInitialDown) {
-      // First priority: check if pointer clicked inside or right on the border of the inscribed SV square
-      const insideSquare =
-        lx >= sqX0 - 2 &&
-        lx <= sqX0 + sqSize + 2 &&
-        ly >= sqY0 - 2 &&
-        ly <= sqY0 + sqSize + 2;
-
-      if (insideSquare) {
-        dragModeRef.current = 'sv';
-      } else if (dist >= INNER_RADIUS && dist <= OUTER_RADIUS + 6) {
-        dragModeRef.current = 'ring';
-      } else if (dist < INNER_RADIUS) {
-        dragModeRef.current = 'sv';
-      } else {
-        dragModeRef.current = 'ring';
-      }
+      dragModeRef.current = classifyColorWheelPoint(localX, localY);
     }
+    const mode = dragModeRef.current;
+    if (!mode) return;
 
-    if (dragModeRef.current === 'ring') {
-      let angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-      if (angleDeg < 0) angleDeg += 360;
-      bridge.setColorHsv({
-        h: Math.round(angleDeg) % 360,
-        s: activeHsv.s,
-        v: activeHsv.v,
-      });
-    } else if (dragModeRef.current === 'sv') {
-      const s = Math.max(0, Math.min(100, Math.round(((lx - sqX0) / sqSize) * 100)));
-      const v = Math.max(0, Math.min(100, Math.round((1 - (ly - sqY0) / sqSize) * 100)));
-      bridge.setColorHsv({
-        h: activeHsv.h,
-        s,
-        v,
-      });
-    }
+    const nextHsv = sampleColorWheelPoint(
+      localX,
+      localY,
+      draftHsvRef.current,
+      mode,
+    );
+    updateDraftColor(
+      ColorEngine.hsvToRgb(nextHsv, draftColorRef.current.a),
+      nextHsv,
+    );
+  };
+
+  const finishWheelGesture = () => {
+    if (!dragModeRef.current) return;
+    dragModeRef.current = null;
+    commitDraftColor();
   };
 
   const commitHexDraft = (raw: string) => {
-    const normalized = raw.trim().startsWith('#') ? raw.trim() : `#${raw.trim()}`;
-    if (/^#[0-9A-Fa-f]{6}$/.test(normalized)) {
-      bridge.setColorRgba(ColorEngine.hexToRgba(normalized.toUpperCase(), activeColor.a));
-    } else {
+    const parsed = parseHexColorDraft(raw, draftColorRef.current.a);
+    if (!parsed) {
       setHexDraft(activeHex);
+      return;
     }
+    updateDraftColor(parsed);
+    commitDraftColor(parsed);
+  };
+
+  const selectColor = (color: ColorRGBA) => {
+    updateDraftColor(color);
+    commitDraftColor(color);
   };
 
   const handleCopyHex = () => {
@@ -241,8 +417,10 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
       <div className="flex flex-col items-center justify-center py-0.5">
         <canvas
           ref={wheelCanvasRef}
-          width={WHEEL_SIZE}
-          height={WHEEL_SIZE}
+          width={COLOR_WHEEL_SIZE}
+          height={COLOR_WHEEL_SIZE}
+          role="img"
+          aria-label="Seletor HSV: anel de matiz e campo de saturação e valor"
           data-testid="studio-color-wheel-canvas"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -254,11 +432,13 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
             }
           }}
           onPointerUp={(e) => {
-            dragModeRef.current = null;
+            finishWheelGesture();
             if (e.currentTarget.hasPointerCapture(e.pointerId)) {
               e.currentTarget.releasePointerCapture(e.pointerId);
             }
           }}
+          onPointerCancel={finishWheelGesture}
+          onLostPointerCapture={finishWheelGesture}
           style={{ touchAction: 'none' }}
           className="cursor-crosshair block touch-none"
         />
@@ -274,13 +454,49 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
                 key={hex}
                 type="button"
                 aria-label={`Swatch ${hex}`}
-                onClick={() => bridge.setColorRgba(ColorEngine.hexToRgba(hex, 255))}
+                onClick={() => selectColor(ColorEngine.hexToRgba(hex, draftColorRef.current.a))}
                 style={{ backgroundColor: hex }}
                 className={`w-[18px] h-[18px] rounded-[5px] border transition-transform hover:scale-105 ${
                   activeHex === hex ? 'border-white ring-1 ring-amber-400' : theme.borderSolid
                 }`}
               />
             ))}
+          </div>
+          <div
+            aria-label={t.panels.colorHistory}
+            className="mt-1 flex items-center gap-1"
+          >
+            <span className="w-[24px] shrink-0 text-[8px] font-semibold tracking-wide text-zinc-500">
+              REC
+            </span>
+            <div className="flex items-center gap-1">
+              {Array.from({ length: 5 }, (_, index) => {
+                const color = recentColors[index];
+                if (!color) {
+                  return (
+                    <span
+                      key={`empty-${index}`}
+                      aria-hidden="true"
+                      className="w-[18px] h-[14px] shrink-0 rounded-[3px] border border-dashed border-zinc-700/80"
+                    />
+                  );
+                }
+
+                const hex = ColorEngine.rgbaToHex(color);
+                return (
+                  <button
+                    key={colorRgbaKey(color)}
+                    type="button"
+                    title={`${t.panels.colorHistory}: ${hex}`}
+                    aria-label={`${t.panels.colorHistory} ${hex}`}
+                    aria-pressed={sameColorRgba(activeColor, color)}
+                    onClick={() => selectColor(color)}
+                    style={{ backgroundColor: hex }}
+                    className={`w-[18px] h-[14px] shrink-0 rounded-[3px] border transition-transform hover:scale-110 ${sameColorRgba(activeColor, color) ? 'border-white ring-1 ring-amber-400' : theme.borderSolid}`}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -330,18 +546,12 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
           aria-label="Hex Color"
           value={hexDraft}
           maxLength={7}
-          onChange={(e) => {
-            const val = e.target.value;
-            setHexDraft(val);
-            const normalized = val.trim().startsWith('#') ? val.trim() : `#${val.trim()}`;
-            if (/^#[0-9A-Fa-f]{6}$/.test(normalized)) {
-              bridge.setColorRgba(ColorEngine.hexToRgba(normalized.toUpperCase(), activeColor.a));
-            }
-          }}
+          onChange={(e) => setHexDraft(e.currentTarget.value)}
           onBlur={() => commitHexDraft(hexDraft)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               commitHexDraft(hexDraft);
+              e.currentTarget.blur();
             }
           }}
           className={`w-24 h-[22px] px-2 text-[11px] font-mono rounded-[4px] ${theme.surfaceSubtle} ${theme.textPrimary} border ${theme.borderSolid} text-center focus:outline-none focus:border-amber-400`}
@@ -361,12 +571,13 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
         </button>
         <span
           title={gamutWarning ? t.panels.gamutWarning : t.panels.gamutSafe}
+          aria-label={gamutWarning ? t.panels.gamutWarning : t.panels.gamutSafe}
           className="ml-0.5 flex items-center"
         >
           {gamutWarning ? (
             <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
           ) : (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            <Info className="w-3.5 h-3.5 text-sky-400" />
           )}
         </span>
       </div>
@@ -391,39 +602,81 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
 
           {rgbExpanded && (
             <div className="p-1.5 space-y-1.5 bg-black/15">
-              <CompactSlider
-                prefix="R:"
-                value={activeColor.r}
-                min={0}
-                max={255}
-                ariaLabel="Canal Vermelho (R)"
-                theme={theme}
-                fillColor="#EF4444"
-                trackGradient={`linear-gradient(to right, rgb(0, ${activeColor.g}, ${activeColor.b}), rgb(255, ${activeColor.g}, ${activeColor.b}))`}
-                onChange={(r) => bridge.setColorRgba({ ...activeColor, r })}
-              />
-              <CompactSlider
-                prefix="G:"
-                value={activeColor.g}
-                min={0}
-                max={255}
-                ariaLabel="Canal Verde (G)"
-                theme={theme}
-                fillColor="#10B981"
-                trackGradient={`linear-gradient(to right, rgb(${activeColor.r}, 0, ${activeColor.b}), rgb(${activeColor.r}, 255, ${activeColor.b}))`}
-                onChange={(g) => bridge.setColorRgba({ ...activeColor, g })}
-              />
-              <CompactSlider
-                prefix="B:"
-                value={activeColor.b}
-                min={0}
-                max={255}
-                ariaLabel="Canal Azul (B)"
-                theme={theme}
-                fillColor="#3B82F6"
-                trackGradient={`linear-gradient(to right, rgb(${activeColor.r}, ${activeColor.g}, 0), rgb(${activeColor.r}, ${activeColor.g}, 255))`}
-                onChange={(b) => bridge.setColorRgba({ ...activeColor, b })}
-              />
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="R:"
+                    value={activeColor.r}
+                    min={0}
+                    max={255}
+                    ariaLabel="Canal Vermelho (R)"
+                    theme={theme}
+                    fillColor="#EF4444"
+                    trackGradient={`linear-gradient(to right, rgb(0, ${activeColor.g}, ${activeColor.b}), rgb(255, ${activeColor.g}, ${activeColor.b}))`}
+                    onChange={(r) => updateDraftColor({ ...draftColorRef.current, r })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeColor.r}
+                  min={0}
+                  max={255}
+                  ariaLabel="Valor RGB vermelho"
+                  theme={theme}
+                  onChange={(r) => updateDraftColor({ ...draftColorRef.current, r })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="G:"
+                    value={activeColor.g}
+                    min={0}
+                    max={255}
+                    ariaLabel="Canal Verde (G)"
+                    theme={theme}
+                    fillColor="#10B981"
+                    trackGradient={`linear-gradient(to right, rgb(${activeColor.r}, 0, ${activeColor.b}), rgb(${activeColor.r}, 255, ${activeColor.b}))`}
+                    onChange={(g) => updateDraftColor({ ...draftColorRef.current, g })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeColor.g}
+                  min={0}
+                  max={255}
+                  ariaLabel="Valor RGB verde"
+                  theme={theme}
+                  onChange={(g) => updateDraftColor({ ...draftColorRef.current, g })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="B:"
+                    value={activeColor.b}
+                    min={0}
+                    max={255}
+                    ariaLabel="Canal Azul (B)"
+                    theme={theme}
+                    fillColor="#3B82F6"
+                    trackGradient={`linear-gradient(to right, rgb(${activeColor.r}, ${activeColor.g}, 0), rgb(${activeColor.r}, ${activeColor.g}, 255))`}
+                    onChange={(b) => updateDraftColor({ ...draftColorRef.current, b })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeColor.b}
+                  min={0}
+                  max={255}
+                  ariaLabel="Valor RGB azul"
+                  theme={theme}
+                  onChange={(b) => updateDraftColor({ ...draftColorRef.current, b })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -446,41 +699,83 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
 
           {hsvExpanded && (
             <div className="p-1.5 space-y-1.5 bg-black/15">
-              <CompactSlider
-                prefix="H:"
-                value={activeHsv.h}
-                min={0}
-                max={359}
-                unit="°"
-                ariaLabel="Matiz (Hue)"
-                theme={theme}
-                trackGradient="linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)"
-                onChange={(h) => bridge.setColorHsv({ ...activeHsv, h })}
-              />
-              <CompactSlider
-                prefix="S:"
-                value={activeHsv.s}
-                min={0}
-                max={100}
-                unit="%"
-                ariaLabel="Saturação (Saturation)"
-                theme={theme}
-                fillColor="#A855F7"
-                trackGradient={`linear-gradient(to right, hsl(${activeHsv.h}, 0%, ${Math.max(20, activeHsv.v * 0.5)}%), hsl(${activeHsv.h}, 100%, ${Math.max(20, activeHsv.v * 0.5)}%))`}
-                onChange={(s) => bridge.setColorHsv({ ...activeHsv, s })}
-              />
-              <CompactSlider
-                prefix="V:"
-                value={activeHsv.v}
-                min={0}
-                max={100}
-                unit="%"
-                ariaLabel="Brilho/Valor (Value)"
-                theme={theme}
-                fillColor="#F59E0B"
-                trackGradient={`linear-gradient(to right, #000000, hsl(${activeHsv.h}, ${activeHsv.s}%, 50%))`}
-                onChange={(v) => bridge.setColorHsv({ ...activeHsv, v })}
-              />
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="H:"
+                    value={activeHsv.h}
+                    min={0}
+                    max={359}
+                    unit="°"
+                    ariaLabel="Matiz (Hue)"
+                    theme={theme}
+                    trackGradient="linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)"
+                    onChange={(h) => updateDraftHsv({ ...draftHsvRef.current, h })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeHsv.h}
+                  min={0}
+                  max={359}
+                  ariaLabel="Valor HSV matiz"
+                  theme={theme}
+                  onChange={(h) => updateDraftHsv({ ...draftHsvRef.current, h })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="S:"
+                    value={activeHsv.s}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    ariaLabel="Saturação (Saturation)"
+                    theme={theme}
+                    fillColor="#A855F7"
+                    trackGradient={`linear-gradient(to right, hsl(${activeHsv.h}, 0%, ${Math.max(20, activeHsv.v * 0.5)}%), hsl(${activeHsv.h}, 100%, ${Math.max(20, activeHsv.v * 0.5)}%))`}
+                    onChange={(s) => updateDraftHsv({ ...draftHsvRef.current, s })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeHsv.s}
+                  min={0}
+                  max={100}
+                  ariaLabel="Valor HSV saturação"
+                  theme={theme}
+                  onChange={(s) => updateDraftHsv({ ...draftHsvRef.current, s })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactSlider
+                    prefix="V:"
+                    value={activeHsv.v}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    ariaLabel="Brilho/Valor (Value)"
+                    theme={theme}
+                    fillColor="#F59E0B"
+                    trackGradient={`linear-gradient(to right, #000000, hsl(${activeHsv.h}, ${activeHsv.s}%, 50%))`}
+                    onChange={(v) => updateDraftHsv({ ...draftHsvRef.current, v })}
+                    onChangeComplete={() => commitDraftColor()}
+                  />
+                </div>
+                <ColorValueInput
+                  value={activeHsv.v}
+                  min={0}
+                  max={100}
+                  ariaLabel="Valor HSV brilho"
+                  theme={theme}
+                  onChange={(v) => updateDraftHsv({ ...draftHsvRef.current, v })}
+                  onCommit={commitDraftColor}
+                />
+              </div>
             </div>
           )}
         </div>

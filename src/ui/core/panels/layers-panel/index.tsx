@@ -43,6 +43,12 @@ import { FloatingPanelGeometry, FloatingPanelId, StudioThemeTokens } from '../..
 import { TranslationDictionary } from '../../../utils/i18n';
 import { FloatingPanelFrame } from '../floating-panel-frame';
 import { CompactSlider } from '../compact-slider';
+import {
+  buildHierarchicalTree,
+  canDeleteLayer,
+  canMergeLayerDown,
+  canMoveLayer,
+} from './layer-tree';
 
 const BLEND_MODE_OPTIONS: { value: BlendMode; label: string }[] = [
   { value: BlendMode.NORMAL, label: 'Normal' },
@@ -114,61 +120,7 @@ interface LayersPanelProps {
   onToggleAdvanced: (id: FloatingPanelId) => void;
 }
 
-interface HierarchicalTreeRow {
-  layer: LayerMetadata;
-  depth: number;
-  hasChildren: boolean;
-  childCount: number;
-}
 
-const buildHierarchicalTree = (layers: readonly LayerMetadata[]): HierarchicalTreeRow[] => {
-  const layerUidSet = new Set(layers.map((l) => l.uid));
-
-  // Map of parentUid -> array of layers in descending engine order
-  // (highest engine index is at top of stack, painted on top)
-  const childrenMap = new Map<number | null, LayerMetadata[]>();
-  for (let i = layers.length - 1; i >= 0; i--) {
-    const l = layers[i];
-    // If parentUid does not exist in the document, treat it as root orphan
-    const pUid =
-      l.parentUid !== null && l.parentUid !== undefined && layerUidSet.has(l.parentUid)
-        ? l.parentUid
-        : null;
-
-    if (!childrenMap.has(pUid)) {
-      childrenMap.set(pUid, []);
-    }
-    childrenMap.get(pUid)!.push(l as LayerMetadata);
-  }
-
-  const rows: HierarchicalTreeRow[] = [];
-  const visited = new Set<number>();
-
-  const traverse = (parentUid: number | null, depth: number) => {
-    const children = childrenMap.get(parentUid) || [];
-    for (const child of children) {
-      if (visited.has(child.uid)) continue;
-      visited.add(child.uid);
-
-      const directChildren = childrenMap.get(child.uid) || [];
-      rows.push({
-        layer: child,
-        depth,
-        hasChildren: directChildren.length > 0,
-        childCount: directChildren.length,
-      });
-
-      // If group and NOT collapsed, recursively traverse its contents in cascata
-      if (child.nodeType === 'group' && !child.collapsed) {
-        traverse(child.uid, depth + 1);
-      }
-    }
-  };
-
-  traverse(null, 0);
-
-  return rows;
-};
 
 export const LayersPanel: React.FC<LayersPanelProps> = ({
   snapshot,
@@ -191,7 +143,20 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   } = snapshot;
   const activeLayer = layers.find((l) => l.uid === activeLayerUid) ?? layers[layers.length - 1];
   const treeRows = buildHierarchicalTree(layers);
-  const activeLayerIdx = layers.findIndex((l) => l.uid === activeLayerUid);
+  const canDeleteActiveLayer = activeLayer
+    ? canDeleteLayer(layers, activeLayer.uid)
+    : false;
+  const canMoveActiveLayerUp = activeLayer
+    ? canMoveLayer(layers, activeLayer.uid, 'up')
+    : false;
+  const canMoveActiveLayerDown = activeLayer
+    ? canMoveLayer(layers, activeLayer.uid, 'down')
+    : false;
+  const canMergeActiveLayerDown = activeLayer?.nodeType === 'group'
+    ? true
+    : activeLayer
+      ? canMergeLayerDown(layers, activeLayer.uid)
+      : false;
 
   const handleAddLayer = () => {
     if (activeLayer?.nodeType === 'group') {
@@ -297,7 +262,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
               type="button"
               title={t.panels.deleteLayer}
               aria-label={t.panels.deleteLayer}
-              disabled={layers.length <= 1}
+              disabled={!canDeleteActiveLayer}
               onClick={() => bridge.deleteLayer(activeLayerUid)}
               className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} text-rose-400 disabled:opacity-35 hover:border-rose-400 transition-colors`}
             >
@@ -308,8 +273,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
               type="button"
               title={t.panels.moveUp}
               aria-label={t.panels.moveUp}
+              disabled={!canMoveActiveLayerUp}
               onClick={() => bridge.reorderLayer(activeLayerUid, 'up')}
-              className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} hover:${theme.textPrimary} transition-colors`}
+              className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} disabled:opacity-35 hover:${theme.textPrimary} transition-colors`}
             >
               <ChevronUp className="w-3.5 h-3.5" />
             </button>
@@ -318,8 +284,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
               type="button"
               title={t.panels.moveDown}
               aria-label={t.panels.moveDown}
+              disabled={!canMoveActiveLayerDown}
               onClick={() => bridge.reorderLayer(activeLayerUid, 'down')}
-              className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} hover:${theme.textPrimary} transition-colors`}
+              className={`w-6 h-6 rounded-[4px] flex items-center justify-center border ${theme.borderSolid} ${theme.surfaceSubtle} ${theme.textSecondary} disabled:opacity-35 hover:${theme.textPrimary} transition-colors`}
             >
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
@@ -328,7 +295,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
               type="button"
               title={activeLayer?.nodeType === 'group' ? 'Achatar Grupo' : t.panels.mergeDown}
               aria-label={activeLayer?.nodeType === 'group' ? 'Achatar Grupo' : t.panels.mergeDown}
-              disabled={activeLayer?.nodeType === 'group' ? false : activeLayerIdx <= 0}
+              disabled={!canMergeActiveLayerDown}
               onClick={() => {
                 if (activeLayer?.nodeType === 'group') {
                   bridge.flattenGroup(activeLayerUid);
@@ -343,7 +310,11 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
           </div>
 
           {/* LayerTreeView (48px rows with recursive cascaded tree) */}
-          <div className="divide-y divide-zinc-800/80 flex-1 min-h-[220px] max-h-[460px] overflow-y-auto">
+          <div
+            role="tree"
+            aria-label={t.panels.layersTitle}
+            className="divide-y divide-zinc-800/80 flex-1 min-h-0 max-h-[460px] overflow-y-auto"
+          >
             {treeRows.map(({ layer, depth, hasChildren, childCount }) => {
               const isActive = layer.uid === activeLayerUid;
               const isGrp = layer.nodeType === 'group';
@@ -353,6 +324,18 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 <div
                   key={layer.uid}
                   data-testid={`layer-row-${layer.uid}`}
+                  role="treeitem"
+                  aria-selected={isActive}
+                  aria-level={depth + 1}
+                  aria-expanded={isGrp ? !layer.collapsed : undefined}
+                  tabIndex={isActive ? 0 : -1}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      bridge.setActiveLayer(layer.uid);
+                    }
+                  }}
                   onClick={() => bridge.setActiveLayer(layer.uid)}
                   style={{
                     paddingLeft: `${paddingLeft}px`,
@@ -376,6 +359,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                     <button
                       type="button"
                       aria-label={`Toggle Expand ${layer.name}`}
+                      aria-expanded={!layer.collapsed}
                       onClick={(e) => {
                         e.stopPropagation();
                         bridge.setLayerCollapsed(layer.uid, !layer.collapsed);
@@ -394,6 +378,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                   <button
                     type="button"
                     aria-label={`Toggle Visibility ${layer.name}`}
+                    aria-pressed={layer.visible}
                     onClick={(e) => {
                       e.stopPropagation();
                       bridge.updateLayerProperties(layer.uid, { visible: !layer.visible });
@@ -463,6 +448,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                             type="button"
                             title={t.panels.clippingMask}
                             aria-label={`Clipping Mask ${layer.name}`}
+                            aria-pressed={layer.clippingMask}
                             onClick={(e) => {
                               e.stopPropagation();
                               bridge.updateLayerProperties(layer.uid, {
@@ -482,6 +468,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                             type="button"
                             title={t.panels.alphaLock}
                             aria-label={`Alpha Lock ${layer.name}`}
+                            aria-pressed={layer.alphaLock}
                             onClick={(e) => {
                               e.stopPropagation();
                               bridge.updateLayerProperties(layer.uid, {
@@ -500,8 +487,11 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                       )}
 
                       {isGrp && (
-                        <span className="text-[9px] font-semibold tracking-wider text-amber-400/80 uppercase">
-                          {layer.blendMode === BlendMode.PASS_THROUGH ? 'Pass-Through' : 'Isolado'}
+                        <span
+                          title={layer.blendMode === BlendMode.PASS_THROUGH ? 'Pass-Through' : 'Isolado'}
+                          className="text-[8px] font-bold tracking-wider text-amber-400/80 uppercase"
+                        >
+                          {layer.blendMode === BlendMode.PASS_THROUGH ? 'PT' : 'ISO'}
                         </span>
                       )}
 
@@ -509,6 +499,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                         type="button"
                         title={`Bloquear ${layer.name}`}
                         aria-label={`Toggle Lock ${layer.name}`}
+                        aria-pressed={layer.locked}
                         onClick={(e) => {
                           e.stopPropagation();
                           bridge.updateLayerProperties(layer.uid, {
@@ -575,6 +566,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 type="button"
                 title={t.panels.clippingMask}
                 aria-label={`Toggle Clipping Mask active layer ${activeLayer.name}`}
+                aria-pressed={activeLayer.clippingMask}
                 onClick={() =>
                   bridge.updateLayerProperties(activeLayer.uid, {
                     clippingMask: !activeLayer.clippingMask,
@@ -593,6 +585,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 type="button"
                 title={t.panels.alphaLock}
                 aria-label={`Toggle Alpha Lock active layer ${activeLayer.name}`}
+                aria-pressed={activeLayer.alphaLock}
                 onClick={() =>
                   bridge.updateLayerProperties(activeLayer.uid, {
                     alphaLock: !activeLayer.alphaLock,
@@ -611,6 +604,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 type="button"
                 title={`Bloquear ${activeLayer.name}`}
                 aria-label={`Toggle Lock active layer ${activeLayer.name}`}
+                aria-pressed={activeLayer.locked}
                 onClick={() =>
                   bridge.updateLayerProperties(activeLayer.uid, {
                     locked: !activeLayer.locked,

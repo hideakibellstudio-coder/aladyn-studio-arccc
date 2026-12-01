@@ -130,7 +130,8 @@ export class ColorEngine {
   }
 
   /**
-   * Simulates ICC Color Profile soft-proofing and checks if a color exceeds printable CMYK/sRGB safe gamut.
+   * Legacy HSV-threshold heuristic associated with the selected profile label.
+   * This is not ICC color conversion, soft-proofing, or a geometric gamut test.
    */
   public static checkGamutWarning(color: ColorRGBA, profile: ICCProfileId): boolean {
     const hsv = this.rgbToHsv(color);
