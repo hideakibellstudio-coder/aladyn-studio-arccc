@@ -3,7 +3,7 @@
 //! Law 4: One algorithm, one place (viewport coordinate math lives in the engine, never improvised in UI).
 
 use crate::utils::{lerp, Point2D, PointerSample, SymmetryMode};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -60,19 +60,57 @@ pub fn get_bezier_preset(preset: CurvePresetId) -> (Point2D, Point2D) {
 /// Resolves X(t) = input using Newton-Raphson + binary search to correctly preserve
 /// 2D control point positions.
 /// Evaluates in constant time O(1) during stroke rendering.
-fn default_lut() -> [f32; BezierLutCurve::LUT_SIZE] {
-    [0.0; BezierLutCurve::LUT_SIZE]
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BezierLutCurve {
     pub p0: Point2D,
     pub p1: Point2D,
     pub p2: Point2D,
     pub p3: Point2D,
     pub enabled: bool,
-    #[serde(skip, default = "default_lut")]
+    #[serde(default)]
+    pub inverted: bool,
+    #[serde(skip_serializing)]
     lut: [f32; Self::LUT_SIZE],
+}
+
+#[derive(Deserialize)]
+struct BezierLutCurveWire {
+    p1: Point2D,
+    p2: Point2D,
+    enabled: bool,
+    #[serde(default)]
+    inverted: bool,
+}
+
+impl<'de> Deserialize<'de> for BezierLutCurve {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = BezierLutCurveWire::deserialize(deserializer)?;
+        if !wire.p1.x.is_finite()
+            || !wire.p1.y.is_finite()
+            || !wire.p2.x.is_finite()
+            || !wire.p2.y.is_finite()
+        {
+            return Err(serde::de::Error::custom(
+                "Bezier control points must contain finite coordinates",
+            ));
+        }
+
+        Ok(Self::new_with_inverted(
+            Point2D::new(
+                wire.p1.x.clamp(0.0, 1.0),
+                wire.p1.y.clamp(0.0, 1.0),
+            ),
+            Point2D::new(
+                wire.p2.x.clamp(0.0, 1.0),
+                wire.p2.y.clamp(0.0, 1.0),
+            ),
+            wire.enabled,
+            wire.inverted,
+        ))
+    }
 }
 
 impl PartialEq for BezierLutCurve {
@@ -82,6 +120,7 @@ impl PartialEq for BezierLutCurve {
             && self.p2 == other.p2
             && self.p3 == other.p3
             && self.enabled == other.enabled
+            && self.inverted == other.inverted
     }
 }
 
@@ -89,12 +128,22 @@ impl BezierLutCurve {
     pub const LUT_SIZE: usize = 256;
 
     pub fn new(p1: Point2D, p2: Point2D, enabled: bool) -> Self {
+        Self::new_with_inverted(p1, p2, enabled, false)
+    }
+
+    pub fn new_with_inverted(
+        p1: Point2D,
+        p2: Point2D,
+        enabled: bool,
+        inverted: bool,
+    ) -> Self {
         let mut curve = Self {
             p0: Point2D::new(0.0, 0.0),
             p1,
             p2,
             p3: Point2D::new(1.0, 1.0),
             enabled,
+            inverted,
             lut: [0.0; Self::LUT_SIZE],
         };
         curve.rebuild_lut();
@@ -117,9 +166,7 @@ impl BezierLutCurve {
     }
 
     pub fn invert(&mut self) {
-        self.p1 = Point2D::new(self.p1.x, 1.0 - self.p1.y);
-        self.p2 = Point2D::new(self.p2.x, 1.0 - self.p2.y);
-        self.rebuild_lut();
+        self.inverted = !self.inverted;
     }
 
     #[inline(always)]
@@ -204,8 +251,14 @@ impl BezierLutCurve {
             return input_val.clamp(0.0, 1.0);
         }
         let clamped = input_val.clamp(0.0, 1.0);
-        let idx = ((clamped * ((Self::LUT_SIZE - 1) as f64)) as usize).min(Self::LUT_SIZE - 1);
-        self.lut[idx] as f64
+        let position = clamped * ((Self::LUT_SIZE - 1) as f64);
+        let lower_index = position.floor() as usize;
+        let upper_index = (lower_index + 1).min(Self::LUT_SIZE - 1);
+        let fraction = position - lower_index as f64;
+        let lower = self.lut[lower_index] as f64;
+        let upper = self.lut[upper_index] as f64;
+        let value = lower + (upper - lower) * fraction;
+        if self.inverted { 1.0 - value } else { value }
     }
 }
 

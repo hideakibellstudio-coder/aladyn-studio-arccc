@@ -6,67 +6,107 @@ use crate::math::BezierLutCurve;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BrushCategory {
+    #[serde(alias = "Sketch")]
     Sketch,
+    #[serde(alias = "Ink")]
     Ink,
+    #[serde(alias = "Paint")]
     Paint,
+    #[serde(alias = "Airbrush")]
     Airbrush,
+    #[serde(alias = "Eraser")]
     Eraser,
+    #[serde(alias = "Pixel")]
     Pixel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EngineType {
+    #[serde(alias = "Standard")]
     Standard,
+    #[serde(alias = "Pencil")]
     Pencil,
+    #[serde(alias = "Inker")]
     Inker,
+    #[serde(alias = "Marker")]
     Marker,
+    #[serde(alias = "Watercolor")]
     Watercolor,
+    #[serde(alias = "OilImpasto")]
     OilImpasto,
+    #[serde(alias = "Eraser")]
     Eraser,
+    #[serde(alias = "Smudge")]
     Smudge,
+    #[serde(alias = "Blur")]
     Blur,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PencilParams {
+    #[serde(alias = "graphite_hardness")]
     pub graphite_hardness: f64,
+    #[serde(alias = "tilt_shading_enabled")]
     pub tilt_shading_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarkerParams {
+    #[serde(alias = "solvent_wetness")]
     pub solvent_wetness: f64,
+    #[serde(alias = "edge_darkening")]
     pub edge_darkening: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WatercolorParams {
+    #[serde(alias = "water_level")]
     pub water_level: f64,
+    #[serde(alias = "pigment_bleed")]
     pub pigment_bleed: f64,
+    #[serde(alias = "fringe_intensity")]
     pub fringe_intensity: f64,
     pub granulation: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OilImpastoParams {
+    #[serde(alias = "impasto_depth")]
     pub impasto_depth: f64,
+    #[serde(alias = "bristle_grooves")]
     pub bristle_grooves: f64,
+    #[serde(alias = "specular_brilliance")]
     pub specular_brilliance: f64,
     pub viscosity: f64,
+    /// Stroke-distance pigment depletion strength: 0 keeps an infinite load; 1 depletes fastest.
+    #[serde(alias = "paint_depletion")]
     pub paint_depletion: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SmudgeParams {
+    #[serde(alias = "mix_ratio")]
     pub mix_ratio: f64,
+    #[serde(alias = "color_pickup")]
     pub color_pickup: f64,
+    #[serde(alias = "smudge_stretch")]
     pub smudge_stretch: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BlurParams {
+    #[serde(alias = "blur_radius")]
     pub blur_radius: f64,
+    #[serde(alias = "blur_strength")]
     pub blur_strength: f64,
 }
 
@@ -82,7 +122,9 @@ pub struct BrushPreset {
     pub size_px: f64,
     pub min_size_ratio: f64,
     pub min_opacity_ratio: f64,
+    /// Stroke-wide opacity ceiling in [0,1]; zero disables pigment deposition.
     pub opacity: f64,
+    /// Per-dab deposition rate in [0,1]; zero disables pigment deposition.
     pub flow: f64,
     pub hardness: f64,
     pub spacing_ratio: f64,
@@ -101,6 +143,9 @@ pub struct BrushPreset {
     pub pressure_size_curve: Option<BezierLutCurve>,
     pub pressure_flow_curve: Option<BezierLutCurve>,
     pub velocity_size_curve: Option<BezierLutCurve>,
+    /// Minimum size multiplier when the velocity-size sensor reaches its lowest curve output.
+    #[serde(default = "default_min_velocity_size_ratio")]
+    pub min_velocity_size_ratio: f64,
 
     pub velocity_to_flow: f64,
     pub scatter_count: usize,
@@ -115,6 +160,75 @@ pub struct BrushPreset {
     pub oil_params: Option<OilImpastoParams>,
     pub smudge_params: Option<SmudgeParams>,
     pub blur_params: Option<BlurParams>,
+}
+
+fn default_min_velocity_size_ratio() -> f64 {
+    0.1
+}
+
+impl BrushPreset {
+    /// Validates material settings before they become accepted engine state.
+    /// Renderers may clamp defensively, but persisted values must match their effective range.
+    pub fn validate_material_parameters(&self) -> Result<(), &'static str> {
+        let in_unit_interval = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
+
+        if !in_unit_interval(self.min_velocity_size_ratio) {
+            return Err("minVelocitySizeRatio must be finite and in [0,1]");
+        }
+        if !in_unit_interval(self.texture_strength) {
+            return Err("textureStrength must be finite and in [0,1]");
+        }
+
+        if let Some(parameters) = self.pencil_params.as_ref() {
+            if !in_unit_interval(parameters.graphite_hardness) {
+                return Err("pencilParams.graphiteHardness must be finite and in [0,1]");
+            }
+        }
+        if let Some(parameters) = self.marker_params.as_ref() {
+            if !in_unit_interval(parameters.solvent_wetness)
+                || !in_unit_interval(parameters.edge_darkening)
+            {
+                return Err("markerParams values must be finite and in [0,1]");
+            }
+        }
+        if let Some(parameters) = self.watercolor_params.as_ref() {
+            if !in_unit_interval(parameters.water_level)
+                || !in_unit_interval(parameters.pigment_bleed)
+                || !in_unit_interval(parameters.fringe_intensity)
+                || !in_unit_interval(parameters.granulation)
+            {
+                return Err("watercolorParams values must be finite and in [0,1]");
+            }
+        }
+        if let Some(parameters) = self.oil_params.as_ref() {
+            if !in_unit_interval(parameters.impasto_depth)
+                || !in_unit_interval(parameters.bristle_grooves)
+                || !in_unit_interval(parameters.specular_brilliance)
+                || !in_unit_interval(parameters.viscosity)
+                || !in_unit_interval(parameters.paint_depletion)
+            {
+                return Err("oilParams values must be finite and in [0,1]");
+            }
+        }
+        if let Some(parameters) = self.smudge_params.as_ref() {
+            if !in_unit_interval(parameters.mix_ratio)
+                || !in_unit_interval(parameters.color_pickup)
+                || !in_unit_interval(parameters.smudge_stretch)
+            {
+                return Err("smudgeParams values must be finite and in [0,1]");
+            }
+        }
+        if let Some(parameters) = self.blur_params.as_ref() {
+            if !parameters.blur_radius.is_finite()
+                || !(1.0..=5.0).contains(&parameters.blur_radius)
+                || !in_unit_interval(parameters.blur_strength)
+            {
+                return Err("blurParams.blurRadius must be in [1,5] and blurStrength in [0,1]");
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl Default for BrushPreset {
@@ -147,9 +261,10 @@ impl Default for BrushPreset {
             pressure_size_curve: None,
             pressure_flow_curve: None,
             velocity_size_curve: None,
+            min_velocity_size_ratio: default_min_velocity_size_ratio(),
             velocity_to_flow: 0.0,
             scatter_count: 1,
-            scatter_radius: 0.0,
+            scatter_radius: 1.0,
             end_taper_mode: "none".to_string(),
             end_taper_length: 20.0,
             pencil_params: None,

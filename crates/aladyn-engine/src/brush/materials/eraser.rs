@@ -52,7 +52,8 @@ impl IBrushMaterialEngine for EraserMaterial {
         }
 
         let cos_a = dab.angle_rad.cos();
-        let sin_a = dab.angle_rad.sin();
+        // The reference transforms into tip-local coordinates with the inverse angle.
+        let sin_a = -dab.angle_rad.sin();
         let roundness = dab.roundness.max(0.01);
         let inv_roundness = 1.0 / roundness;
 
@@ -89,6 +90,8 @@ impl IBrushMaterialEngine for EraserMaterial {
                 let x1 = max_x.min(tile_origin_x + (TILE_SIZE as i32) - 1);
                 let y0 = min_y.max(tile_origin_y);
                 let y1 = max_y.min(tile_origin_y + (TILE_SIZE as i32) - 1);
+                // Mirror the reference's lazy, once-per-tile mutable buffer acquisition.
+                let mut tile_buffer: Option<&mut [u8]> = None;
 
                 for py in y0..=y1 {
                     let dy = (py as f64) + 0.5 - dab.y;
@@ -110,9 +113,6 @@ impl IBrushMaterialEngine for EraserMaterial {
                         (x0, x1)
                     };
 
-                    let dy_sin_a = if is_circular { 0.0 } else { dy * sin_a };
-                    let dy_cos_a = if is_circular { dy } else { dy * cos_a };
-
                     for px in row_x0..=row_x1 {
                         if let Some(sel) = ctx.selection {
                             if !sel.is_selected(px as f64, py as f64) {
@@ -122,11 +122,12 @@ impl IBrushMaterialEngine for EraserMaterial {
 
                         let (dist_sq, rx, ry) = if is_circular {
                             let dx = (px as f64) + 0.5 - dab.x;
+                            // Circular bounds do not rotate an asymmetric tip mask in the TS reference.
                             (dx * dx + dy_sq, dx, dy)
                         } else {
                             let dx = (px as f64) + 0.5 - dab.x;
-                            let rx = dx * cos_a - dy_sin_a;
-                            let ry = (dx * sin_a + dy_cos_a) * inv_roundness;
+                            let rx = dx * cos_a - dy * sin_a;
+                            let ry = (dx * sin_a + dy * cos_a) * inv_roundness;
                             (rx * rx + ry * ry, rx, ry)
                         };
 
@@ -146,8 +147,8 @@ impl IBrushMaterialEngine for EraserMaterial {
                             if *shape != TipShapeId::Round {
                                 let tip_factor = TipShapeEngine::sample_tip(
                                     Some(shape),
-                                    rx / r.max(0.5),
-                                    ry / r.max(0.5),
+                                    rx / r,
+                                    ry / r,
                                     dab.hardness,
                                 );
                                 if tip_factor <= 0.001 {
@@ -168,11 +169,16 @@ impl IBrushMaterialEngine for EraserMaterial {
                         }
 
                         let erase_fraction = (dab.opacity * coverage).clamp(0.0, 1.0);
-                        if erase_fraction <= 0.001 {
+                        if erase_fraction <= 0.002 {
                             continue;
                         }
 
-                        let tile_data = ctx.grid.get_or_create_mutable_tile(tx, ty);
+                        if tile_buffer.is_none() {
+                            tile_buffer = Some(ctx.grid.get_or_create_mutable_tile(tx, ty));
+                        }
+                        let tile_data = tile_buffer
+                            .as_deref_mut()
+                            .expect("the Eraser tile buffer is initialized before pixel access");
                         let lx = (px - tile_origin_x) as usize;
                         let ly = (py - tile_origin_y) as usize;
                         let idx = (ly * TILE_SIZE + lx) * 4;
@@ -197,5 +203,332 @@ impl IBrushMaterialEngine for EraserMaterial {
         );
         ctx.grid.mark_damage(damage);
         Some(damage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EraserMaterial;
+    use crate::brush::materials::{IBrushMaterialEngine, MaterialRenderContext};
+    use crate::brush::preset::BrushPresetEngine;
+    use crate::brush::tip_shape::{TipShapeEngine, TipShapeId};
+    use crate::canvas::{SparseTileGrid, TILE_SIZE};
+    use crate::selection::SelectionMask;
+    use crate::utils::{ColorRGBA, DabInstance, PixelFormat, Rect};
+    use std::f64::consts::PI;
+
+    fn preset() -> crate::brush::preset::BrushPreset {
+        BrushPresetEngine::new().get_preset("precision-eraser")
+    }
+
+    fn dab() -> DabInstance {
+        DabInstance {
+            x: 32.5,
+            y: 32.5,
+            radius: 5.25,
+            opacity: 1.0,
+            hardness: 0.98,
+            angle_rad: 0.0,
+            roundness: 1.0,
+            color: ColorRGBA::new(0, 0, 0, 255),
+            erase: true,
+            texture_id: "none".to_string(),
+            texture_strength: 0.0,
+            wet_mix: 0.0,
+            tip_shape_id: None,
+        }
+    }
+
+    fn render(
+        material: &mut EraserMaterial,
+        grid: &mut SparseTileGrid,
+        dab: &DabInstance,
+        alpha_lock: bool,
+        selection: Option<&SelectionMask>,
+    ) -> Option<Rect> {
+        let preset = preset();
+        let mut context = MaterialRenderContext {
+            grid,
+            canvas_width: 64.0,
+            canvas_height: 64.0,
+            alpha_lock,
+            selection,
+            ledger: None,
+            scratch_grid: None,
+            base_grid: None,
+            paper_color: None,
+            stroke_distance_px: 0.0,
+        };
+        material.render_dab(dab, &preset, &mut context)
+    }
+
+    fn blank_canvas() -> SparseTileGrid {
+        SparseTileGrid::new(PixelFormat::RGBA8)
+    }
+
+    fn solid_canvas(color: ColorRGBA) -> SparseTileGrid {
+        let mut grid = blank_canvas();
+        for y in 0..64 {
+            for x in 0..64 {
+                grid.write_pixel(x as f64, y as f64, color);
+            }
+        }
+        grid.take_damage_rect();
+        grid
+    }
+
+    #[test]
+    fn erase_only_reduces_alpha_and_preserves_rgb_even_at_zero_alpha() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        let mut material = EraserMaterial::new();
+        let mut dab = dab();
+        dab.opacity = 0.25;
+
+        render(&mut material, &mut grid, &dab, false, None);
+
+        let partial = grid.read_pixel(32.0, 32.0);
+        assert_eq!(
+            [partial.r, partial.g, partial.b, partial.a],
+            [91, 123, 157, 150]
+        );
+
+        dab.opacity = 1.0;
+        render(&mut material, &mut grid, &dab, false, None);
+
+        let cleared = grid.read_pixel(32.0, 32.0);
+        assert_eq!(
+            [cleared.r, cleared.g, cleared.b, cleared.a],
+            [91, 123, 157, 0]
+        );
+    }
+
+    #[test]
+    fn unallocated_tiles_and_transparent_pixels_are_no_ops() {
+        let mut grid = blank_canvas();
+        let mut material = EraserMaterial::new();
+        let dab = dab();
+
+        render(&mut material, &mut grid, &dab, false, None);
+        assert_eq!(
+            grid.active_tile_count(),
+            0,
+            "an eraser must not allocate empty tiles"
+        );
+
+        let bytes = grid.get_or_create_mutable_tile(0, 0);
+        let offset = (32 * TILE_SIZE + 32) * 4;
+        bytes[offset..offset + 4].copy_from_slice(&[19, 37, 73, 0]);
+        let before = bytes[offset..offset + 4].to_vec();
+
+        render(&mut material, &mut grid, &dab, false, None);
+
+        assert_eq!(
+            &grid.get_tile(0, 0).unwrap().view()[offset..offset + 4],
+            before.as_slice(),
+            "transparent RGB must remain byte-identical"
+        );
+    }
+
+    #[test]
+    fn alpha_lock_returns_without_mutating_pixels_or_damage() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        grid.take_damage_rect();
+        let mut material = EraserMaterial::new();
+
+        assert!(render(&mut material, &mut grid, &dab(), true, None).is_none());
+        assert_eq!(grid.read_pixel(32.0, 32.0).a, 200);
+        assert!(grid.take_damage_rect().is_none());
+    }
+
+    #[test]
+    fn rectangular_selection_limits_alpha_removal_to_selected_pixels() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(31.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        grid.write_pixel(34.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        let mut selection = SelectionMask::new();
+        selection.set_rect_selection(Some(Rect::new(30.0, 30.0, 2.0, 5.0)), 64.0, 64.0);
+        let mut material = EraserMaterial::new();
+
+        render(&mut material, &mut grid, &dab(), false, Some(&selection));
+
+        assert_eq!(grid.read_pixel(31.0, 32.0).a, 0);
+        assert_eq!(grid.read_pixel(34.0, 32.0).a, 200);
+    }
+
+    #[test]
+    fn sub_threshold_erase_strength_does_not_modify_alpha() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        let mut material = EraserMaterial::new();
+        let mut dab = dab();
+        dab.opacity = 0.0015;
+
+        render(&mut material, &mut grid, &dab, false, None);
+
+        assert_eq!(grid.read_pixel(32.0, 32.0).a, 200);
+    }
+
+    #[test]
+    fn circular_geometry_does_not_rotate_an_asymmetric_tip_mask() {
+        let color = ColorRGBA::new(180, 90, 45, 255);
+        let mut unrotated_grid = solid_canvas(color);
+        let mut rotated_grid = solid_canvas(color);
+        let mut unrotated_material = EraserMaterial::new();
+        let mut rotated_material = EraserMaterial::new();
+        let mut unrotated = dab();
+        unrotated.radius = 12.0;
+        unrotated.hardness = 0.9;
+        unrotated.tip_shape_id = Some("ink-splatter".to_string());
+        let mut rotated = unrotated.clone();
+        rotated.angle_rad = PI * 0.37;
+
+        render(
+            &mut unrotated_material,
+            &mut unrotated_grid,
+            &unrotated,
+            false,
+            None,
+        );
+        render(
+            &mut rotated_material,
+            &mut rotated_grid,
+            &rotated,
+            false,
+            None,
+        );
+
+        assert_eq!(
+            unrotated_grid.get_tile(0, 0).unwrap().view(),
+            rotated_grid.get_tile(0, 0).unwrap().view(),
+            "the TypeScript reference leaves circular-tip mask coordinates unrotated"
+        );
+    }
+
+    #[test]
+    fn elliptical_tip_coordinates_follow_reference_rotation_direction() {
+        let color = ColorRGBA::new(180, 90, 45, 255);
+        let mut grid = solid_canvas(color);
+        let mut material = EraserMaterial::new();
+        let mut dab = dab();
+        dab.radius = 10.0;
+        dab.hardness = 0.9;
+        dab.roundness = 0.62;
+        dab.angle_rad = 0.71;
+        dab.opacity = 0.73;
+        dab.tip_shape_id = Some("ink-splatter".to_string());
+        let tip = TipShapeId::InkSplatter;
+        let cos_a = dab.angle_rad.cos();
+        let sin_a = dab.angle_rad.sin();
+        let mut expected = None;
+
+        for py in 22..43 {
+            for px in 22..43 {
+                let dx = px as f64 + 0.5 - dab.x;
+                let dy = py as f64 + 0.5 - dab.y;
+
+                // Exact TypeScript reference transform.
+                let reference_x = dx * cos_a + dy * sin_a;
+                let reference_y = (-dx * sin_a + dy * cos_a) / dab.roundness;
+                let reference_dist_sq = reference_x * reference_x + reference_y * reference_y;
+                if reference_dist_sq >= dab.radius * dab.radius {
+                    continue;
+                }
+
+                // The pre-polish native transform rotated the mask in the opposite direction.
+                let old_x = dx * cos_a - dy * sin_a;
+                let old_y = (dx * sin_a + dy * cos_a) / dab.roundness;
+                let old_dist_sq = old_x * old_x + old_y * old_y;
+                if old_dist_sq >= dab.radius * dab.radius {
+                    continue;
+                }
+
+                let subpixel_band = (1.0 - dab.hardness) * dab.radius + 1.0;
+                let hard_span = (dab.radius - subpixel_band).max(0.0);
+                let reference_dist = reference_dist_sq.sqrt();
+                let old_dist = old_dist_sq.sqrt();
+                let reference_falloff = if reference_dist <= hard_span {
+                    1.0
+                } else {
+                    let t = (reference_dist - hard_span) / subpixel_band;
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                };
+                let old_falloff = if old_dist <= hard_span {
+                    1.0
+                } else {
+                    let t = (old_dist - hard_span) / subpixel_band;
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                };
+                let reference_tip = TipShapeEngine::sample_tip(
+                    Some(&tip),
+                    reference_x / dab.radius,
+                    reference_y / dab.radius,
+                    dab.hardness,
+                );
+                let old_tip = TipShapeEngine::sample_tip(
+                    Some(&tip),
+                    old_x / dab.radius,
+                    old_y / dab.radius,
+                    dab.hardness,
+                );
+                let reference_alpha =
+                    (255.0 * (1.0 - dab.opacity * reference_falloff * reference_tip)).round() as u8;
+                let old_alpha = (255.0 * (1.0 - dab.opacity * old_falloff * old_tip)).round() as u8;
+                if reference_tip > 0.05 && reference_alpha.abs_diff(old_alpha) >= 12 {
+                    expected = Some((px, py, reference_alpha));
+                    break;
+                }
+            }
+            if expected.is_some() {
+                break;
+            }
+        }
+
+        let (px, py, expected_alpha) =
+            expected.expect("the asymmetric mask must expose the rotation-sign difference");
+        render(&mut material, &mut grid, &dab, false, None);
+
+        assert_eq!(
+            grid.read_pixel(px as f64, py as f64).a,
+            expected_alpha,
+            "ellipse and asymmetric tip mask must use the same local coordinates as the reference"
+        );
+    }
+
+    #[test]
+    fn subpixel_tip_coordinates_are_normalized_by_the_actual_radius() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(91, 123, 157, 255));
+        let mut material = EraserMaterial::new();
+        let mut dab = dab();
+        dab.x = 32.3;
+        dab.radius = 0.3;
+        dab.hardness = 0.5;
+        dab.angle_rad = 0.0;
+        dab.tip_shape_id = Some("chisel".to_string());
+
+        render(&mut material, &mut grid, &dab, false, None);
+
+        assert_eq!(
+            grid.read_pixel(32.0, 32.0).a,
+            206,
+            "small tips must not be normalized against an artificial 0.5px floor"
+        );
+    }
+
+    #[test]
+    fn repeated_partial_erases_accumulate_subtractive_alpha() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(91, 123, 157, 200));
+        let mut material = EraserMaterial::new();
+        let mut dab = dab();
+        dab.opacity = 0.5;
+
+        render(&mut material, &mut grid, &dab, false, None);
+        assert_eq!(grid.read_pixel(32.0, 32.0).a, 100);
+
+        render(&mut material, &mut grid, &dab, false, None);
+        assert_eq!(grid.read_pixel(32.0, 32.0).a, 50);
     }
 }

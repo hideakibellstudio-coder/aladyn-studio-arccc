@@ -137,6 +137,63 @@ impl StrokeEngine {
         StabilizerState::new()
     }
 
+    /// Returns cumulative distance along the emitted, stabilized path.
+    /// Distances are measured in document pixels and are independent of event timestamps.
+    pub fn cumulative_path_distances(
+        previous: Option<PointerSample>,
+        initial_distance_px: f64,
+        samples: &[PointerSample],
+    ) -> Vec<f64> {
+        let mut previous = previous;
+        let mut travelled = if initial_distance_px.is_finite() {
+            initial_distance_px.max(0.0)
+        } else {
+            0.0
+        };
+        let mut distances = Vec::with_capacity(samples.len());
+
+        for sample in samples {
+            if let Some(last) = previous {
+                let segment = (sample.x - last.x).hypot(sample.y - last.y);
+                if segment.is_finite() {
+                    travelled += segment;
+                }
+            }
+            distances.push(travelled);
+            previous = Some(*sample);
+        }
+
+        distances
+    }
+
+    /// Returns cumulative distances for samples emitted at fixed arc-length spacing.
+    /// The initial dab at stroke distance zero has already been rendered by begin_stroke.
+    pub fn cumulative_spaced_path_distances(
+        initial_distance_px: f64,
+        step_distance_px: f64,
+        sample_count: usize,
+    ) -> Vec<f64> {
+        let mut travelled = if initial_distance_px.is_finite() {
+            initial_distance_px.max(0.0)
+        } else {
+            0.0
+        };
+        let step = if step_distance_px.is_finite() {
+            step_distance_px.max(0.35)
+        } else {
+            0.35
+        };
+        let mut distances = Vec::with_capacity(sample_count);
+
+        for _ in 0..sample_count {
+            let next = travelled + step;
+            travelled = if next.is_finite() { next } else { f64::MAX };
+            distances.push(travelled);
+        }
+
+        distances
+    }
+
     pub fn stabilize_sample(
         state: &mut StabilizerState,
         raw: PointerSample,
@@ -593,5 +650,68 @@ impl StrokeEngine {
             });
         }
         samples
+    }
+}
+
+
+#[cfg(test)]
+mod path_distance_tests {
+    use super::*;
+
+    fn sample(x: f64, y: f64, timestamp_ms: f64) -> PointerSample {
+        PointerSample {
+            x,
+            y,
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms,
+        }
+    }
+
+    #[test]
+    fn cumulative_distance_is_independent_of_sample_density_on_a_straight_path() {
+        let previous = Some(sample(0.0, 0.0, 0.0));
+        let sparse = StrokeEngine::cumulative_path_distances(
+            previous,
+            0.0,
+            &[sample(10.0, 0.0, 50.0)],
+        );
+        let dense = StrokeEngine::cumulative_path_distances(
+            previous,
+            0.0,
+            &[
+                sample(2.5, 0.0, 1.0),
+                sample(5.0, 0.0, 2.0),
+                sample(7.5, 0.0, 3.0),
+                sample(10.0, 0.0, 4.0),
+            ],
+        );
+
+        assert_eq!(sparse, vec![10.0]);
+        assert_eq!(dense, vec![2.5, 5.0, 7.5, 10.0]);
+        assert_eq!(dense.last(), sparse.last());
+    }
+
+    #[test]
+    fn cumulative_distance_tracks_the_stabilized_curve_not_the_endpoint_chord() {
+        let distances = StrokeEngine::cumulative_path_distances(
+            Some(sample(0.0, 0.0, 0.0)),
+            0.0,
+            &[sample(3.0, 4.0, 1.0), sample(3.0, 8.0, 2.0)],
+        );
+
+        assert_eq!(distances, vec![5.0, 9.0]);
+    }
+
+    #[test]
+    fn cumulative_distance_continues_from_the_existing_session_total() {
+        let distances = StrokeEngine::cumulative_path_distances(
+            Some(sample(10.0, 10.0, 100.0)),
+            37.5,
+            &[sample(13.0, 14.0, 1.0), sample(16.0, 18.0, 2.0)],
+        );
+
+        assert_eq!(distances, vec![42.5, 47.5]);
     }
 }

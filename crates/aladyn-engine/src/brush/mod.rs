@@ -18,6 +18,40 @@ use std::f64::consts::PI;
 pub struct BrushEngine;
 
 impl BrushEngine {
+    /// Resolves independent pressure and velocity size sensors into one size multiplier.
+    /// Missing velocity means no velocity modulation; pressure remains usable on first contact.
+    #[inline]
+    pub fn calculate_size_factor(
+        pressure: f64,
+        velocity_px_ms: Option<f64>,
+        preset: &BrushPreset,
+    ) -> f64 {
+        let raw_pressure = clamp(pressure, 0.0, 1.0);
+        let mapped_pressure = preset
+            .pressure_size_curve
+            .as_ref()
+            .map(|curve| curve.sample(raw_pressure))
+            .unwrap_or(raw_pressure);
+        let pressure_factor = if preset.pressure_size {
+            let minimum = clamp(preset.min_size_ratio, 0.0, 1.0);
+            minimum + (1.0 - minimum) * mapped_pressure
+        } else {
+            1.0
+        };
+
+        let velocity_factor = match (preset.velocity_size_curve.as_ref(), velocity_px_ms) {
+            (Some(curve), Some(velocity)) if curve.enabled && velocity.is_finite() => {
+                let normalized_velocity = clamp((velocity - 0.4) / 2.2, 0.0, 1.0);
+                let mapped_velocity = curve.sample(normalized_velocity);
+                let minimum = clamp(preset.min_velocity_size_ratio, 0.0, 1.0);
+                minimum + (1.0 - minimum) * mapped_velocity
+            }
+            _ => 1.0,
+        };
+
+        clamp(pressure_factor * velocity_factor, 0.0, 1.0)
+    }
+
     pub fn build_dabs_for_sample(
         sample: &PointerSample,
         trajectory_angle_rad: f64,
@@ -28,19 +62,15 @@ impl BrushEngine {
         symmetry: SymmetryMode,
         velocity_px_ms: Option<f64>,
     ) -> Vec<DabInstance> {
-        let raw_pressure = clamp(sample.pressure, 0.0, 1.0);
-        let mapped_size_pressure = preset
-            .pressure_size_curve
-            .as_ref()
-            .map(|c| c.sample(raw_pressure))
-            .unwrap_or(raw_pressure);
+        let preset_opacity = clamp(preset.opacity, 0.0, 1.0);
+        let preset_flow = clamp(preset.flow, 0.0, 1.0);
+        if preset_opacity <= 0.0 || preset_flow <= 0.0 {
+            return Vec::new();
+        }
 
-        let min_size = clamp(preset.min_size_ratio, 0.0, 1.0);
-        let size_factor = if preset.pressure_size {
-            min_size + (1.0 - min_size) * mapped_size_pressure
-        } else {
-            1.0
-        };
+        let raw_pressure = clamp(sample.pressure, 0.0, 1.0);
+        let size_factor =
+            Self::calculate_size_factor(raw_pressure, velocity_px_ms, preset);
         let radius = ((preset.size_px * size_factor) * 0.5).max(0.5);
 
         let mapped_flow_pressure = preset
@@ -64,8 +94,15 @@ impl BrushEngine {
             }
         }
 
-        let dab_opacity = (preset.opacity * preset.flow * opacity_factor * velocity_flow_factor)
-            .clamp(0.005, 1.0);
+        // Standard material owns flow deposition; opacity is its stroke ceiling.
+        // Other materials consume one combined dab strength and must not apply flow twice.
+        let material_strength = if preset.engine_type == EngineType::Standard {
+            preset_opacity
+        } else {
+            preset_opacity * preset_flow
+        };
+        let dab_opacity = (material_strength * opacity_factor * velocity_flow_factor)
+            .clamp(0.0, 1.0);
         let base_angle_rad = (preset.angle_deg * PI) / 180.0;
         let final_angle_rad = if preset.follow_trajectory {
             trajectory_angle_rad + base_angle_rad
@@ -102,27 +139,93 @@ impl BrushEngine {
             symmetry,
         );
 
+        let scatter_count = if preset.scatter_count > 1 {
+            preset.scatter_count.min(16)
+        } else {
+            1
+        };
+        let scatter_radius_scale = preset.scatter_radius;
         let mut dabs = Vec::new();
+
         for pt in base_points {
-            dabs.push(DabInstance {
-                x: pt.x,
-                y: pt.y,
-                radius: dab_radius,
-                opacity: dab_opacity,
-                hardness: preset.hardness,
-                angle_rad: dab_angle,
-                roundness: dab_roundness,
-                color: active_color,
-                erase: preset.is_eraser,
-                texture_id: preset.texture_id.clone(),
-                texture_strength: preset.texture_strength,
-                wet_mix: preset.wet_mix,
-                tip_shape_id: if preset.tip_shape_id != "round" {
-                    Some(preset.tip_shape_id.clone())
-                } else {
-                    None
-                },
-            });
+            if scatter_count == 1 {
+                dabs.push(DabInstance {
+                    x: pt.x,
+                    y: pt.y,
+                    radius: dab_radius,
+                    opacity: dab_opacity,
+                    hardness: preset.hardness,
+                    angle_rad: dab_angle,
+                    roundness: dab_roundness,
+                    color: active_color,
+                    erase: preset.is_eraser || preset.engine_type == EngineType::Eraser,
+                    texture_id: preset.texture_id.clone(),
+                    texture_strength: preset.texture_strength,
+                    wet_mix: preset.wet_mix,
+                    tip_shape_id: if preset.tip_shape_id != "round" {
+                        Some(preset.tip_shape_id.clone())
+                    } else {
+                        None
+                    },
+                });
+                continue;
+            }
+
+            // Deterministic directional particle scatter; mirrors the TypeScript
+            // reference hash so the native runtime and parity oracle place each dab
+            // at the same coordinates for a given pointer sample.
+            let perpendicular_angle = dab_angle + PI * 0.5;
+            let cos_perpendicular = perpendicular_angle.cos();
+            let sin_perpendicular = perpendicular_angle.sin();
+            let cos_tangent = dab_angle.cos();
+            let sin_tangent = dab_angle.sin();
+
+            for particle_index in 0..scatter_count {
+                let k = particle_index as f64;
+                let seed = (sample.x * 12.9898 + sample.y * 78.233 + k * 37.719).sin()
+                    * 43758.5453;
+                let random_perpendicular = (seed - seed.floor()) * 2.0 - 1.0;
+                let seed_2 = (sample.x * 39.346 + sample.y * 11.135 + k * 83.153).sin()
+                    * 23421.631;
+                let random_tangent = (seed_2 - seed_2.floor()) * 2.0 - 1.0;
+                let seed_3 = (sample.x * 71.192 + sample.y * 43.831 + k * 59.217).sin()
+                    * 31234.123;
+                let random_size = seed_3 - seed_3.floor();
+
+                let perpendicular_distance = random_perpendicular * dab_radius * scatter_radius_scale;
+                let tangential_distance = random_tangent * dab_radius * 0.35;
+                let particle_x = pt.x
+                    + cos_perpendicular * perpendicular_distance
+                    + cos_tangent * tangential_distance;
+                let particle_y = pt.y
+                    + sin_perpendicular * perpendicular_distance
+                    + sin_tangent * tangential_distance;
+                let particle_radius = (dab_radius * (0.35 + 0.65 * random_size)
+                    / ((scatter_count as f64 * 0.4 + 0.6).sqrt()))
+                    .max(0.6);
+                let particle_opacity =
+                    (dab_opacity * (0.7 + 0.3 * random_size)).clamp(0.0, 1.0);
+
+                dabs.push(DabInstance {
+                    x: particle_x,
+                    y: particle_y,
+                    radius: particle_radius,
+                    opacity: particle_opacity,
+                    hardness: preset.hardness,
+                    angle_rad: dab_angle,
+                    roundness: dab_roundness,
+                    color: active_color,
+                    erase: preset.is_eraser || preset.engine_type == EngineType::Eraser,
+                    texture_id: preset.texture_id.clone(),
+                    texture_strength: preset.texture_strength,
+                    wet_mix: preset.wet_mix,
+                    tip_shape_id: if preset.tip_shape_id != "round" {
+                        Some(preset.tip_shape_id.clone())
+                    } else {
+                        None
+                    },
+                });
+            }
         }
         dabs
     }
@@ -140,6 +243,40 @@ impl BrushEngine {
         base_grid: Option<&SparseTileGrid>,
         paper_color: Option<ColorRGBA>,
     ) -> Option<Rect> {
+        Self::rasterize_dab_at_stroke_distance(
+            grid,
+            dab,
+            preset,
+            canvas_width,
+            canvas_height,
+            alpha_lock,
+            selection,
+            ledger,
+            scratch_grid,
+            base_grid,
+            paper_color,
+            0.0,
+        )
+    }
+
+    /// Rasterizes a dab with the path distance supplied by its owning stroke session.
+    pub fn rasterize_dab_at_stroke_distance(
+        grid: &mut SparseTileGrid,
+        dab: &DabInstance,
+        preset: &BrushPreset,
+        canvas_width: f64,
+        canvas_height: f64,
+        alpha_lock: bool,
+        selection: Option<&SelectionMask>,
+        ledger: Option<&mut StrokeInkLedger>,
+        scratch_grid: Option<&mut SparseTileGrid>,
+        base_grid: Option<&SparseTileGrid>,
+        paper_color: Option<ColorRGBA>,
+        stroke_distance_px: f64,
+    ) -> Option<Rect> {
+        if dab.opacity <= 0.0 {
+            return None;
+        }
         let mut material = MaterialFactory::create(preset.engine_type);
         let mut ctx = MaterialRenderContext {
             grid,
@@ -151,6 +288,42 @@ impl BrushEngine {
             scratch_grid,
             base_grid,
             paper_color,
+            stroke_distance_px,
+        };
+        material.render_dab(dab, preset, &mut ctx)
+    }
+
+    /// Rasterizes through a material session owned by the active stroke.
+    /// The session preserves per-lane reservoirs and reusable scratch buffers across dabs.
+    pub fn rasterize_dab_with_material_session_at_stroke_distance(
+        grid: &mut SparseTileGrid,
+        dab: &DabInstance,
+        preset: &BrushPreset,
+        canvas_width: f64,
+        canvas_height: f64,
+        alpha_lock: bool,
+        selection: Option<&SelectionMask>,
+        ledger: Option<&mut StrokeInkLedger>,
+        scratch_grid: Option<&mut SparseTileGrid>,
+        base_grid: Option<&SparseTileGrid>,
+        paper_color: Option<ColorRGBA>,
+        stroke_distance_px: f64,
+        material: &mut BrushMaterialSession,
+    ) -> Option<Rect> {
+        if dab.opacity <= 0.0 {
+            return None;
+        }
+        let mut ctx = MaterialRenderContext {
+            grid,
+            canvas_width,
+            canvas_height,
+            alpha_lock,
+            selection,
+            ledger,
+            scratch_grid,
+            base_grid,
+            paper_color,
+            stroke_distance_px,
         };
         material.render_dab(dab, preset, &mut ctx)
     }

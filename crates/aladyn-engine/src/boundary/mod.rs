@@ -5,6 +5,7 @@
 //! - Active stroke in progress is rasterized to a scratch grid and composited WYSIWYG with the active layer,
 //!   allowing atomic Esc cancellation (zero History/Redo pollution) or atomic commit on pointerUp.
 
+use crate::brush::materials::{BrushMaterialSession, MaterialRenderContext, OilSweptStrokeRenderer};
 use crate::brush::{BrushEngine, BrushPreset, BrushPresetEngine, EngineType, StrokeInkLedger};
 use crate::canvas::{SparseTileGrid, TileCoord, TILE_SIZE};
 use crate::color::ColorEngine;
@@ -16,11 +17,141 @@ use crate::selection::SelectionMask;
 use crate::stroke::{PressureCalibration, PressureCalibrationSpec, StabilizerState, StrokeEngine};
 use crate::texture::{get_builtin_textures, TextureDescriptor};
 use crate::utils::{
-    fnv1a_hash_bytes, union_rect, ColorHSV, ColorRGBA, ColorSpaceMode, ICCProfileId, PixelFormat,
-    Point2D, PointerSample, Rect, SymmetryMode,
+    fnv1a_hash_bytes, union_rect, ColorHSV, ColorRGBA, ColorSpaceMode, DabInstance, ICCProfileId,
+    PixelFormat, Point2D, PointerSample, Rect, SymmetryMode,
 };
 use std::f64::consts::PI;
 
+#[inline]
+fn rasterize_active_stroke_dabs(
+    session: &mut ActiveStrokeSession,
+    dabs: &[DabInstance],
+    stroke_distance_px: f64,
+    canvas_width: f64,
+    canvas_height: f64,
+    alpha_lock: bool,
+    selection: &SelectionMask,
+    paper_color: Option<ColorRGBA>,
+) -> Option<Rect> {
+    let use_swept_oil =
+        session.preset.engine_type == EngineType::OilImpasto && !session.preset.is_eraser;
+    let mut damage: Option<Rect> = None;
+
+    for (lane, dab) in dabs.iter().enumerate() {
+        let current_damage = if use_swept_oil && !dab.erase {
+            while session.swept_oil_renderers.len() <= lane {
+                session
+                    .swept_oil_renderers
+                    .push(OilSweptStrokeRenderer::new());
+            }
+            let renderer = &mut session.swept_oil_renderers[lane];
+            let mut context = MaterialRenderContext {
+                grid: &mut session.scratch_grid,
+                canvas_width,
+                canvas_height,
+                alpha_lock,
+                selection: Some(selection),
+                ledger: Some(&mut session.ledger),
+                scratch_grid: None,
+                base_grid: Some(&session.base_layer_grid),
+                paper_color,
+                stroke_distance_px,
+            };
+            if renderer.is_active() {
+                renderer.extend(dab, stroke_distance_px, &session.preset, &mut context)
+            } else {
+                renderer.begin(dab, stroke_distance_px, &session.preset, &mut context)
+            }
+        } else {
+            while session.material_sessions.len() <= lane {
+                session
+                    .material_sessions
+                    .push(BrushMaterialSession::new(session.preset.engine_type));
+            }
+            let material = &mut session.material_sessions[lane];
+            BrushEngine::rasterize_dab_with_material_session_at_stroke_distance(
+                &mut session.scratch_grid,
+                dab,
+                &session.preset,
+                canvas_width,
+                canvas_height,
+                alpha_lock,
+                Some(selection),
+                Some(&mut session.ledger),
+                None,
+                Some(&session.base_layer_grid),
+                paper_color,
+                stroke_distance_px,
+                material,
+            )
+        };
+
+        damage = union_rect(damage, current_damage);
+        session.dabs_count += 1;
+    }
+
+    damage
+}
+
+fn finish_active_material_strokes(
+    session: &mut ActiveStrokeSession,
+    canvas_width: f64,
+    canvas_height: f64,
+    alpha_lock: bool,
+    selection: &SelectionMask,
+    paper_color: Option<ColorRGBA>,
+) {
+    for material in &mut session.material_sessions {
+        let mut context = MaterialRenderContext {
+            grid: &mut session.scratch_grid,
+            canvas_width,
+            canvas_height,
+            alpha_lock,
+            selection: Some(selection),
+            ledger: Some(&mut session.ledger),
+            scratch_grid: None,
+            base_grid: Some(&session.base_layer_grid),
+            paper_color,
+            stroke_distance_px: session.stroke_distance_px,
+        };
+        material.end_stroke(&session.preset, &mut context);
+    }
+}
+
+fn finish_active_swept_oil_stroke(
+    session: &mut ActiveStrokeSession,
+    canvas_width: f64,
+    canvas_height: f64,
+    alpha_lock: bool,
+    selection: &SelectionMask,
+    paper_color: Option<ColorRGBA>,
+) -> Option<Rect> {
+    if session.preset.engine_type != EngineType::OilImpasto {
+        return None;
+    }
+
+    let mut damage: Option<Rect> = None;
+    for renderer in &mut session.swept_oil_renderers {
+        if !renderer.is_active() {
+            continue;
+        }
+        let mut context = MaterialRenderContext {
+            grid: &mut session.scratch_grid,
+            canvas_width,
+            canvas_height,
+            alpha_lock,
+            selection: Some(selection),
+            ledger: Some(&mut session.ledger),
+            scratch_grid: None,
+            base_grid: Some(&session.base_layer_grid),
+            paper_color,
+            stroke_distance_px: session.stroke_distance_px,
+        };
+        let current_damage = renderer.finish_last(&session.preset, &mut context);
+        damage = union_rect(damage, current_damage);
+    }
+    damage
+}
 pub struct ActiveStrokeSession {
     pub target_layer_uid: u32,
     pub preset: BrushPreset,
@@ -29,8 +160,16 @@ pub struct ActiveStrokeSession {
     pub stabilizer: StabilizerState,
     pub pre_stroke_snapshot: LayerStackSnapshot,
     pub ledger: StrokeInkLedger,
+    /// One continuous oil renderer per symmetry-generated dab lane.
+    pub swept_oil_renderers: Vec<OilSweptStrokeRenderer>,
+    /// One persistent material engine per symmetry lane for the active stroke.
+    pub material_sessions: Vec<BrushMaterialSession>,
     pub base_layer_grid: SparseTileGrid,
     pub last_emitted_sample: Option<PointerSample>,
+    /// Cumulative stabilized pointer travel in document pixels for this stroke.
+    pub stroke_distance_px: f64,
+    /// Last accepted segment speed, reused by stabilizer catch-up and liftoff flush.
+    pub last_velocity_px_ms: Option<f64>,
     pub dabs_count: usize,
     pub accumulated_processing_ms: f64,
     pub accumulated_damage: Option<Rect>,
@@ -449,8 +588,12 @@ impl AladynPaintingEngineFacade {
             stabilizer,
             pre_stroke_snapshot,
             ledger,
+            swept_oil_renderers: Vec::new(),
+            material_sessions: Vec::new(),
             base_layer_grid,
             last_emitted_sample: Some(smoothed),
+            stroke_distance_px: 0.0,
+            last_velocity_px_ms: None,
             dabs_count: 0,
             accumulated_processing_ms: 0.0,
             accumulated_damage: None,
@@ -474,29 +617,21 @@ impl AladynPaintingEngineFacade {
             None,
         );
 
-        let mut step_damage: Option<Rect> = None;
         let canvas_w = self.ctx.width as f64;
         let canvas_h = self.ctx.height as f64;
         let alpha_lock = active_layer.alpha_lock;
         let sel = &self.ctx.selection;
 
-        for dab in &dabs {
-            let dmg = BrushEngine::rasterize_dab(
-                &mut session.scratch_grid,
-                dab,
-                &session.preset,
-                canvas_w,
-                canvas_h,
-                alpha_lock,
-                Some(sel),
-                Some(&mut session.ledger),
-                None,
-                Some(&session.base_layer_grid),
-                effective_paper_color,
-            );
-            step_damage = union_rect(step_damage, dmg);
-            session.dabs_count += 1;
-        }
+        let step_damage = rasterize_active_stroke_dabs(
+            &mut session,
+            &dabs,
+            0.0,
+            canvas_w,
+            canvas_h,
+            alpha_lock,
+            sel,
+            effective_paper_color,
+        );
 
         session.accumulated_damage = union_rect(session.accumulated_damage, step_damage);
         session.accumulated_processing_ms +=
@@ -545,23 +680,28 @@ impl AladynPaintingEngineFacade {
             effective_stabilizer,
         );
 
-        let mapped_pressure = session
-            .preset
-            .pressure_size_curve
-            .as_ref()
-            .map(|c| c.sample(smoothed.pressure))
-            .unwrap_or(smoothed.pressure);
-        let min_size = session.preset.min_size_ratio;
-        let current_size_ratio = if session.preset.pressure_size {
-            min_size + (1.0 - min_size) * mapped_pressure
-        } else {
-            1.0
-        };
-        let current_radius = (session.preset.size_px * current_size_ratio) * 0.5;
+        let last_sample = session.last_emitted_sample;
+        let segment_length = last_sample
+            .map(|previous| (smoothed.x - previous.x).hypot(smoothed.y - previous.y))
+            .unwrap_or(0.0);
+        let segment_duration_ms = last_sample
+            .map(|previous| (smoothed.timestamp_ms - previous.timestamp_ms).max(1.0))
+            .unwrap_or(16.0);
+        let velocity_px_ms = segment_length / segment_duration_ms;
+        session.last_velocity_px_ms = Some(velocity_px_ms);
+
+        let size_factor = BrushEngine::calculate_size_factor(
+            smoothed.pressure,
+            Some(velocity_px_ms),
+            &session.preset,
+        );
+        let current_radius = (session.preset.size_px * size_factor) * 0.5;
 
         let spacing_ratio = session.preset.spacing_ratio.max(0.04);
         let effective_diameter = (current_radius * 2.0).max(0.5);
-        let step_px = if session.preset.engine_type == EngineType::Inker {
+        let step_px = if session.preset.engine_type == EngineType::OilImpasto {
+            OilSweptStrokeRenderer::recommended_pose_spacing_px(effective_diameter, spacing_ratio)
+        } else if session.preset.engine_type == EngineType::Inker {
             (effective_diameter * spacing_ratio).max(0.25)
         } else {
             let large_thresh = 48.0;
@@ -600,28 +740,27 @@ impl AladynPaintingEngineFacade {
         } else {
             128
         };
-        let (eff_samples, eff_angles) = if samples.len() > max_dabs {
-            let stride = (samples.len() as f64) / (max_dabs as f64);
+        let sample_distances = StrokeEngine::cumulative_spaced_path_distances(
+            session.stroke_distance_px,
+            step_px,
+            samples.len(),
+        );
+        let (eff_samples, eff_angles, eff_distances) = if samples.len() > max_dabs {
             let mut s_vec = Vec::with_capacity(max_dabs);
             let mut a_vec = Vec::with_capacity(max_dabs);
+            let mut d_vec = Vec::with_capacity(max_dabs);
             for k in 0..max_dabs {
-                let idx = ((k as f64 * stride).floor() as usize).min(samples.len() - 1);
+                // Include both endpoints so the next batch starts at the actual emitted tip.
+                let fraction = k as f64 / (max_dabs - 1).max(1) as f64;
+                let idx = (fraction * (samples.len() - 1) as f64).round() as usize;
                 s_vec.push(samples[idx]);
                 a_vec.push(angles[idx]);
+                d_vec.push(sample_distances[idx]);
             }
-            (s_vec, a_vec)
+            (s_vec, a_vec, d_vec)
         } else {
-            (samples, angles)
+            (samples, angles, sample_distances)
         };
-
-        let last_sample = session.last_emitted_sample;
-        let seg_len = last_sample
-            .map(|ls| (smoothed.x - ls.x).hypot(smoothed.y - ls.y))
-            .unwrap_or(0.0);
-        let dt = last_sample
-            .map(|ls| (smoothed.timestamp_ms - ls.timestamp_ms).max(1.0))
-            .unwrap_or(16.0);
-        let vel = seg_len / dt;
 
         let effective_paper_color = if self.ctx.layer_stack.paper_visible() {
             Some(self.ctx.layer_stack.paper_color())
@@ -644,25 +783,20 @@ impl AladynPaintingEngineFacade {
                 canvas_w,
                 canvas_h,
                 symmetry,
-                Some(vel),
+                Some(velocity_px_ms),
             );
-            for dab in &dabs {
-                let dmg = BrushEngine::rasterize_dab(
-                    &mut session.scratch_grid,
-                    dab,
-                    &session.preset,
-                    canvas_w,
-                    canvas_h,
-                    alpha_lock,
-                    Some(sel),
-                    Some(&mut session.ledger),
-                    None,
-                    Some(&session.base_layer_grid),
-                    effective_paper_color,
-                );
-                step_damage = union_rect(step_damage, dmg);
-                session.dabs_count += 1;
-            }
+            let sample_damage = rasterize_active_stroke_dabs(
+                session,
+                &dabs,
+                eff_distances[i],
+                canvas_w,
+                canvas_h,
+                alpha_lock,
+                sel,
+                effective_paper_color,
+            );
+            step_damage = union_rect(step_damage, sample_damage);
+            session.stroke_distance_px = eff_distances[i];
             session.last_emitted_sample = Some(eff_samples[i]);
         }
 
@@ -737,12 +871,18 @@ impl AladynPaintingEngineFacade {
         );
 
         let spacing_ratio = session.preset.spacing_ratio.max(0.04);
-        let step_px = if session.preset.engine_type == EngineType::Inker {
-            (session.preset.size_px * spacing_ratio)
-                .min(session.preset.size_px * 0.5 * 2.0 * spacing_ratio)
-                .max(0.75)
+        let catchup_size_factor = BrushEngine::calculate_size_factor(
+            next_smoothed.pressure,
+            session.last_velocity_px_ms,
+            &session.preset,
+        );
+        let catchup_diameter = (session.preset.size_px * catchup_size_factor).max(0.5);
+        let step_px = if session.preset.engine_type == EngineType::OilImpasto {
+            OilSweptStrokeRenderer::recommended_pose_spacing_px(catchup_diameter, spacing_ratio)
+        } else if session.preset.engine_type == EngineType::Inker {
+            (catchup_diameter * spacing_ratio).max(0.75)
         } else {
-            (session.preset.size_px * spacing_ratio).max(0.40)
+            (catchup_diameter * spacing_ratio).max(0.40)
         };
 
         let (samples, angles) = StrokeEngine::emit_spaced_samples(
@@ -768,6 +908,11 @@ impl AladynPaintingEngineFacade {
         let mut step_damage: Option<Rect> = None;
         let sel = &self.ctx.selection;
 
+        let sample_distances = StrokeEngine::cumulative_spaced_path_distances(
+            session.stroke_distance_px,
+            step_px,
+            samples.len(),
+        );
         for i in 0..samples.len() {
             let dabs = BrushEngine::build_dabs_for_sample(
                 &samples[i],
@@ -777,25 +922,20 @@ impl AladynPaintingEngineFacade {
                 canvas_w,
                 canvas_h,
                 self.ctx.symmetry_mode,
-                None,
+                session.last_velocity_px_ms,
             );
-            for dab in &dabs {
-                let dmg = BrushEngine::rasterize_dab(
-                    &mut session.scratch_grid,
-                    dab,
-                    &session.preset,
-                    canvas_w,
-                    canvas_h,
-                    alpha_lock,
-                    Some(sel),
-                    Some(&mut session.ledger),
-                    None,
-                    Some(&session.base_layer_grid),
-                    effective_paper_color,
-                );
-                step_damage = union_rect(step_damage, dmg);
-                session.dabs_count += 1;
-            }
+            let sample_damage = rasterize_active_stroke_dabs(
+                session,
+                &dabs,
+                sample_distances[i],
+                canvas_w,
+                canvas_h,
+                alpha_lock,
+                sel,
+                effective_paper_color,
+            );
+            step_damage = union_rect(step_damage, sample_damage);
+            session.stroke_distance_px = sample_distances[i];
             session.last_emitted_sample = Some(samples[i]);
         }
 
@@ -856,6 +996,9 @@ impl AladynPaintingEngineFacade {
             Ok(value) => value,
             Err(_) => return false,
         };
+        if updated.validate_material_parameters().is_err() {
+            return false;
+        }
         self.ctx.preset_engine.set_preset(updated);
         true
     }
@@ -1212,26 +1355,26 @@ impl AladynPaintingEngineFacade {
                 let canvas_w = self.ctx.width as f64;
                 let canvas_h = self.ctx.height as f64;
                 let symmetry = self.ctx.symmetry_mode;
+                let sel = &self.ctx.selection;
 
                 // Flush remaining lookahead segment with adaptive spacing
                 let spacing_ratio = session.preset.spacing_ratio.max(0.04);
                 let p_last_pressure = session
                     .last_emitted_sample
-                    .map(|s| s.pressure)
+                    .map(|sample| sample.pressure)
                     .unwrap_or(1.0);
-                let mapped_p = session
-                    .preset
-                    .pressure_size_curve
-                    .as_ref()
-                    .map(|c| c.sample(p_last_pressure))
-                    .unwrap_or(p_last_pressure);
-                let min_s = session.preset.min_size_ratio;
-                let last_eff_size = if session.preset.pressure_size {
-                    (session.preset.size_px * (min_s + (1.0 - min_s) * mapped_p)).max(0.5)
-                } else {
-                    session.preset.size_px
-                };
-                let step_px = if session.preset.engine_type == EngineType::Inker {
+                let last_size_factor = BrushEngine::calculate_size_factor(
+                    p_last_pressure,
+                    session.last_velocity_px_ms,
+                    &session.preset,
+                );
+                let last_eff_size = (session.preset.size_px * last_size_factor).max(0.5);
+                let step_px = if session.preset.engine_type == EngineType::OilImpasto {
+                    OilSweptStrokeRenderer::recommended_pose_spacing_px(
+                        last_eff_size,
+                        spacing_ratio,
+                    )
+                } else if session.preset.engine_type == EngineType::Inker {
                     (last_eff_size * spacing_ratio).max(0.25)
                 } else {
                     (last_eff_size * spacing_ratio).max(0.35)
@@ -1239,9 +1382,13 @@ impl AladynPaintingEngineFacade {
 
                 let (flush_samples, flush_angles) =
                     StrokeEngine::flush_lookahead_remaining(&mut session.stabilizer, step_px);
+                let flush_distances = StrokeEngine::cumulative_spaced_path_distances(
+                    session.stroke_distance_px,
+                    step_px,
+                    flush_samples.len(),
+                );
                 if !flush_samples.is_empty() {
                     let mut flush_damage: Option<Rect> = None;
-                    let sel = &self.ctx.selection;
                     for i in 0..flush_samples.len() {
                         let dabs = BrushEngine::build_dabs_for_sample(
                             &flush_samples[i],
@@ -1251,25 +1398,20 @@ impl AladynPaintingEngineFacade {
                             canvas_w,
                             canvas_h,
                             symmetry,
-                            None,
+                            session.last_velocity_px_ms,
                         );
-                        for dab in &dabs {
-                            let dmg = BrushEngine::rasterize_dab(
-                                &mut session.scratch_grid,
-                                dab,
-                                &session.preset,
-                                canvas_w,
-                                canvas_h,
-                                alpha_lock,
-                                Some(sel),
-                                Some(&mut session.ledger),
-                                None,
-                                Some(&session.base_layer_grid),
-                                effective_paper_color,
-                            );
-                            flush_damage = union_rect(flush_damage, dmg);
-                            session.dabs_count += 1;
-                        }
+                        let sample_damage = rasterize_active_stroke_dabs(
+                            &mut session,
+                            &dabs,
+                            flush_distances[i],
+                            canvas_w,
+                            canvas_h,
+                            alpha_lock,
+                            sel,
+                            effective_paper_color,
+                        );
+                        flush_damage = union_rect(flush_damage, sample_damage);
+                        session.stroke_distance_px = flush_distances[i];
                         session.last_emitted_sample = Some(flush_samples[i]);
                     }
                     session.accumulated_damage =
@@ -1296,12 +1438,12 @@ impl AladynPaintingEngineFacade {
                         let mut cur_y = p_last.y;
                         let start_p = p_last.pressure;
                         let mut micro_damage: Option<Rect> = None;
-                        let sel = &self.ctx.selection;
 
                         for i in 1..=num_steps {
                             let t = (i as f64) / (num_steps as f64);
                             cur_x += micro_step_px * exit_angle.cos();
                             cur_y += micro_step_px * exit_angle.sin();
+                            session.stroke_distance_px += micro_step_px;
                             let decay = (1.0 - t).powi(2);
                             let dec_p = (start_p * decay).max(0.005);
 
@@ -1322,34 +1464,52 @@ impl AladynPaintingEngineFacade {
                                 canvas_w,
                                 canvas_h,
                                 symmetry,
-                                None,
+                                session.last_velocity_px_ms,
                             );
 
-                            for mut dab in dabs {
+                            let mut tapered_dabs = dabs;
+                            for dab in &mut tapered_dabs {
                                 dab.radius = (dab.radius * decay).max(0.25);
                                 dab.opacity *= 1.0 - t;
-                                let dmg = BrushEngine::rasterize_dab(
-                                    &mut session.scratch_grid,
-                                    &dab,
-                                    &session.preset,
-                                    canvas_w,
-                                    canvas_h,
-                                    alpha_lock,
-                                    Some(sel),
-                                    Some(&mut session.ledger),
-                                    None,
-                                    Some(&session.base_layer_grid),
-                                    effective_paper_color,
-                                );
-                                micro_damage = union_rect(micro_damage, dmg);
-                                session.dabs_count += 1;
                             }
+                            let taper_distance = session.stroke_distance_px;
+                            let taper_damage = rasterize_active_stroke_dabs(
+                                &mut session,
+                                &tapered_dabs,
+                                taper_distance,
+                                canvas_w,
+                                canvas_h,
+                                alpha_lock,
+                                sel,
+                                effective_paper_color,
+                            );
+                            micro_damage = union_rect(micro_damage, taper_damage);
                         }
                         session.accumulated_damage =
                             union_rect(session.accumulated_damage, micro_damage);
                         liftoff_damage = union_rect(liftoff_damage, micro_damage);
                     }
                 }
+
+                let swept_finish_damage = finish_active_swept_oil_stroke(
+                    &mut session,
+                    canvas_w,
+                    canvas_h,
+                    alpha_lock,
+                    sel,
+                    effective_paper_color,
+                );
+                liftoff_damage = union_rect(liftoff_damage, swept_finish_damage);
+                session.accumulated_damage =
+                    union_rect(session.accumulated_damage, swept_finish_damage);
+                finish_active_material_strokes(
+                    &mut session,
+                    canvas_w,
+                    canvas_h,
+                    alpha_lock,
+                    sel,
+                    effective_paper_color,
+                );
 
                 // Push snapshot to HistoryEngine
                 self.ctx.history.push_snapshot(
@@ -1431,8 +1591,27 @@ impl AladynPaintingEngineFacade {
     }
 
     pub fn cancel_stroke(&mut self) {
-        if let Some(session) = self.ctx.active_stroke.take() {
+        if let Some(mut session) = self.ctx.active_stroke.take() {
             let dmg = session.accumulated_damage;
+            let alpha_lock = self
+                .ctx
+                .layer_stack
+                .get_layer_by_uid(session.target_layer_uid)
+                .map(|layer| layer.alpha_lock)
+                .unwrap_or(false);
+            let paper_color = if self.ctx.layer_stack.paper_visible() {
+                Some(self.ctx.layer_stack.paper_color())
+            } else {
+                None
+            };
+            finish_active_material_strokes(
+                &mut session,
+                self.ctx.width as f64,
+                self.ctx.height as f64,
+                alpha_lock,
+                &self.ctx.selection,
+                paper_color,
+            );
             self.ctx
                 .layer_stack
                 .restore_stack_cow(session.pre_stroke_snapshot);
@@ -2352,6 +2531,22 @@ mod canonical_ui_facade_tests {
         assert_eq!(after.spacing_ratio, 0.08);
         assert_eq!(after.engine_type, before.engine_type);
         assert!(!engine.update_active_preset_json(r#"{"sizePx":"not-a-number"}"#));
+        assert!(engine.update_active_preset_json(
+            r#"{"minVelocitySizeRatio":0.35}"#,
+        ));
+        assert_eq!(
+            engine.context().preset_engine.get_preset("g-pen-ink").min_velocity_size_ratio,
+            0.35,
+        );
+        assert!(!engine.update_active_preset_json(
+            r#"{"minVelocitySizeRatio":1.01}"#,
+        ));
+        assert!(!engine.update_active_preset_json(
+            r#"{"minVelocitySizeRatio":-0.01}"#,
+        ));
+        assert!(!engine.update_active_preset_json(
+            r#"{"minVelocitySizeRatio":"fast"}"#,
+        ));
     }
 
     #[test]
@@ -2416,5 +2611,130 @@ mod canonical_ui_facade_tests {
         let pixels = engine.get_layer_thumbnail_pixels(uid, 16, 12);
         assert_eq!(pixels.len(), 16 * 12 * 4);
         assert!(engine.get_layer_thumbnail_pixels(uid, 0, 12).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod swept_oil_session_tests {
+    use super::*;
+
+    fn pointer(x: f64, y: f64, pressure: f64, timestamp_ms: f64) -> PointerSample {
+        PointerSample {
+            x,
+            y,
+            pressure,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms,
+        }
+    }
+
+    fn prepare_oil_engine() -> AladynPaintingEngineFacade {
+        let mut engine = AladynPaintingEngineFacade::new(256, 160, false, true);
+        engine.set_active_preset_id("flat-oil-impasto".to_string());
+        assert!(
+            engine.update_active_preset_json(
+                r#"{"stabilizerEnabled":false,"pressureSize":false,"spacingRatio":0.08,"textureStrength":0.0,"wetMix":0.0}"#
+            ),
+            "oil test preset patch must apply"
+        );
+        engine
+    }
+
+    #[test]
+    fn oil_active_stroke_uses_swept_renderer_and_commits_with_undo_redo() {
+        let mut engine = prepare_oil_engine();
+        let initial_hash = engine.get_telemetry_snapshot().canvas_pixel_hash;
+        let initial_undo_count = engine.context().history.undo_count();
+
+        engine.begin_stroke(pointer(24.0, 72.0, 1.0, 0.0));
+        {
+            let session = engine
+                .context()
+                .active_stroke
+                .as_ref()
+                .expect("pointer down creates an active stroke session");
+            assert_eq!(session.preset.engine_type, EngineType::OilImpasto);
+            assert!(
+                !session.swept_oil_renderers.is_empty(),
+                "oil pointer-down must select the native swept renderer"
+            );
+            assert!(
+                session
+                    .swept_oil_renderers
+                    .iter()
+                    .any(|renderer| renderer.is_active()),
+                "the initial oil lane must own an active swept material session"
+            );
+        }
+
+        engine.move_stroke(pointer(72.0, 74.0, 0.95, 48.0), false);
+        engine.move_stroke(pointer(128.0, 82.0, 0.85, 104.0), false);
+        engine.move_stroke(pointer(202.0, 78.0, 0.75, 178.0), false);
+        engine.end_stroke();
+
+        assert!(
+            engine.context().active_stroke.is_none(),
+            "pointer-up must release ActiveStrokeSession"
+        );
+        assert_eq!(
+            engine.context().history.undo_count(),
+            initial_undo_count + 1,
+            "the whole continuous stroke must produce one atomic history entry"
+        );
+        let painted_hash = engine.get_telemetry_snapshot().canvas_pixel_hash;
+        assert_ne!(
+            painted_hash, initial_hash,
+            "oil stroke must change the document"
+        );
+        let active_layer = engine.context().layer_stack.get_active_layer();
+        assert!(
+            active_layer.grid.read_pixel(100.0, 78.0).a > 0,
+            "continuous oil pixels must be committed to the active Rust layer"
+        );
+
+        assert!(engine.undo(), "undo must revert the continuous oil stroke");
+        assert_eq!(
+            engine.get_telemetry_snapshot().canvas_pixel_hash,
+            initial_hash,
+            "undo must restore the pre-stroke document hash"
+        );
+        assert!(engine.redo(), "redo must restore the continuous oil stroke");
+        assert_eq!(
+            engine.get_telemetry_snapshot().canvas_pixel_hash,
+            painted_hash,
+            "redo must restore the committed oil result exactly"
+        );
+    }
+
+    #[test]
+    fn non_oil_active_stroke_keeps_the_existing_dab_renderer() {
+        let mut engine = AladynPaintingEngineFacade::new(160, 120, false, true);
+        engine.set_active_preset_id("g-pen-ink".to_string());
+        let initial_hash = engine.get_telemetry_snapshot().canvas_pixel_hash;
+
+        engine.begin_stroke(pointer(20.0, 56.0, 1.0, 0.0));
+        {
+            let session = engine.context().active_stroke.as_ref().unwrap();
+            assert_eq!(session.preset.engine_type, EngineType::Inker);
+            assert!(
+                session.swept_oil_renderers.is_empty(),
+                "non-oil material must not allocate the swept renderer"
+            );
+        }
+        engine.move_stroke(pointer(85.0, 60.0, 1.0, 65.0), false);
+        engine.end_stroke();
+
+        assert!(
+            engine.get_telemetry_snapshot().canvas_pixel_hash != initial_hash,
+            "the legacy dab renderer must continue painting non-oil materials"
+        );
+        assert_eq!(engine.context().history.undo_count(), 1);
+        assert!(engine.undo());
+        assert_eq!(
+            engine.get_telemetry_snapshot().canvas_pixel_hash,
+            initial_hash
+        );
+        assert!(engine.redo());
     }
 }

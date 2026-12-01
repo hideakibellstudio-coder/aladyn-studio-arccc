@@ -18,6 +18,38 @@ const LIGHT_Z: f64 = 0.577;
 const HX: f64 = LIGHT_X;
 const HY: f64 = LIGHT_Y;
 const HZ: f64 = LIGHT_Z + 1.0;
+const FULL_DEPLETION_DISTANCE_BRUSH_DIAMETERS: f64 = 8.0;
+
+/// Remaining pigment load based on stabilized stroke travel.
+/// A depletion value of zero is an infinite reservoir; one depletes over eight brush diameters.
+pub(crate) fn paint_load_factor(
+    stroke_distance_px: f64,
+    brush_size_px: f64,
+    depletion: f64,
+) -> f64 {
+    if !stroke_distance_px.is_finite() || !brush_size_px.is_finite() {
+        return 1.0;
+    }
+
+    let strength = if depletion.is_finite() {
+        clamp(depletion, 0.0, 1.0)
+    } else {
+        0.0
+    };
+    if strength <= 0.0 {
+        return 1.0;
+    }
+
+    let diameter = brush_size_px.max(1.0);
+    let progress = clamp(
+        (stroke_distance_px.max(0.0) / diameter) * strength
+            / FULL_DEPLETION_DISTANCE_BRUSH_DIAMETERS,
+        0.0,
+        1.0,
+    );
+    let smooth_fade = progress * progress * (3.0 - 2.0 * progress);
+    1.0 - smooth_fade
+}
 
 #[derive(Default)]
 pub struct OilImpastoMaterial;
@@ -92,6 +124,12 @@ impl IBrushMaterialEngine for OilImpastoMaterial {
             0.0,
             1.0,
         );
+        let paint_depletion = preset
+            .oil_params
+            .as_ref()
+            .map(|p| p.paint_depletion)
+            .unwrap_or(0.0);
+        let paint_load = paint_load_factor(ctx.stroke_distance_px, preset.size_px, paint_depletion);
 
         let num_bundles = clamp((r / 3.0).round() as i32, 3, 14);
         let bristle_freq_u = (num_bundles as f64) * PI;
@@ -170,7 +208,14 @@ impl IBrushMaterialEngine for OilImpastoMaterial {
                         let bristle_relief = bristle_sine * grooves * 0.40;
 
                         let base_dome = 1.0 - norm_d2;
-                        let dab_height = (base_dome + bristle_relief).max(0.0) * impasto * falloff;
+                        // Depletion consumes both the visible paint film and its impasto volume.
+                        let dab_height =
+                            (base_dome + bristle_relief).max(0.0) * impasto * falloff * paint_load;
+                        // Match the TypeScript material: do not allocate transparent tiles
+                        // or ledger planes when the remaining reservoir cannot paint a pixel.
+                        if dab_height <= 0.002 {
+                            continue;
+                        }
 
                         let slope_across =
                             bristle_phase.cos() * bristle_freq_u * grooves * 0.25 * falloff;
@@ -268,7 +313,8 @@ impl IBrushMaterialEngine for OilImpastoMaterial {
                         let lit_b =
                             clamp((src_b * fused_shade * 255.0).round() as i32, 0, 255) as u8;
 
-                        let stroke_alpha = (dab.opacity * falloff * tip_factor).clamp(0.0, 1.0);
+                        let stroke_alpha =
+                            (dab.opacity * falloff * tip_factor * paint_load).clamp(0.0, 1.0);
 
                         if b_a <= 0.001 {
                             tile_data[byte_idx] = lit_r;
@@ -314,5 +360,108 @@ impl IBrushMaterialEngine for OilImpastoMaterial {
         );
         ctx.grid.mark_damage(damage);
         Some(damage)
+    }
+}
+
+#[cfg(test)]
+mod paint_depletion_tests {
+    use super::paint_load_factor;
+
+    #[test]
+    fn zero_depletion_keeps_an_infinite_paint_load() {
+        assert_eq!(paint_load_factor(0.0, 40.0, 0.0), 1.0);
+        assert_eq!(paint_load_factor(10_000.0, 40.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn depletion_starts_full_and_reaches_zero_after_eight_brush_diameters() {
+        assert_eq!(paint_load_factor(0.0, 40.0, 1.0), 1.0);
+        assert_eq!(paint_load_factor(320.0, 40.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn depletion_uses_a_smooth_monotonic_falloff() {
+        let start = paint_load_factor(0.0, 40.0, 1.0);
+        let quarter = paint_load_factor(80.0, 40.0, 1.0);
+        let midpoint = paint_load_factor(160.0, 40.0, 1.0);
+        let three_quarters = paint_load_factor(240.0, 40.0, 1.0);
+        let exhausted = paint_load_factor(320.0, 40.0, 1.0);
+
+        assert!(start > quarter);
+        assert!(quarter > midpoint);
+        assert!(midpoint > three_quarters);
+        assert!(three_quarters > exhausted);
+        assert!((midpoint - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn depletion_strength_scales_the_distance_to_exhaustion() {
+        // At 50% strength, sixteen brush diameters exhaust the reservoir.
+        let halfway = paint_load_factor(320.0, 40.0, 0.5);
+        let exhausted = paint_load_factor(640.0, 40.0, 0.5);
+        assert!((halfway - 0.5).abs() < 1e-12);
+        assert_eq!(exhausted, 0.0);
+    }
+
+    #[test]
+    fn invalid_inputs_do_not_exhaust_the_reservoir() {
+        assert_eq!(paint_load_factor(f64::NAN, 40.0, 1.0), 1.0);
+        assert_eq!(paint_load_factor(100.0, f64::INFINITY, 1.0), 1.0);
+        assert_eq!(paint_load_factor(100.0, 40.0, f64::NAN), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod oil_rasterizer_depletion_tests {
+    use crate::brush::preset::BrushPresetEngine;
+    use crate::brush::BrushEngine;
+    use crate::canvas::SparseTileGrid;
+    use crate::utils::{ColorRGBA, DabInstance, PixelFormat};
+
+    #[test]
+    fn native_oil_rasterizer_applies_depletion_to_actual_pigment_opacity() {
+        let mut preset = BrushPresetEngine::new().get_preset("flat-oil-impasto");
+        preset.size_px = 40.0;
+        preset.oil_params.as_mut().unwrap().paint_depletion = 1.0;
+
+        let dab = DabInstance {
+            x: 64.0,
+            y: 64.0,
+            radius: 20.0,
+            opacity: 1.0,
+            hardness: 1.0,
+            angle_rad: 0.0,
+            roundness: 1.0,
+            color: ColorRGBA::new(220, 90, 50, 255),
+            erase: false,
+            texture_id: "none".to_string(),
+            texture_strength: 0.0,
+            wet_mix: 0.0,
+            tip_shape_id: None,
+        };
+
+        let mut fresh_grid = SparseTileGrid::new(PixelFormat::RGBA8);
+        let mut half_load_grid = SparseTileGrid::new(PixelFormat::RGBA8);
+        let mut empty_grid = SparseTileGrid::new(PixelFormat::RGBA8);
+
+        for (grid, distance) in [
+            (&mut fresh_grid, 0.0),
+            (&mut half_load_grid, 160.0),
+            (&mut empty_grid, 320.0),
+        ] {
+            BrushEngine::rasterize_dab_at_stroke_distance(
+                grid, &dab, &preset, 128.0, 128.0, false, None, None, None, None, None, distance,
+            );
+        }
+
+        let fresh_alpha = fresh_grid.read_pixel(64.0, 64.0).a;
+        let half_alpha = half_load_grid.read_pixel(64.0, 64.0).a;
+        let exhausted_alpha = empty_grid.read_pixel(64.0, 64.0).a;
+
+        assert!(fresh_alpha > half_alpha);
+        assert!(half_alpha > exhausted_alpha);
+        assert_eq!(exhausted_alpha, 0);
+        assert_eq!(empty_grid.active_tile_count(), 0);
+        assert!((half_alpha as i16 - 128).abs() <= 2);
     }
 }

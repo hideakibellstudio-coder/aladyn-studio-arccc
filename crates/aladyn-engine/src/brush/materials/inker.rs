@@ -101,6 +101,7 @@ impl IBrushMaterialEngine for InkerMaterial {
                     continue;
                 }
 
+                let mut tile_buffer: Option<&mut [u8]> = None;
                 for py in y0..=y1 {
                     let dy = (py as f64) + 0.5 - dab.y;
                     let dy_sq = dy * dy;
@@ -190,7 +191,12 @@ impl IBrushMaterialEngine for InkerMaterial {
                             continue;
                         }
 
-                        let tile_data = ctx.grid.get_or_create_mutable_tile(tx, ty);
+                        if tile_buffer.is_none() {
+                            tile_buffer = Some(ctx.grid.get_or_create_mutable_tile(tx, ty));
+                        }
+                        let tile_data = tile_buffer
+                            .as_deref_mut()
+                            .expect("the tile buffer is initialized before pixel access");
                         let lx = (px - tile_origin_x) as usize;
                         let ly = (py - tile_origin_y) as usize;
                         let idx = (ly * TILE_SIZE + lx) * 4;
@@ -276,5 +282,205 @@ impl IBrushMaterialEngine for InkerMaterial {
         );
         ctx.grid.mark_damage(damage);
         Some(damage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InkerMaterial;
+    use crate::brush::materials::{IBrushMaterialEngine, MaterialRenderContext};
+    use crate::brush::preset::BrushPresetEngine;
+    use crate::canvas::SparseTileGrid;
+    use crate::selection::SelectionMask;
+    use crate::utils::{ColorRGBA, DabInstance, PixelFormat, Rect};
+
+    fn preset() -> crate::brush::preset::BrushPreset {
+        BrushPresetEngine::new().get_preset("g-pen-ink")
+    }
+
+    fn dab() -> DabInstance {
+        DabInstance {
+            x: 32.25,
+            y: 31.75,
+            radius: 5.25,
+            opacity: 1.0,
+            hardness: 0.98,
+            angle_rad: 0.0,
+            roundness: 1.0,
+            color: ColorRGBA::new(18, 22, 30, 255),
+            erase: false,
+            texture_id: "none".to_string(),
+            texture_strength: 0.0,
+            wet_mix: 0.0,
+            tip_shape_id: None,
+        }
+    }
+
+    fn render(
+        material: &mut InkerMaterial,
+        grid: &mut SparseTileGrid,
+        dab: &DabInstance,
+        alpha_lock: bool,
+        selection: Option<&SelectionMask>,
+        base_grid: Option<&SparseTileGrid>,
+    ) -> Option<Rect> {
+        let preset = preset();
+        let mut context = MaterialRenderContext {
+            grid,
+            canvas_width: 64.0,
+            canvas_height: 64.0,
+            alpha_lock,
+            selection,
+            ledger: None,
+            scratch_grid: None,
+            base_grid,
+            paper_color: None,
+            stroke_distance_px: 0.0,
+        };
+        material.render_dab(dab, &preset, &mut context)
+    }
+
+    fn blank_canvas() -> SparseTileGrid {
+        SparseTileGrid::new(PixelFormat::RGBA8)
+    }
+
+    #[test]
+    fn subpixel_boundary_uses_fractional_alpha_around_a_solid_ink_core() {
+        let mut grid = blank_canvas();
+        let mut material = InkerMaterial::new();
+        let dab = dab();
+
+        render(&mut material, &mut grid, &dab, false, None, None);
+
+        let pixels = grid.get_tile(0, 0).unwrap().view();
+        let fractional_alpha = pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] > 0 && pixel[3] < 255)
+            .count();
+
+        assert!(grid.read_pixel(32.0, 32.0).a == 255);
+        assert!(
+            fractional_alpha > 0,
+            "the one-pixel SDF transition must preserve fractional edge coverage"
+        );
+    }
+
+    #[test]
+    fn alpha_lock_preserves_every_existing_alpha_and_skips_transparent_pixels() {
+        let mut grid = blank_canvas();
+        grid.write_pixel(32.0, 32.0, ColorRGBA::new(120, 140, 160, 128));
+        grid.take_damage_rect();
+        let before = grid.get_tile(0, 0).unwrap().view().to_vec();
+        let mut material = InkerMaterial::new();
+        let dab = dab();
+
+        render(&mut material, &mut grid, &dab, true, None, None);
+
+        let after = grid.get_tile(0, 0).unwrap().view();
+        for (pixel_index, (before_pixel, after_pixel)) in before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(
+                after_pixel[3], before_pixel[3],
+                "alpha-lock changed alpha at tile pixel index {pixel_index}"
+            );
+            if before_pixel[3] == 0 {
+                assert_eq!(
+                    after_pixel, before_pixel,
+                    "alpha-lock changed an originally transparent pixel at index {pixel_index}"
+                );
+            }
+        }
+        assert_eq!(grid.read_pixel(32.0, 32.0).a, 128);
+        assert_eq!(grid.read_pixel(28.0, 28.0).a, 0);
+    }
+
+    #[test]
+    fn identical_overlapping_dabs_keep_the_first_coverage_profile() {
+        let mut once = blank_canvas();
+        let mut repeated = blank_canvas();
+        let mut once_material = InkerMaterial::new();
+        let mut repeated_material = InkerMaterial::new();
+        let dab = dab();
+
+        render(&mut once_material, &mut once, &dab, false, None, None);
+        for _ in 0..8 {
+            render(
+                &mut repeated_material,
+                &mut repeated,
+                &dab,
+                false,
+                None,
+                None,
+            );
+        }
+
+        assert_eq!(
+            once.get_tile(0, 0).unwrap().view(),
+            repeated.get_tile(0, 0).unwrap().view(),
+            "same-color overlap within one stroke must use max edge coverage"
+        );
+    }
+
+    #[test]
+    fn a_new_ink_color_uses_porter_duff_over_compositing() {
+        let mut grid = blank_canvas();
+        let mut material = InkerMaterial::new();
+        let mut first = dab();
+        first.color = ColorRGBA::new(210, 24, 24, 255);
+        render(&mut material, &mut grid, &first, false, None, None);
+
+        let mut second = first.clone();
+        second.color = ColorRGBA::new(20, 36, 220, 255);
+        render(&mut material, &mut grid, &second, false, None, None);
+
+        let center = grid.read_pixel(32.0, 32.0);
+        assert_eq!(center.a, 255);
+        assert_eq!((center.r, center.g, center.b), (20, 36, 220));
+    }
+
+    #[test]
+    fn rectangular_selection_excludes_ink_outside_the_selected_region() {
+        let mut grid = blank_canvas();
+        let mut selection = SelectionMask::new();
+        selection.set_rect_selection(Some(Rect::new(0.0, 0.0, 32.0, 64.0)), 64.0, 64.0);
+        let mut material = InkerMaterial::new();
+        let mut dab = dab();
+        dab.x = 32.0;
+        dab.y = 32.0;
+        dab.radius = 8.0;
+
+        render(
+            &mut material,
+            &mut grid,
+            &dab,
+            false,
+            Some(&selection),
+            None,
+        );
+
+        assert!(grid.read_pixel(28.0, 32.0).a > 0);
+        assert_eq!(grid.read_pixel(36.0, 32.0).a, 0);
+    }
+
+    #[test]
+    fn wet_mix_samples_the_pre_stroke_base_grid() {
+        let mut base = blank_canvas();
+        base.write_pixel(32.0, 32.0, ColorRGBA::new(220, 20, 20, 255));
+        let mut grid = blank_canvas();
+        let mut material = InkerMaterial::new();
+        let mut dab = dab();
+        dab.color = ColorRGBA::new(0, 0, 0, 255);
+        dab.wet_mix = 1.0;
+
+        render(&mut material, &mut grid, &dab, false, None, Some(&base));
+
+        let center = grid.read_pixel(32.0, 32.0);
+        assert!(center.r > 80 && center.r < 140);
+        assert!(center.g > 0 && center.g < 20);
+        assert!(center.b > 0 && center.b < 20);
+        assert_eq!(center.a, 255);
     }
 }

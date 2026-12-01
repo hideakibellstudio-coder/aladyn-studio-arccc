@@ -136,6 +136,7 @@ impl ColorEngine {
         ColorRGBA::new(0, 0, 0, alpha)
     }
 
+    /// Profile-labelled HSV threshold heuristic; not an ICC transform or gamut proof.
     pub fn check_gamut_warning(color: ColorRGBA, profile: ICCProfileId) -> bool {
         let hsv = Self::rgb_to_hsv(color);
         match profile {
