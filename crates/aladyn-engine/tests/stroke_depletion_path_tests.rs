@@ -18,8 +18,7 @@ fn accumulate_emitted(
     emitted: &[PointerSample],
     step_px: f64,
 ) {
-    let distances =
-        StrokeEngine::cumulative_spaced_path_distances(*total, step_px, emitted.len());
+    let distances = StrokeEngine::cumulative_spaced_path_distances(*total, step_px, emitted.len());
     if let (Some(last), Some(distance)) = (emitted.last(), distances.last()) {
         *total = *distance;
         *previous = Some(*last);
@@ -47,8 +46,7 @@ fn simulate(rate_hz: usize, stabilizer_strength: f64, curve: fn(f64) -> (f64, f6
         let t = i as f64 / rate_hz as f64;
         let (x, y) = curve(t);
         let raw = sample(x, y, t * 1000.0);
-        let stabilized =
-            StrokeEngine::stabilize_sample(&mut state, raw, stabilizer_strength);
+        let stabilized = StrokeEngine::stabilize_sample(&mut state, raw, stabilizer_strength);
         let (emitted, _) =
             StrokeEngine::emit_spaced_samples(&mut state, previous, stabilized, step_px, true);
         accumulate_emitted(&mut previous, &mut total, &emitted, step_px);
@@ -61,12 +59,7 @@ fn simulate(rate_hz: usize, stabilizer_strength: f64, curve: fn(f64) -> (f64, f6
 
 #[test]
 fn stabilized_stroke_length_stays_within_one_dab_spacing_across_event_rates() {
-    let curved = |t: f64| {
-        (
-            120.0 * t,
-            28.0 * (std::f64::consts::PI * t).sin(),
-        )
-    };
+    let curved = |t: f64| (120.0 * t, 28.0 * (std::f64::consts::PI * t).sin());
 
     for strength in [0.0, 0.35, 0.7] {
         let lengths: Vec<f64> = [30, 60, 120]
@@ -91,14 +84,8 @@ fn emitted_dab_distances_follow_arc_spacing_not_chord_reconstruction() {
     let p3 = sample(150.0, 0.0, 3.0);
     let step_px = 10.0;
 
-    let (samples, _) = StrokeEngine::emit_segment_samples(
-        p0,
-        p1,
-        p2,
-        p3,
-        step_px,
-        &mut StabilizerState::new(),
-    );
+    let (samples, _) =
+        StrokeEngine::emit_segment_samples(p0, p1, p2, p3, step_px, &mut StabilizerState::new());
     let mut previous = p1;
     let chord_distance: f64 = samples
         .iter()
@@ -109,8 +96,7 @@ fn emitted_dab_distances_follow_arc_spacing_not_chord_reconstruction() {
         })
         .sum();
     assert!(!samples.is_empty());
-    let distances =
-        StrokeEngine::cumulative_spaced_path_distances(0.0, step_px, samples.len());
+    let distances = StrokeEngine::cumulative_spaced_path_distances(0.0, step_px, samples.len());
     let emitted_arc_distance = *distances.last().unwrap();
     assert!(
         (chord_distance - emitted_arc_distance).abs() > 0.1,

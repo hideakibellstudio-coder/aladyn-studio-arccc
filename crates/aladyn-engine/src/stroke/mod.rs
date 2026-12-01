@@ -653,7 +653,6 @@ impl StrokeEngine {
     }
 }
 
-
 #[cfg(test)]
 mod path_distance_tests {
     use super::*;
@@ -672,11 +671,8 @@ mod path_distance_tests {
     #[test]
     fn cumulative_distance_is_independent_of_sample_density_on_a_straight_path() {
         let previous = Some(sample(0.0, 0.0, 0.0));
-        let sparse = StrokeEngine::cumulative_path_distances(
-            previous,
-            0.0,
-            &[sample(10.0, 0.0, 50.0)],
-        );
+        let sparse =
+            StrokeEngine::cumulative_path_distances(previous, 0.0, &[sample(10.0, 0.0, 50.0)]);
         let dense = StrokeEngine::cumulative_path_distances(
             previous,
             0.0,

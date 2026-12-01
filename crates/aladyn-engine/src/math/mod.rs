@@ -99,14 +99,8 @@ impl<'de> Deserialize<'de> for BezierLutCurve {
         }
 
         Ok(Self::new_with_inverted(
-            Point2D::new(
-                wire.p1.x.clamp(0.0, 1.0),
-                wire.p1.y.clamp(0.0, 1.0),
-            ),
-            Point2D::new(
-                wire.p2.x.clamp(0.0, 1.0),
-                wire.p2.y.clamp(0.0, 1.0),
-            ),
+            Point2D::new(wire.p1.x.clamp(0.0, 1.0), wire.p1.y.clamp(0.0, 1.0)),
+            Point2D::new(wire.p2.x.clamp(0.0, 1.0), wire.p2.y.clamp(0.0, 1.0)),
             wire.enabled,
             wire.inverted,
         ))
@@ -131,12 +125,7 @@ impl BezierLutCurve {
         Self::new_with_inverted(p1, p2, enabled, false)
     }
 
-    pub fn new_with_inverted(
-        p1: Point2D,
-        p2: Point2D,
-        enabled: bool,
-        inverted: bool,
-    ) -> Self {
+    pub fn new_with_inverted(p1: Point2D, p2: Point2D, enabled: bool, inverted: bool) -> Self {
         let mut curve = Self {
             p0: Point2D::new(0.0, 0.0),
             p1,
@@ -258,7 +247,11 @@ impl BezierLutCurve {
         let lower = self.lut[lower_index] as f64;
         let upper = self.lut[upper_index] as f64;
         let value = lower + (upper - lower) * fraction;
-        if self.inverted { 1.0 - value } else { value }
+        if self.inverted {
+            1.0 - value
+        } else {
+            value
+        }
     }
 }
 

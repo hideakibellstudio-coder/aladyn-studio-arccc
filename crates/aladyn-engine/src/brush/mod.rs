@@ -69,8 +69,7 @@ impl BrushEngine {
         }
 
         let raw_pressure = clamp(sample.pressure, 0.0, 1.0);
-        let size_factor =
-            Self::calculate_size_factor(raw_pressure, velocity_px_ms, preset);
+        let size_factor = Self::calculate_size_factor(raw_pressure, velocity_px_ms, preset);
         let radius = ((preset.size_px * size_factor) * 0.5).max(0.5);
 
         let mapped_flow_pressure = preset
@@ -101,8 +100,8 @@ impl BrushEngine {
         } else {
             preset_opacity * preset_flow
         };
-        let dab_opacity = (material_strength * opacity_factor * velocity_flow_factor)
-            .clamp(0.0, 1.0);
+        let dab_opacity =
+            (material_strength * opacity_factor * velocity_flow_factor).clamp(0.0, 1.0);
         let base_angle_rad = (preset.angle_deg * PI) / 180.0;
         let final_angle_rad = if preset.follow_trajectory {
             trajectory_angle_rad + base_angle_rad
@@ -182,17 +181,15 @@ impl BrushEngine {
 
             for particle_index in 0..scatter_count {
                 let k = particle_index as f64;
-                let seed = (sample.x * 12.9898 + sample.y * 78.233 + k * 37.719).sin()
-                    * 43758.5453;
+                let seed = (sample.x * 12.9898 + sample.y * 78.233 + k * 37.719).sin() * 43758.5453;
                 let random_perpendicular = (seed - seed.floor()) * 2.0 - 1.0;
-                let seed_2 = (sample.x * 39.346 + sample.y * 11.135 + k * 83.153).sin()
-                    * 23421.631;
+                let seed_2 = (sample.x * 39.346 + sample.y * 11.135 + k * 83.153).sin() * 23421.631;
                 let random_tangent = (seed_2 - seed_2.floor()) * 2.0 - 1.0;
-                let seed_3 = (sample.x * 71.192 + sample.y * 43.831 + k * 59.217).sin()
-                    * 31234.123;
+                let seed_3 = (sample.x * 71.192 + sample.y * 43.831 + k * 59.217).sin() * 31234.123;
                 let random_size = seed_3 - seed_3.floor();
 
-                let perpendicular_distance = random_perpendicular * dab_radius * scatter_radius_scale;
+                let perpendicular_distance =
+                    random_perpendicular * dab_radius * scatter_radius_scale;
                 let tangential_distance = random_tangent * dab_radius * 0.35;
                 let particle_x = pt.x
                     + cos_perpendicular * perpendicular_distance
@@ -202,9 +199,8 @@ impl BrushEngine {
                     + sin_tangent * tangential_distance;
                 let particle_radius = (dab_radius * (0.35 + 0.65 * random_size)
                     / ((scatter_count as f64 * 0.4 + 0.6).sqrt()))
-                    .max(0.6);
-                let particle_opacity =
-                    (dab_opacity * (0.7 + 0.3 * random_size)).clamp(0.0, 1.0);
+                .max(0.6);
+                let particle_opacity = (dab_opacity * (0.7 + 0.3 * random_size)).clamp(0.0, 1.0);
 
                 dabs.push(DabInstance {
                     x: particle_x,

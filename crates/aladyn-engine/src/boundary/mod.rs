@@ -5,7 +5,9 @@
 //! - Active stroke in progress is rasterized to a scratch grid and composited WYSIWYG with the active layer,
 //!   allowing atomic Esc cancellation (zero History/Redo pollution) or atomic commit on pointerUp.
 
-use crate::brush::materials::{BrushMaterialSession, MaterialRenderContext, OilSweptStrokeRenderer};
+use crate::brush::materials::{
+    BrushMaterialSession, MaterialRenderContext, OilSweptStrokeRenderer,
+};
 use crate::brush::{BrushEngine, BrushPreset, BrushPresetEngine, EngineType, StrokeInkLedger};
 use crate::canvas::{SparseTileGrid, TileCoord, TILE_SIZE};
 use crate::color::ColorEngine;
@@ -2531,22 +2533,18 @@ mod canonical_ui_facade_tests {
         assert_eq!(after.spacing_ratio, 0.08);
         assert_eq!(after.engine_type, before.engine_type);
         assert!(!engine.update_active_preset_json(r#"{"sizePx":"not-a-number"}"#));
-        assert!(engine.update_active_preset_json(
-            r#"{"minVelocitySizeRatio":0.35}"#,
-        ));
+        assert!(engine.update_active_preset_json(r#"{"minVelocitySizeRatio":0.35}"#,));
         assert_eq!(
-            engine.context().preset_engine.get_preset("g-pen-ink").min_velocity_size_ratio,
+            engine
+                .context()
+                .preset_engine
+                .get_preset("g-pen-ink")
+                .min_velocity_size_ratio,
             0.35,
         );
-        assert!(!engine.update_active_preset_json(
-            r#"{"minVelocitySizeRatio":1.01}"#,
-        ));
-        assert!(!engine.update_active_preset_json(
-            r#"{"minVelocitySizeRatio":-0.01}"#,
-        ));
-        assert!(!engine.update_active_preset_json(
-            r#"{"minVelocitySizeRatio":"fast"}"#,
-        ));
+        assert!(!engine.update_active_preset_json(r#"{"minVelocitySizeRatio":1.01}"#,));
+        assert!(!engine.update_active_preset_json(r#"{"minVelocitySizeRatio":-0.01}"#,));
+        assert!(!engine.update_active_preset_json(r#"{"minVelocitySizeRatio":"fast"}"#,));
     }
 
     #[test]

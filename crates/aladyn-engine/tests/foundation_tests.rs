@@ -150,9 +150,12 @@ fn test_bezier_lut_curve_rehydrates_cache_and_preserves_inversion() {
     assert!((curve.sample(0.2) - 0.8).abs() < 1e-6);
     assert!((curve.sample(0.75) - 0.25).abs() < 1e-6);
 
-    let encoded = serde_json::to_value(&curve)
-        .expect("curve controls and inversion state must serialize");
-    assert!(encoded.get("lut").is_none(), "runtime LUT must not cross the bridge");
+    let encoded =
+        serde_json::to_value(&curve).expect("curve controls and inversion state must serialize");
+    assert!(
+        encoded.get("lut").is_none(),
+        "runtime LUT must not cross the bridge"
+    );
     let decoded: BezierLutCurve = serde_json::from_value(encoded)
         .expect("curve deserialization must rebuild its runtime LUT");
     assert!(decoded.inverted);
@@ -164,7 +167,8 @@ fn test_bezier_lut_curve_rehydrates_cache_and_preserves_inversion() {
         "p1": { "x": 0.33, "y": 0.33 },
         "p2": { "x": 0.66, "y": 0.66 },
         "enabled": true
-    })).expect("legacy curves without inverted field must remain valid");
+    }))
+    .expect("legacy curves without inverted field must remain valid");
     assert!(!legacy.inverted);
     assert!((legacy.sample(0.2) - 0.2).abs() < 1e-6);
 }
@@ -401,20 +405,16 @@ fn test_smudge_facade_keeps_one_material_session_across_pointer_samples() {
         let layer = facade.context_mut().layer_stack.get_active_layer_mut();
         for y in 0..128 {
             for x in 0..128 {
-                layer.grid.write_pixel(
-                    x as f64,
-                    y as f64,
-                    ColorRGBA::new(255, 255, 255, 255),
-                );
+                layer
+                    .grid
+                    .write_pixel(x as f64, y as f64, ColorRGBA::new(255, 255, 255, 255));
             }
         }
         for y in 48..81 {
             for x in 63..66 {
-                layer.grid.write_pixel(
-                    x as f64,
-                    y as f64,
-                    ColorRGBA::new(0, 0, 0, 255),
-                );
+                layer
+                    .grid
+                    .write_pixel(x as f64, y as f64, ColorRGBA::new(0, 0, 0, 255));
             }
         }
     }
@@ -690,7 +690,6 @@ fn test_recursive_layer_and_group_creation_when_folder_selected() {
     assert!(valid, "Hierarchy must remain cycle-free: {:?}", err);
 }
 
-
 #[test]
 fn test_layer_reparent_rebuilds_compositor_stack_in_tree_order() {
     let mut stack = LayerStackEngine::new();
@@ -833,12 +832,8 @@ fn test_merge_down_respects_parent_and_sibling_boundaries() {
         .add_layer(Some("First".to_string()), Some(group_uid))
         .uid;
 
-    let (merged_first, _) = stack.merge_layer_down(
-        first_uid,
-        512,
-        512,
-        ColorSpaceMode::LinearLight,
-    );
+    let (merged_first, _) =
+        stack.merge_layer_down(first_uid, 512, 512, ColorSpaceMode::LinearLight);
     assert!(
         !merged_first,
         "the first child must not merge into its parent group"
@@ -847,21 +842,19 @@ fn test_merge_down_respects_parent_and_sibling_boundaries() {
     let second_uid = stack
         .add_layer(Some("Second".to_string()), Some(group_uid))
         .uid;
-    let (merged_group, _) = stack.merge_layer_down(
-        group_uid,
-        512,
-        512,
-        ColorSpaceMode::LinearLight,
+    let (merged_group, _) =
+        stack.merge_layer_down(group_uid, 512, 512, ColorSpaceMode::LinearLight);
+    assert!(
+        !merged_group,
+        "groups are flattened, not merged as raster siblings"
     );
-    assert!(!merged_group, "groups are flattened, not merged as raster siblings");
 
-    let (merged_second, _) = stack.merge_layer_down(
-        second_uid,
-        512,
-        512,
-        ColorSpaceMode::LinearLight,
+    let (merged_second, _) =
+        stack.merge_layer_down(second_uid, 512, 512, ColorSpaceMode::LinearLight);
+    assert!(
+        merged_second,
+        "adjacent drawing siblings in one group may merge"
     );
-    assert!(merged_second, "adjacent drawing siblings in one group may merge");
     assert!(stack.get_layer_by_uid(first_uid).is_some());
     assert!(stack.get_layer_by_uid(second_uid).is_none());
     assert_eq!(
@@ -935,7 +928,8 @@ fn test_brush_opacity_and_flow_are_zero_safe_and_not_double_applied() {
         128.0,
         SymmetryMode::None,
         None,
-    ).is_empty());
+    )
+    .is_empty());
 
     let mut zero_flow = standard.clone();
     zero_flow.flow = 0.0;
@@ -948,7 +942,8 @@ fn test_brush_opacity_and_flow_are_zero_safe_and_not_double_applied() {
         128.0,
         SymmetryMode::None,
         None,
-    ).is_empty());
+    )
+    .is_empty());
 }
 
 #[test]
@@ -995,7 +990,9 @@ fn test_brush_particle_scatter_is_bounded_and_deterministic() {
     assert!((first[0].y - 58.825998140877346).abs() < 1e-9);
     assert!((first[0].radius - 2.4044706744320634).abs() < 1e-9);
     assert!(
-        first.iter().any(|dab| dab.x != sample.x || dab.y != sample.y),
+        first
+            .iter()
+            .any(|dab| dab.x != sample.x || dab.y != sample.y),
         "scatter must move particles away from the central dab point"
     );
 
@@ -1048,7 +1045,10 @@ fn test_pencil_tilt_contact_area_matches_native_reference_thresholds() {
     });
 
     let at_threshold = BrushEngine::build_dabs_for_sample(
-        &PointerSample { tilt_x: 25.0, ..sample },
+        &PointerSample {
+            tilt_x: 25.0,
+            ..sample
+        },
         0.0,
         &preset,
         ColorRGBA::new(40, 80, 120, 255),
@@ -1062,7 +1062,10 @@ fn test_pencil_tilt_contact_area_matches_native_reference_thresholds() {
     assert!((at_threshold[0].roundness - 0.75).abs() < 1e-12);
 
     let full_tilt = BrushEngine::build_dabs_for_sample(
-        &PointerSample { tilt_x: 90.0, ..sample },
+        &PointerSample {
+            tilt_x: 90.0,
+            ..sample
+        },
         0.0,
         &preset,
         ColorRGBA::new(40, 80, 120, 255),
@@ -1111,8 +1114,7 @@ fn test_brush_material_parameter_blocks_serialize_camel_case_for_ui_contract() {
         blur_strength: 0.8,
     });
 
-    let encoded = serde_json::to_value(&preset)
-        .expect("material parameter blocks must serialize");
+    let encoded = serde_json::to_value(&preset).expect("material parameter blocks must serialize");
     let expected = [
         ("pencilParams", "graphiteHardness", "tiltShadingEnabled"),
         ("markerParams", "solventWetness", "edgeDarkening"),
@@ -1123,12 +1125,21 @@ fn test_brush_material_parameter_blocks_serialize_camel_case_for_ui_contract() {
     ];
 
     for (block, first_field, second_field) in expected {
-        let parameters = encoded[block].as_object()
+        let parameters = encoded[block]
+            .as_object()
             .expect("material parameter block must be an object");
-        assert!(parameters.contains_key(first_field), "{block}.{first_field} missing");
-        assert!(parameters.contains_key(second_field), "{block}.{second_field} missing");
-        assert!(!parameters.keys().any(|key| key.contains('_')),
-            "{block} must expose camelCase fields only");
+        assert!(
+            parameters.contains_key(first_field),
+            "{block}.{first_field} missing"
+        );
+        assert!(
+            parameters.contains_key(second_field),
+            "{block}.{second_field} missing"
+        );
+        assert!(
+            !parameters.keys().any(|key| key.contains('_')),
+            "{block} must expose camelCase fields only"
+        );
     }
 }
 
@@ -1138,8 +1149,7 @@ fn test_brush_preset_engine_and_category_enums_match_ui_contract_and_read_legacy
     preset.engine_type = EngineType::OilImpasto;
     preset.category = BrushCategory::Paint;
 
-    let encoded = serde_json::to_value(&preset)
-        .expect("brush preset must serialize");
+    let encoded = serde_json::to_value(&preset).expect("brush preset must serialize");
     assert_eq!(encoded["engineType"], "oil_impasto");
     assert_eq!(encoded["category"], "paint");
 
@@ -1162,7 +1172,8 @@ fn test_brush_preset_engine_and_category_enums_match_ui_contract_and_read_legacy
     });
     let decoded_legacy_material: BrushPreset = serde_json::from_value(legacy_material)
         .expect("legacy snake_case material parameters must remain readable");
-    let oil = decoded_legacy_material.oil_params
+    let oil = decoded_legacy_material
+        .oil_params
         .expect("legacy oil params must be restored");
     assert_eq!(oil.impasto_depth, 0.65);
     assert_eq!(oil.bristle_grooves, 0.55);
