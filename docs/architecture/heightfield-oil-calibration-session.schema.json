@@ -382,7 +382,8 @@
               "number",
               "null"
             ],
-            "minimum": 0
+            "minimum": 0,
+            "description": "Elapsed time from the trial pre-contact weighing to the final brush and specimen weighing; both evaporation witnesses must match within 1%."
           },
           "dwell_before_motion_ms": {
             "type": [
@@ -420,13 +421,6 @@
             "minimum": 0
           },
           "final_surface_mass_mg": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "minimum": 0
-          },
-          "witness_mass_loss_mg": {
             "type": [
               "number",
               "null"
@@ -584,6 +578,99 @@
               "string",
               "null"
             ]
+          },
+          "evaporation_controls": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "brush_witness",
+              "surface_witness"
+            ],
+            "properties": {
+              "brush_witness": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "initial_mass_mg",
+                  "final_mass_mg",
+                  "elapsed_ms",
+                  "uncertainty_bound_mg",
+                  "method"
+                ],
+                "properties": {
+                  "initial_mass_mg": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Mass of the complete loaded brush/control assembly at the start of the witness interval, using the same tare."
+                  },
+                  "final_mass_mg": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Mass of the same loaded brush/control assembly at the end of the witness interval."
+                  },
+                  "elapsed_ms": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Measured witness exposure interval; must match trial duration within 1%."
+                  },
+                  "uncertainty_bound_mg": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Absolute bound for witness repeatability and all trial/control mismatches (including motion or film-age history); excludes balance quantization, which is accounted separately."
+                  },
+                  "method": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Describe brush loading, orientation, no-contact trajectory and how airflow/exposure are matched to the real trial."
+                  }
+                }
+              },
+              "surface_witness": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "initial_mass_mg",
+                  "final_mass_mg",
+                  "coated_area_mm2",
+                  "elapsed_ms",
+                  "uncertainty_bound_mg",
+                  "method"
+                ],
+                "properties": {
+                  "initial_mass_mg": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Mass of the pre-coated witness specimen (substrate plus coating) at the start of the witness interval."
+                  },
+                  "final_mass_mg": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Mass of the same witness specimen at the end of the witness interval."
+                  },
+                  "coated_area_mm2": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Witness coated area; must match the trial coated area within 1%."
+                  },
+                  "elapsed_ms": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Measured witness exposure interval; must match trial duration within 1%."
+                  },
+                  "uncertainty_bound_mg": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Absolute bound for witness repeatability and all trial/control mismatches (including motion or film-age history); excludes balance quantization, which is accounted separately."
+                  },
+                  "method": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Describe formulation, substrate, area, wet loading and application/exposure timing. State whether temporal deposition history matches or is only an upper-bound witness."
+                  }
+                }
+              }
+            },
+            "description": "Paired no-transfer controls measured over the same elapsed interval as the trial. Both are mandatory for deposit, pickup and mixed-exchange trials."
           }
         },
         "allOf": [
@@ -605,8 +692,39 @@
                 "final_brush_mass_mg",
                 "initial_surface_mass_mg",
                 "final_surface_mass_mg",
-                "coated_area_mm2"
-              ]
+                "coated_area_mm2",
+                "duration_ms",
+                "evaporation_controls"
+              ],
+              "properties": {
+                "initial_brush_mass_mg": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "final_brush_mass_mg": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "initial_surface_mass_mg": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "final_surface_mass_mg": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "coated_area_mm2": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "duration_ms": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "evaporation_controls": {
+                  "$ref": "#/properties/trials/items/properties/evaporation_controls"
+                }
+              }
             }
           },
           {

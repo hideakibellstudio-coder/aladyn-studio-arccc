@@ -16,11 +16,18 @@ use std::fs;
 struct TrialMetrics {
     id: String,
     kind: String,
-    brush_loss_mg: Option<f64>,
-    corrected_surface_gain_mg: Option<f64>,
+    observed_brush_mass_loss_mg: Option<f64>,
+    brush_evaporation_loss_mg: Option<f64>,
+    brush_transfer_mass_mg: Option<f64>,
+    observed_surface_mass_gain_mg: Option<f64>,
+    surface_evaporation_loss_mg: Option<f64>,
+    surface_transfer_mass_mg: Option<f64>,
     brush_transfer_mm3: Option<f64>,
     surface_transfer_mm3: Option<f64>,
     mean_film_delta_um: Option<f64>,
+    scale_quantization_bound_mg: Option<f64>,
+    brush_control_uncertainty_bound_mg: Option<f64>,
+    surface_control_uncertainty_bound_mg: Option<f64>,
     closure_error_mg: Option<f64>,
     closure_limit_mg: Option<f64>,
     closure_ok: Option<bool>,
@@ -177,16 +184,73 @@ fn validate_session(root: &Value) -> Result<(f64, f64, Vec<Value>), Vec<String>>
                 }
             }
             required_positive(trial, "coated_area_mm2", &context, &mut issues);
-        }
+            required_positive(trial, "duration_ms", &context, &mut issues);
 
-        match trial.get("witness_mass_loss_mg") {
-            None | Some(Value::Null) => {}
-            Some(value) => match value.as_f64() {
-                Some(mass) if mass.is_finite() && mass >= 0.0 => {}
-                _ => issues.push(format!(
-                    "{context}.witness_mass_loss_mg must be null or a finite nonnegative number"
-                )),
-            },
+            let controls = trial.get("evaporation_controls").unwrap_or(&Value::Null);
+            let brush_control = controls.get("brush_witness").unwrap_or(&Value::Null);
+            let surface_control = controls.get("surface_witness").unwrap_or(&Value::Null);
+            for (control, name) in [
+                (brush_control, "brush_witness"),
+                (surface_control, "surface_witness"),
+            ] {
+                if string(control, "method").is_none() {
+                    issues.push(format!(
+                        "{context}.evaporation_controls.{name}.method is required"
+                    ));
+                }
+                for key in ["initial_mass_mg", "final_mass_mg"] {
+                    match number(control, key) {
+                        Some(value) if value >= 0.0 => {}
+                        Some(_) => issues.push(format!("{context}.evaporation_controls.{name}.{key} cannot be negative")),
+                        None => issues.push(format!("{context}.evaporation_controls.{name}.{key} must be a finite measured value")),
+                    }
+                }
+                required_positive(
+                    control,
+                    "elapsed_ms",
+                    &format!("{context}.evaporation_controls.{name}"),
+                    &mut issues,
+                );
+                match number(control, "uncertainty_bound_mg") {
+                    Some(value) if value >= 0.0 => {}
+                    Some(_) => issues.push(format!("{context}.evaporation_controls.{name}.uncertainty_bound_mg cannot be negative")),
+                    None => issues.push(format!("{context}.evaporation_controls.{name}.uncertainty_bound_mg is required")),
+                }
+                match (
+                    number(control, "initial_mass_mg"),
+                    number(control, "final_mass_mg"),
+                ) {
+                    (Some(initial), Some(final_mass)) if final_mass > initial => {
+                        issues.push(format!("{context}.evaporation_controls.{name} final mass cannot exceed initial mass for an evaporation witness"));
+                    }
+                    _ => {}
+                }
+            }
+            required_positive(brush_control, "initial_mass_mg", &context, &mut issues);
+            required_positive(surface_control, "coated_area_mm2", &context, &mut issues);
+            required_positive(surface_control, "initial_mass_mg", &context, &mut issues);
+            if let (Some(duration), Some(brush_time), Some(surface_time)) = (
+                number(trial, "duration_ms"),
+                number(brush_control, "elapsed_ms"),
+                number(surface_control, "elapsed_ms"),
+            ) {
+                for (name, witness_time) in [
+                    ("brush_witness", brush_time),
+                    ("surface_witness", surface_time),
+                ] {
+                    if (witness_time - duration).abs() / duration > 0.01 {
+                        issues.push(format!("{context}.evaporation_controls.{name}.elapsed_ms must match trial duration within 1%"));
+                    }
+                }
+            }
+            if let (Some(area), Some(witness_area)) = (
+                number(trial, "coated_area_mm2"),
+                number(surface_control, "coated_area_mm2"),
+            ) {
+                if (witness_area - area).abs() / area > 0.01 {
+                    issues.push(format!("{context}.evaporation_controls.surface_witness.coated_area_mm2 must match trial coated area within 1%"));
+                }
+            }
         }
 
         let surface_regions = match trial.get("surface_regions") {
@@ -310,11 +374,18 @@ fn analyze_trial(trial: &Value, density_g_cm3: f64, scale_resolution_mg: f64) ->
     let mut metrics = TrialMetrics {
         id,
         kind,
-        brush_loss_mg: None,
-        corrected_surface_gain_mg: None,
+        observed_brush_mass_loss_mg: None,
+        brush_evaporation_loss_mg: None,
+        brush_transfer_mass_mg: None,
+        observed_surface_mass_gain_mg: None,
+        surface_evaporation_loss_mg: None,
+        surface_transfer_mass_mg: None,
         brush_transfer_mm3: None,
         surface_transfer_mm3: None,
         mean_film_delta_um: None,
+        scale_quantization_bound_mg: None,
+        brush_control_uncertainty_bound_mg: None,
+        surface_control_uncertainty_bound_mg: None,
         closure_error_mg: None,
         closure_limit_mg: None,
         closure_ok: None,
@@ -328,25 +399,49 @@ fn analyze_trial(trial: &Value, density_g_cm3: f64, scale_resolution_mg: f64) ->
         "deposit" | "pickup" | "mixed_exchange"
     );
     if is_mass_trial {
-        let brush_loss = number(trial, "initial_brush_mass_mg").unwrap()
+        let observed_brush_loss = number(trial, "initial_brush_mass_mg").unwrap()
             - number(trial, "final_brush_mass_mg").unwrap();
         let observed_surface_gain = number(trial, "final_surface_mass_mg").unwrap()
             - number(trial, "initial_surface_mass_mg").unwrap();
-        let has_witness_correction = number(trial, "witness_mass_loss_mg").is_some();
-        let witness_loss = number(trial, "witness_mass_loss_mg").unwrap_or(0.0);
-        let corrected_surface_gain = observed_surface_gain + witness_loss;
-        let closure_error = brush_loss - corrected_surface_gain;
-        let resolution_multiplier = if has_witness_correction { 3.0 } else { 2.0 };
-        let closure_limit = resolution_multiplier * scale_resolution_mg;
+        let controls = trial
+            .get("evaporation_controls")
+            .expect("validated evaporation controls");
+        let brush_witness = controls
+            .get("brush_witness")
+            .expect("validated brush witness");
+        let surface_witness = controls
+            .get("surface_witness")
+            .expect("validated surface witness");
+        let brush_evaporation = number(brush_witness, "initial_mass_mg").unwrap()
+            - number(brush_witness, "final_mass_mg").unwrap();
+        let surface_evaporation = number(surface_witness, "initial_mass_mg").unwrap()
+            - number(surface_witness, "final_mass_mg").unwrap();
+        let brush_transfer_mass = observed_brush_loss - brush_evaporation;
+        let surface_transfer_mass = observed_surface_gain + surface_evaporation;
+        let closure_error = brush_transfer_mass - surface_transfer_mass;
+        let brush_control_uncertainty = number(brush_witness, "uncertainty_bound_mg").unwrap();
+        let surface_control_uncertainty = number(surface_witness, "uncertainty_bound_mg").unwrap();
+        // Eight balance readings contribute a conservative four-resolution quantization
+        // envelope; estimated control uncertainty is then added linearly (worst case).
+        let quantization_bound = 4.0 * scale_resolution_mg;
+        let closure_limit =
+            quantization_bound + brush_control_uncertainty + surface_control_uncertainty;
         let area_mm2 = number(trial, "coated_area_mm2").unwrap();
-        let brush_transfer = brush_loss / density_g_cm3;
-        let surface_transfer = corrected_surface_gain / density_g_cm3;
+        let brush_transfer = brush_transfer_mass / density_g_cm3;
+        let surface_transfer = surface_transfer_mass / density_g_cm3;
 
-        metrics.brush_loss_mg = Some(brush_loss);
-        metrics.corrected_surface_gain_mg = Some(corrected_surface_gain);
+        metrics.observed_brush_mass_loss_mg = Some(observed_brush_loss);
+        metrics.brush_evaporation_loss_mg = Some(brush_evaporation);
+        metrics.brush_transfer_mass_mg = Some(brush_transfer_mass);
+        metrics.observed_surface_mass_gain_mg = Some(observed_surface_gain);
+        metrics.surface_evaporation_loss_mg = Some(surface_evaporation);
+        metrics.surface_transfer_mass_mg = Some(surface_transfer_mass);
         metrics.brush_transfer_mm3 = Some(brush_transfer);
         metrics.surface_transfer_mm3 = Some(surface_transfer);
         metrics.mean_film_delta_um = Some(surface_transfer * 1_000.0 / area_mm2);
+        metrics.scale_quantization_bound_mg = Some(quantization_bound);
+        metrics.brush_control_uncertainty_bound_mg = Some(brush_control_uncertainty);
+        metrics.surface_control_uncertainty_bound_mg = Some(surface_control_uncertainty);
         metrics.closure_error_mg = Some(closure_error);
         metrics.closure_limit_mg = Some(closure_limit);
         metrics.closure_ok = Some(closure_error.abs() <= closure_limit);
@@ -413,22 +508,57 @@ fn run(path: &str) -> Result<(), String> {
         let metrics = analyze_trial(trial, density, resolution);
         println!("\n--- {} [{}] ---", metrics.id, metrics.kind);
         print_optional(
-            "Brush mass lost (+) / gained (-)",
-            metrics.brush_loss_mg,
+            "Observed brush mass loss (+)",
+            metrics.observed_brush_mass_loss_mg,
             "mg",
         );
         print_optional(
-            "Corrected surface mass gained (+)",
-            metrics.corrected_surface_gain_mg,
+            "Brush evaporation witness loss",
+            metrics.brush_evaporation_loss_mg,
             "mg",
         );
         print_optional(
-            "Brush-side signed transfer",
+            "Brush transfer estimate after witness correction",
+            metrics.brush_transfer_mass_mg,
+            "mg",
+        );
+        print_optional(
+            "Observed surface mass gain (+)",
+            metrics.observed_surface_mass_gain_mg,
+            "mg",
+        );
+        print_optional(
+            "Surface evaporation witness loss",
+            metrics.surface_evaporation_loss_mg,
+            "mg",
+        );
+        print_optional(
+            "Brush witness uncertainty bound",
+            metrics.brush_control_uncertainty_bound_mg,
+            "mg",
+        );
+        print_optional(
+            "Surface witness uncertainty bound",
+            metrics.surface_control_uncertainty_bound_mg,
+            "mg",
+        );
+        print_optional(
+            "Balance quantization bound (8 readings)",
+            metrics.scale_quantization_bound_mg,
+            "mg",
+        );
+        print_optional(
+            "Surface transfer estimate after witness correction",
+            metrics.surface_transfer_mass_mg,
+            "mg",
+        );
+        print_optional(
+            "Brush-side transfer estimate",
             metrics.brush_transfer_mm3,
             "mm3",
         );
         print_optional(
-            "Surface-side signed transfer",
+            "Surface-side transfer estimate",
             metrics.surface_transfer_mm3,
             "mm3",
         );
@@ -459,16 +589,16 @@ fn run(path: &str) -> Result<(), String> {
                 error,
                 limit,
                 if ok {
-                    "within resolution floor"
+                    "within conservative measurement envelope"
                 } else {
-                    "OUTSIDE resolution floor"
+                    "OUTSIDE conservative measurement envelope"
                 }
             );
         }
     }
 
     println!(
-        "\nInterpretation: resolution-floor agreement is a screening check, not proof of a physical model."
+        "\nInterpretation: mass closure includes independent brush and surface evaporation controls; the uncertainty envelope is a screening check, not proof of a physical model."
     );
     println!("Regional height measurements are only netted over the regions actually supplied.");
     Ok(())
@@ -509,13 +639,65 @@ mod tests {
             "final_brush_mass_mg": 900.0,
             "initial_surface_mass_mg": 5000.0,
             "final_surface_mass_mg": 5096.0,
-            "witness_mass_loss_mg": 4.0,
-            "coated_area_mm2": 10000.0
+            "coated_area_mm2": 10000.0,
+            "duration_ms": 10000.0,
+            "evaporation_controls": {
+                "brush_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 98.0,
+                    "elapsed_ms": 10000.0, "uncertainty_bound_mg": 0.5,
+                    "method": "synthetic brush witness"
+                },
+                "surface_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 98.0,
+                    "coated_area_mm2": 10000.0, "elapsed_ms": 10000.0,
+                    "uncertainty_bound_mg": 0.5,
+                    "method": "synthetic matched-area surface witness"
+                }
+            }
         });
         let metrics = analyze_trial(&fixture, 1.0, 1.0);
-        assert!((metrics.mean_film_delta_um.unwrap() - 10.0).abs() < 1e-12);
+        assert!((metrics.mean_film_delta_um.unwrap() - 9.8).abs() < 1e-12);
+        assert_eq!(metrics.brush_transfer_mass_mg, Some(98.0));
+        assert_eq!(metrics.surface_transfer_mass_mg, Some(98.0));
         assert_eq!(metrics.closure_error_mg, Some(0.0));
+        assert_eq!(metrics.scale_quantization_bound_mg, Some(4.0));
+        assert_eq!(metrics.brush_control_uncertainty_bound_mg, Some(0.5));
+        assert_eq!(metrics.surface_control_uncertainty_bound_mg, Some(0.5));
+        assert_eq!(metrics.closure_limit_mg, Some(5.0));
         assert_eq!(metrics.closure_ok, Some(true));
+    }
+
+    #[test]
+    fn pickup_mass_balance_keeps_both_transfer_signs_negative_after_evaporation_correction() {
+        let fixture = json!({
+            "trial_id": "synthetic-pickup",
+            "trial_type": "pickup",
+            "initial_brush_mass_mg": 100.0,
+            "final_brush_mass_mg": 108.0,
+            "initial_surface_mass_mg": 200.0,
+            "final_surface_mass_mg": 190.0,
+            "coated_area_mm2": 100.0,
+            "duration_ms": 1000.0,
+            "evaporation_controls": {
+                "brush_witness": {
+                    "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                    "elapsed_ms": 1000.0, "uncertainty_bound_mg": 0.0,
+                    "method": "synthetic pickup brush witness"
+                },
+                "surface_witness": {
+                    "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                    "coated_area_mm2": 100.0, "elapsed_ms": 1000.0,
+                    "uncertainty_bound_mg": 0.0,
+                    "method": "synthetic pickup surface witness"
+                }
+            }
+        });
+        let metrics = analyze_trial(&fixture, 1.0, 1.0);
+        assert_eq!(metrics.brush_transfer_mass_mg, Some(-9.0));
+        assert_eq!(metrics.surface_transfer_mass_mg, Some(-9.0));
+        assert_eq!(metrics.brush_transfer_mm3, Some(-9.0));
+        assert_eq!(metrics.surface_transfer_mm3, Some(-9.0));
+        assert_eq!(metrics.closure_error_mg, Some(0.0));
     }
 
     #[test]
@@ -528,6 +710,18 @@ mod tests {
             "initial_surface_mass_mg": 5000.0,
             "final_surface_mass_mg": 5002.0,
             "coated_area_mm2": 1000.0,
+            "duration_ms": 1000.0,
+            "evaporation_controls": {
+                "brush_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 100.0,
+                    "elapsed_ms": 1000.0, "uncertainty_bound_mg": 0.0, "method": "synthetic"
+                },
+                "surface_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 100.0,
+                    "coated_area_mm2": 1000.0, "elapsed_ms": 1000.0,
+                    "uncertainty_bound_mg": 0.0, "method": "synthetic"
+                }
+            },
             "surface_regions": [
                 {
                     "region_id": "deposit-zone",
@@ -563,21 +757,65 @@ mod tests {
     }
 
     #[test]
-    fn null_witness_uses_the_unadjusted_mass_resolution_floor() {
+    fn missing_brush_evaporation_witness_rejects_mass_transfer_trial() {
         let fixture = json!({
-            "trial_id": "synthetic-no-witness",
+            "schema_version": 1,
+            "session_id": "missing-brush-control",
+            "material": {"density_g_cm3": 1.0, "density_method": "test"},
+            "brush": {
+                "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "test"
+            },
+            "substrate": {
+                "substrate_id": "test", "material": "test", "surface_description": "test"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "deposit-1", "trial_type": "deposit", "repeat_index": 1,
+                "initial_brush_mass_mg": 100.0, "final_brush_mass_mg": 90.0,
+                "initial_surface_mass_mg": 200.0, "final_surface_mass_mg": 210.0,
+                "coated_area_mm2": 100.0, "duration_ms": 1000.0,
+                "evaporation_controls": {
+                    "surface_witness": {
+                        "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                        "coated_area_mm2": 100.0, "elapsed_ms": 1000.0,
+                        "uncertainty_bound_mg": 0.5, "method": "test"
+                    }
+                }
+            }]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("brush_witness.initial_mass_mg")));
+    }
+
+    #[test]
+    fn closure_envelope_includes_both_evaporation_control_uncertainties() {
+        let fixture = json!({
+            "trial_id": "synthetic-uncertainty",
             "trial_type": "deposit",
             "initial_brush_mass_mg": 1000.0,
             "final_brush_mass_mg": 900.0,
             "initial_surface_mass_mg": 5000.0,
-            "final_surface_mass_mg": 5088.0,
-            "witness_mass_loss_mg": null,
-            "coated_area_mm2": 10000.0
+            "final_surface_mass_mg": 5096.0,
+            "coated_area_mm2": 10000.0,
+            "duration_ms": 10000.0,
+            "evaporation_controls": {
+                "brush_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 98.0,
+                    "elapsed_ms": 10000.0, "uncertainty_bound_mg": 2.0, "method": "synthetic"
+                },
+                "surface_witness": {
+                    "initial_mass_mg": 100.0, "final_mass_mg": 98.0,
+                    "coated_area_mm2": 10000.0, "elapsed_ms": 10000.0,
+                    "uncertainty_bound_mg": 3.0, "method": "synthetic"
+                }
+            }
         });
-        let metrics = analyze_trial(&fixture, 1.0, 5.0);
-        assert_eq!(metrics.closure_error_mg, Some(12.0));
-        assert_eq!(metrics.closure_limit_mg, Some(10.0));
-        assert_eq!(metrics.closure_ok, Some(false));
+        let metrics = analyze_trial(&fixture, 1.0, 1.0);
+        assert_eq!(metrics.closure_limit_mg, Some(9.0));
     }
 
     #[test]
@@ -610,10 +848,10 @@ mod tests {
     }
 
     #[test]
-    fn session_rejects_malformed_witness_mass_and_missing_repeat_index() {
+    fn session_rejects_malformed_control_uncertainty_and_missing_repeat_index() {
         let fixture = json!({
             "schema_version": 1,
-            "session_id": "malformed-witness-test",
+            "session_id": "malformed-controls-test",
             "material": {"density_g_cm3": 1.0, "density_method": "test"},
             "brush": {
                 "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
@@ -628,14 +866,67 @@ mod tests {
                 "trial_id": "deposit-1", "trial_type": "deposit",
                 "initial_brush_mass_mg": 100.0, "final_brush_mass_mg": 90.0,
                 "initial_surface_mass_mg": 200.0, "final_surface_mass_mg": 210.0,
-                "coated_area_mm2": 100.0, "witness_mass_loss_mg": "10"
+                "coated_area_mm2": 100.0, "duration_ms": 1000.0,
+                "evaporation_controls": {
+                    "brush_witness": {
+                        "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                        "elapsed_ms": 1000.0, "uncertainty_bound_mg": "bad", "method": "test"
+                    },
+                    "surface_witness": {
+                        "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                        "coated_area_mm2": 100.0, "elapsed_ms": 1000.0,
+                        "uncertainty_bound_mg": 0.5, "method": "test"
+                    }
+                }
             }]
         });
         let errors = validate_session(&fixture).unwrap_err();
         assert!(errors
             .iter()
-            .any(|issue| issue.contains("witness_mass_loss_mg")));
+            .any(|issue| issue.contains("brush_witness.uncertainty_bound_mg")));
         assert!(errors.iter().any(|issue| issue.contains("repeat_index")));
+    }
+
+    #[test]
+    fn session_rejects_evaporation_witnesses_with_mismatched_time_or_area() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "mismatched-controls",
+            "material": {"density_g_cm3": 1.0, "density_method": "test"},
+            "brush": {
+                "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "test"
+            },
+            "substrate": {
+                "substrate_id": "test", "material": "test", "surface_description": "test"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "deposit-1", "trial_type": "deposit", "repeat_index": 1,
+                "initial_brush_mass_mg": 100.0, "final_brush_mass_mg": 90.0,
+                "initial_surface_mass_mg": 200.0, "final_surface_mass_mg": 210.0,
+                "coated_area_mm2": 100.0, "duration_ms": 1000.0,
+                "evaporation_controls": {
+                    "brush_witness": {
+                        "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                        "elapsed_ms": 1500.0, "uncertainty_bound_mg": 0.5, "method": "test"
+                    },
+                    "surface_witness": {
+                        "initial_mass_mg": 20.0, "final_mass_mg": 19.0,
+                        "coated_area_mm2": 120.0, "elapsed_ms": 1000.0,
+                        "uncertainty_bound_mg": 0.5, "method": "test"
+                    }
+                }
+            }]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("brush_witness.elapsed_ms")));
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("surface_witness.coated_area_mm2")));
     }
 
     #[test]

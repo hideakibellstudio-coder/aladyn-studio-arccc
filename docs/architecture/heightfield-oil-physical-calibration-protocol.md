@@ -40,6 +40,10 @@ The current edition, ISO 2808:2019, describes a gravimetric approach for mean we
 - Official ISO status: https://www.iso.org/cms/live/live/en/sites/isoorg/contents/data/standard/07/15/71583.html?browse=tc
 - Public technical extract of the 2019 gravimetric method: https://www.iteh.fr/catalog/standards/iso/c7cf7cf8-dc3c-44ae-859c-d23c57debccd/iso-2808-2019
 
+ISO 8655-6:2022 is a standard for gravimetric testing of piston-operated volumetric apparatus, not a paint-film standard. Its evaporation section nevertheless provides a relevant metrology principle: determine evaporation experimentally, correct the readings, and include correction uncertainty in the measurement uncertainty. We adopt that principle only; ISO 8655-6 does not govern this paint experiment.
+
+- Reference: ISO 8655-6:2022, clause 7.3: https://www.iteh.eu/catalog/standards/sist/004284ae-57b0-41ea-9322-eaa36637c3b5/sist-en-iso-8655-6-2022
+
 ## Required session controls
 
 Every session must identify the exact paint batch/formulation, medium and solvent additions, brush, substrate, wetting procedure, environmental conditions and measuring instruments.
@@ -122,14 +126,17 @@ For a blank, pre-weighed substrate coupon:
 2. Weigh the conditioned, loaded brush immediately before the stroke using the same holder/container tare.
 3. Execute one stroke with recorded normal force, speed, path length, orientation and wetting state.
 4. Weigh the brush and coupon after a fixed, recorded delay.
-5. In parallel, prepare an unbrushed witness film with the same formulation and exposed area, and measure its mass loss over the same elapsed interval. This provides an evaporation control; it is only a correction estimate if the witness film is genuinely comparable.
-6. Repeat with a freshly reloaded brush and a new or identically prepared coupon.
+5. Prepare a surface evaporation witness with the same formulation, substrate, coated area (within 1%), wet-film application method and nominal wet loading. Weigh it before and after the same elapsed interval. Record both masses, area, elapsed time and how the witness was matched.
+6. Run a separate no-contact loaded-brush witness. Use the same brush type and wetting/loading procedure, keep it in the same orientation and environment, and reproduce the trial trajectory and speed in air without contacting a surface where the apparatus permits. Weigh it before and after the same elapsed interval. Record both masses and the control method. This estimates loss from the loaded brush itself while it is not transferring material; movement in air is used to approximate the exposure/airflow of the real stroke.
+7. Repeat with a freshly reloaded brush and a new or identically prepared coupon. Repeat both witness controls so their variability can be estimated.
 
-A low-volatile formulation is preferable for the first mass-balance trials. If the witness correction is a large fraction of the apparent transfer, the trial should be marked inconclusive rather than over-corrected.
+A low-volatile formulation is preferable for the first mass-balance trials. Both witness durations must match the actual stroke-and-weigh interval within 1%; the surface witness area must match the trial's coated area within 1%. The analyzer rejects mismatched timing or surface area rather than scaling a witness result through an assumed time/area law. If witness losses vary substantially between repetitions, widen the recorded uncertainty bound or mark the trial inconclusive rather than over-correcting.
+
+The surface witness has an additional temporal-history limitation. In a deposition trial, the actual wet film is laid down progressively during the stroke, while a pre-coated static witness can be exposed for the entire interval. That static witness can overestimate the evaporation affecting the newly deposited material. Prefer a witness application that reproduces the trial's deposition timing/profile. If only a pre-coated full-interval witness is possible, treat its loss as an upper-bound control and include the temporal-history mismatch in `uncertainty_bound_mg`; do not present the corrected transfer as an exact value or use the trial for model fitting until that uncertainty is bounded. For pickup, the actual surface film is already present at the start, so a pre-coated witness of matching film age is more directly comparable. Mixed exchange still needs local before/after profiles; a single uniform witness cannot reproduce its spatial history.
 
 ### Gravimetric pickup trial
 
-Prepare a standardized wet film on a separate coupon. Record its initial mass, exposed area, density and age/time since application. Weigh the loaded brush, perform a single pickup stroke, then weigh both the brush and the coupon using the same timing and witness-film control.
+Prepare a standardized wet film on a separate coupon. Record its initial mass, exposed area, density and age/time since application. Weigh the loaded brush, perform a single pickup stroke, then weigh both the brush and the coupon using the same timing, a matched no-contact loaded-brush witness and a matched unbrushed surface witness.
 
 Keep pickup trials separate from blank-surface deposition trials initially. This makes direction and mass closure identifiable before attempting a mixed contact experiment.
 
@@ -144,18 +151,25 @@ A total brush/coupon mass change only reveals net exchange. It cannot distinguis
 With mass difference in milligrams, density in grams per cubic centimeter and area in square millimeters:
 
 - volume_mm3 = mass_difference_mg / density_g_cm3
-- mean_wet_film_delta_um = 1000 Ã— corrected_surface_mass_gain_mg / (density_g_cm3 Ã— coated_area_mm2)
+- mean_wet_film_delta_um = 1000 * surface_transfer_mass_mg / (density_g_cm3 * coated_area_mm2)
 
-For each trial, define:
+For each transfer trial, record two independent evaporation controls in the `evaporation_controls` object: `brush_witness` and `surface_witness`. Each stores initial/final masses, elapsed time, a method description and an absolute uncertainty bound. The surface witness also stores its coated area. These are measured controls, not default constants. A control loss is its initial mass minus its final mass.
 
-- brush_mass_loss = initial_brush_mass âˆ’ final_brush_mass (positive means material left the brush);
-- observed_surface_gain = final_surface_mass âˆ’ initial_surface_mass;
-- corrected_surface_gain = observed_surface_gain + witness_mass_loss;
-- mass_closure_residual = brush_mass_loss âˆ’ corrected_surface_gain.
+Define the corrected transfer masses:
 
-If no witness correction is available, omit it and report that volatile loss is uncorrected. A residual inside the analyzer's instrument-resolution floor is only a screening check; it is not proof of mass conservation beyond the measurement uncertainties in density, area, timing, handling and evaporation.
+- observed_brush_loss = initial_brush_mass - final_brush_mass;
+- brush_evaporation_loss = brush_witness_initial_mass - brush_witness_final_mass;
+- brush_transfer_mass = observed_brush_loss - brush_evaporation_loss;
+- observed_surface_gain = final_surface_mass - initial_surface_mass;
+- surface_evaporation_loss = surface_witness_initial_mass - surface_witness_final_mass;
+- surface_transfer_mass = observed_surface_gain + surface_evaporation_loss;
+- mass_closure_residual = brush_transfer_mass - surface_transfer_mass.
 
-The offline analyzer uses a conservative floor of two balance resolutions for four direct mass readings, or three resolutions when a separate witness mass difference is supplied. This is a simple worst-case quantization screen, not a statistical confidence interval and not a replacement for a full uncertainty budget.
+The signs remain meaningful for pickup: a brush gain makes `observed_brush_loss` negative, and a surface loss makes `observed_surface_gain` negative. Corrected mass and volume values are witness-adjusted estimates whose uncertainty bounds must include control mismatch, not exact observations. The independent controls estimate loss from each side while no transfer is taking place. The brush-witness mass is the complete loaded brush/control assembly; the surface-witness mass is the pre-coated witness specimen including its substrate. They are only valid corrections when their material, wetting/loading, surface, area, exposure and timing are genuinely comparable to the trial; control-to-trial mismatch and run-to-run spread belong in the recorded uncertainty bounds.
+
+The analyzer requires both witnesses. It requires each witness duration to match the trial duration within 1%, and the surface witness area to match the trial's coated area within 1%. It does not rescale a control across mismatched durations or areas. The witness `method` fields must state the actual matching procedure. The `uncertainty_bound_mg` values must cover witness repeatability and mismatch to the real trial, but must exclude balance quantization because that is already counted separately. A value of zero asserts that no additional control uncertainty remains beyond the balance-resolution term; do not enter zero just because the uncertainty is unknown.
+
+The mass-closure screening envelope is `4 * scale_resolution_mg + brush_control_uncertainty_bound_mg + surface_control_uncertainty_bound_mg`. Eight balance readings contribute up to four resolution steps under a worst-case quantization bound; the two additional absolute control-uncertainty bounds are then added linearly. This is deliberately a conservative screening envelope, not a statistical confidence interval. It does not yet propagate density uncertainty, coated-area uncertainty, force uncertainty or height-sensor uncertainty. A residual inside the envelope is not proof of mass conservation or physical model validity.
 
 ## Track C â€” post-contact film profile
 
@@ -212,7 +226,7 @@ Run the analyzer:
 
     cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_calibration_analyzer -- path/to/session.json
 
-The analyzer reports brush-side and substrate-side signed volumes, mean film-thickness change, mass-closure residual, regional gross deposition/pickup where measured, and first-to-last profile-height retention where at least two scans exist. It does not fit transfer coefficients, estimate a constitutive rheology law, or approve physical parameters.
+The analyzer reports raw brush/surface mass changes, independent brush/surface evaporation witness losses, each control uncertainty bound, the balance quantization bound, corrected transfer mass and volume on both sides, mean film-thickness change, a conservative mass-closure screening envelope, regional gross deposition/pickup where measured, and first-to-last profile-height retention where at least two scans exist. It does not fit transfer coefficients, estimate a constitutive rheology law, or approve physical parameters.
 
 Its unit-test fixtures are explicitly synthetic and validate arithmetic only.
 
@@ -223,7 +237,7 @@ A trial set is eligible for candidate-model fitting only when:
 1. Material, brush, substrate, environment, instrument resolution and measurement method are fully identified.
 2. Each condition has independent repetitions and the repeatability/uncertainty is reported.
 3. Transferred mass is sufficiently above the instrument resolution.
-4. Witness correction is measured when relevant, and its limitations are documented.
+4. Both brush-side and surface-side evaporation witnesses are measured for transfer trials; their elapsed times, matching conditions and uncertainty bounds are documented.
 5. Brush-side and substrate-side transfer agree within a complete uncertainty budget, not merely a convenient tolerance.
 6. For mixed exchange, regional measurements show where the film increased and decreased; a net mass alone is insufficient.
 7. The timestamped film profiles use a consistent measurement window and instrument calibration.
@@ -252,7 +266,7 @@ Only after the calibration data pass the quality gates should we compare transfe
 - Protocol: prepared.
 - Versioned session schema: prepared.
 - Empty JSON template: prepared.
-- Offline analyzer: implemented and unit-tested with synthetic arithmetic fixtures.
+- Offline analyzer: implemented and unit-tested with synthetic arithmetic fixtures. It requires two evaporation witnesses for mass-transfer trials.
 - Physical dataset: **not yet captured**.
 - Calibrated transfer law: **not selected**.
 - Production integration: **not authorized by this evidence stage**.
