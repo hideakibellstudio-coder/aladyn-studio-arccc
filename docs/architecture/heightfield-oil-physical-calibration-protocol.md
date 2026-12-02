@@ -203,7 +203,7 @@ A later drying/curing study is a separate experiment; it must not be inferred fr
 
 ### Full areal scan artifact and temporal comparison contract
 
-Scalar mean_height_um, max_height_um and surface_rms_um values are not substitutes for the spatial field. When the instrument produces areal topography, preserve its original native scan in scan_path and create a separate normalized height grid referenced by areal_scan.grid_path. Record lowercase SHA-256 digests for both artifacts as source_sha256 and areal_scan.grid_sha256. The analyzer verifies both digests before using a scan and rejects changed files. Never overwrite the native source export. The session JSON carries coordinate and unit metadata; the grid file carries only the sampled height matrix.
+Scalar mean_height_um and max_height_um values are signed coordinates relative to the explicitly identified profile reference plane; they are not constrained to be nonnegative. max_height_um remains the maximum sampled value and therefore must be greater than or equal to mean_height_um. surface_rms_um remains nonnegative. These scalar values are not substitutes for the spatial field. When the instrument produces areal topography, preserve its original native scan in scan_path and create a separate normalized height grid referenced by areal_scan.grid_path. Record lowercase SHA-256 digests for both artifacts as source_sha256 and areal_scan.grid_sha256. The analyzer verifies both digests before using a scan and rejects changed files. Never overwrite the native source export. The session JSON carries coordinate and unit metadata; the grid file carries only the sampled height matrix.
 
 The first normalized exchange format is aladyn-height-grid-csv-v1:
 
@@ -232,6 +232,46 @@ Run the spatial analyzer:
     cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_profile_evolution_analyzer -- path/to/session.json
 
 Scalar-only legacy profile series remain valid and are not spatially analyzed by this example.
+
+### Offline X3P importer V1
+
+The first native-format adapter is an offline Rust example, not part of the engine's normal/runtime dependency graph:
+
+    cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_x3p_importer -- --session-dir <existing-session-folder> --input <relative-scan.x3p> --grid <relative-output-grid.csv> --metadata <relative-output-scan.json> --profile-window-id <fixed-window-id> --delay-after-pen-up-ms <milliseconds> --coordinate-frame-id <instrument-fixture-frame> --reference-plane-id <measured-plane-id> --reference-plane-z-um <absolute-reference-Z-in-um> --registration-uncertainty-xy-um <measured-bound>
+
+All input/output paths are relative to an existing session directory, and each output parent directory must already exist. The importer refuses path traversal, symlinks/reparse points on the input path or output parent paths, existing output files and files that resolve outside the session folder. It never extracts the ZIP to disk and never modifies the native X3P. The original archive remains the immutable scan_path artifact; the importer creates one normalized grid and one JSON object intended to be copied as a single item in trials[].profile_measurements.
+
+V1 is intentionally a constrained interchange adapter, not a general X3P implementation:
+
+- Requires root-level main.xml and md5checksum.hex, and verifies the XML MD5 plus the binary point-data MD5 declared in XML. It computes SHA-256 for the complete native archive and for the normalized grid. Predefined XML entities and numeric character references are decoded; DTD declarations and custom named entities are rejected.
+- Accepts only FeatureType=SUR, SizeZ=1, incremental X/Y axes, absolute Z, dimensions from 2 to 2048 samples per edge, and at most 4,194,304 points. Supported binary Z types are int16 (I), int32 (L), float32 (F) and float64 (D), in the X3P little-endian byte order.
+- Supports two distinct absolute-Z encodings. For the base ISO 25178-72:2017 representation identified by ISO 5436:2000 (including the historical ISO5436 - 2000 spelling found in reference files), absolute Z samples are already dimensional coordinates in metres; the importer does not multiply them by CZ/Increment. A nonzero legacy Z offset is rejected pending separate coordinate-origin verification. For Amendment 1:2020, identified by ISO25178-72:2017/DAM1, stored absolute Z values are dimensionless and the conversion is Z_global_m = Z_raw * CZ/Increment + CZ/Offset. Unknown Revision strings are rejected. An empty/missing Z Offset is treated as zero only for the legacy ISO 5436:2000 representation, matching the sample-land fixture; the DAM1 representation requires an explicit CZ/Offset, including when its value is zero.
+- X/Y incremental coordinates are converted using their metre increments and offsets. The importer preserves the stored row order and X-fastest sample order. It records any source Origin label but does not infer a reflection/rotation from it. A single declared coordinate_frame_id must describe that exact fixture orientation for every scan in a comparison series.
+- Any Rotation element or ValidPointsLink is rejected. V1 does not apply coordinate rotations, mirrored axes, packed validity maps, resampling, interpolation or leveling. A binary floating-point NaN is treated as a missing point and emitted as NA; positive/negative infinity is rejected. Vendor auxiliary entries such as PNG overlays are preserved in the original archive and recorded in source_metadata, but are not treated as validity masks.
+- The operator must supply the measured absolute Z coordinate of the reference plane (reference_plane_z_um) and its identity (reference_plane_id). The height exported to Aladyn is Z_global - Z_reference. The importer does not assume that zero is the physical substrate surface. coordinate_frame_id, profile-window identity, time after pen-up and XY registration uncertainty are also required inputs; uncertainty must come from the measurement setup, not a convenient placeholder.
+- mean_height_um in the JSON sidecar is the arithmetic mean of valid sampled nodes, and max_height_um is the maximum valid sampled node. They are sample statistics, not area-weighted continuous-surface integrals. The temporal analyzer separately computes its bilinear cell integrals from the normalized grid.
+- A sidecar carries revision-specific Z encoding, source axis metadata, reference-plane value, valid/missing sample counts, both embedded MD5 values and auxiliary-entry names. source_metadata is optional in the session schema so older sessions remain valid.
+
+The base standard defines the coordinate unit as metres, its binary sample types and their byte representation; Amendment 1 specifies dimensionless absolute coordinates scaled by Increment and translated by Offset. The little-endian parser, supported data types and restricted conversion path are therefore explicit rather than inferred from an image or the vendor's PNG overlay.
+
+V1 does not claim that arbitrary X3P data are importable. In particular, PRF, PCL, multilayer SUR, rotated surfaces, packed validity masks and unknown revision variants are rejected with diagnostics. No profiler hardware has been selected and no physical Aladyn calibration data have yet been captured. The next physical step remains selecting an instrument based on wet-oil/gloss suitability, calibrated vertical and lateral ranges, traceability, repeatability and a real native export—not assuming X3P alone establishes measurement quality.
+
+### Independent X3P software-fixture smoke test
+
+The V1 parser was exercised against the three legacy SUR examples distributed with the independent x3ptools 0.0.4 reference package (CRAN). All three passed the embedded main.xml and point-data MD5 checks and were converted to the normalized grid:
+
+| Reference fixture | Grid | Finite / missing points | XY pitch |
+|---|---:|---:|---:|
+| sample-land.x3p | 918 x 256 | 209,716 / 25,292 | 0.00258 mm |
+| testing.x3p | 30 x 20 | 600 / 0 | 27.499999603 mm |
+| pyramid.x3p | 5 x 5 | 25 / 0 | 1,000 mm |
+
+sample-land.x3p also contains bindata/mask.png; its alpha channel is opaque and the image is an auxiliary overlay, not the validity mask. The importer preserved that entry in source_metadata.auxiliary_entries and correctly derived missing points from NaN values in data.bin. The generated sample-land grid and sidecar were then loaded by heightfield_oil_profile_evolution_analyzer; both source/grid hashes verified, the 918 x 256 grid was accepted, and a same-map temporal comparison returned zero change over 86.514% valid area.
+
+These are software test fixtures, not physical profilometer captures. The operator supplied a temporary zero reference plane and fixture identifiers solely to exercise the conversion contract. Their pitch, absolute height statistics and surface shapes must not be interpreted as calibrated oil-film measurements or as evidence that a real instrument is suitable for wet/glossy oil paint. The X3P reference package and its examples are available at https://cran.r-project.org/package=x3ptools.
+
+- ISO 25178-72:2017 official record: https://www.iso.org/standard/62310.html
+- ISO 25178-72:2017/Amd.1:2020 is listed as Amendment 1 on the ISO standard record above.
 
 ### Initial analyzer benchmark
 

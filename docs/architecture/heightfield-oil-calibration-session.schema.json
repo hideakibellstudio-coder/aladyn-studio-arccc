@@ -552,11 +552,11 @@
                 },
                 "mean_height_um": {
                   "type": "number",
-                  "minimum": 0
+                  "description": "Signed mean height in micrometers relative to the explicitly identified profile reference plane."
                 },
                 "max_height_um": {
                   "type": "number",
-                  "minimum": 0
+                  "description": "Signed maximum sampled height in micrometers relative to the same reference plane; it must be greater than or equal to mean_height_um."
                 },
                 "profile_area_mm2": {
                   "type": [
@@ -663,6 +663,147 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$",
                   "description": "SHA-256 of the immutable original instrument-native scan file referenced by scan_path."
+                },
+                "source_metadata": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "source_format",
+                    "revision",
+                    "feature_type",
+                    "origin_label",
+                    "x_axis_type",
+                    "x_data_type",
+                    "x_increment_m",
+                    "x_offset_m",
+                    "y_axis_type",
+                    "y_data_type",
+                    "y_increment_m",
+                    "y_offset_m",
+                    "z_axis_type",
+                    "z_data_type",
+                    "z_coordinate_encoding",
+                    "z_increment_field_m",
+                    "z_scale_factor_m",
+                    "z_offset_m",
+                    "reference_plane_z_um",
+                    "valid_sample_count",
+                    "missing_sample_count",
+                    "main_xml_md5",
+                    "point_data_md5",
+                    "auxiliary_entries"
+                  ],
+                  "properties": {
+                    "source_format": {
+                      "const": "x3p-iso-25178-72"
+                    },
+                    "revision": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "feature_type": {
+                      "const": "SUR"
+                    },
+                    "origin_label": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Original source Origin label, preserved verbatim and not used for implicit flips or rotations."
+                    },
+                    "x_axis_type": {
+                      "const": "I"
+                    },
+                    "x_data_type": {
+                      "enum": [
+                        "F",
+                        "D"
+                      ]
+                    },
+                    "x_increment_m": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "x_offset_m": {
+                      "type": "number"
+                    },
+                    "y_axis_type": {
+                      "const": "I"
+                    },
+                    "y_data_type": {
+                      "enum": [
+                        "F",
+                        "D"
+                      ]
+                    },
+                    "y_increment_m": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "y_offset_m": {
+                      "type": "number"
+                    },
+                    "z_axis_type": {
+                      "const": "A"
+                    },
+                    "z_data_type": {
+                      "enum": [
+                        "I",
+                        "L",
+                        "F",
+                        "D"
+                      ]
+                    },
+                    "z_coordinate_encoding": {
+                      "enum": [
+                        "dimensional-metres",
+                        "dimensionless-scaled"
+                      ]
+                    },
+                    "z_increment_field_m": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Original Z Increment value in metres, retained even when the legacy dimensional-metres encoding does not apply it as a multiplier."
+                    },
+                    "z_scale_factor_m": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0,
+                      "description": "Z scale factor used for ISO 25178-72:2017/DAM1 dimensionless absolute coordinates; null for legacy dimensional-metres coordinates."
+                    },
+                    "z_offset_m": {
+                      "type": "number"
+                    },
+                    "reference_plane_z_um": {
+                      "type": "number",
+                      "description": "Operator-supplied absolute Z coordinate of the measured reference plane; normalized grid heights are relative to this plane."
+                    },
+                    "valid_sample_count": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "missing_sample_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "main_xml_md5": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{32}$"
+                    },
+                    "point_data_md5": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{32}$"
+                    },
+                    "auxiliary_entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Other ZIP entries retained in the immutable native X3P; not interpreted as validity masks."
+                    }
+                  }
                 }
               }
             }

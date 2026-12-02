@@ -16,6 +16,9 @@ serde-wasm-bindgen = "0.6.5"
 
 [dev-dependencies]
 sha2 = "0.10.9"
+md-5 = "=0.10.6"
+quick-xml = "=0.42.0"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [features]
 default = []

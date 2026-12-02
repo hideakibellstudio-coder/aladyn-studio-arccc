@@ -366,14 +366,8 @@ fn validate_session(root: &Value) -> Result<(f64, f64, Vec<Value>), Vec<String>>
                     ("mean_height_um", mean_height),
                     ("max_height_um", max_height),
                 ] {
-                    match value {
-                        Some(height) if height >= 0.0 => {}
-                        Some(_) => {
-                            issues.push(format!("{sample_context}.{key} cannot be negative"))
-                        }
-                        None => {
-                            issues.push(format!("{sample_context}.{key} must be a finite number"))
-                        }
+                    if value.is_none() {
+                        issues.push(format!("{sample_context}.{key} must be a finite number"));
                     }
                 }
                 if matches!((mean_height, max_height), (Some(mean), Some(max)) if max < mean) {
@@ -1131,6 +1125,38 @@ mod tests {
         assert!(errors
             .iter()
             .any(|issue| issue.contains("profile_window_id")));
+    }
+
+    #[test]
+    fn profile_scan_scalar_heights_are_signed_but_maximum_must_bound_mean() {
+        let mut fixture = json!({
+            "schema_version": 1,
+            "session_id": "signed-profile-height-test",
+            "material": {"density_g_cm3": 1.0, "density_method": "test"},
+            "brush": {
+                "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "test"
+            },
+            "substrate": {
+                "substrate_id": "test", "material": "test", "surface_description": "test"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "recovery-1", "trial_type": "recovery", "repeat_index": 1,
+                "profile_measurements": [
+                    {"profile_window_id": "roi-a", "delay_after_pen_up_ms": 0.0, "mean_height_um": -5.0, "max_height_um": -1.0},
+                    {"profile_window_id": "roi-a", "delay_after_pen_up_ms": 1000.0, "mean_height_um": -2.0, "max_height_um": 3.0}
+                ]
+            }]
+        });
+        assert!(validate_session(&fixture).is_ok());
+
+        fixture["trials"][0]["profile_measurements"][0]["max_height_um"] = json!(-6.0);
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("max_height_um cannot be lower than mean_height_um")));
     }
 
     #[test]
