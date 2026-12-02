@@ -1,14 +1,15 @@
 //! Offline analyzer for measured oil-paint calibration sessions.
 //!
 //! Input is a JSON session following docs/architecture/heightfield-oil-calibration-session.schema.json.
-//! The analyzer only calculates observed mass/volume/thickness/profile metrics.
+//! The analyzer calculates observed mass/volume/thickness/profile metrics and
+//! descriptive statistics for explicitly declared within-session replicate groups.
 //! It does not fit physical parameters or turn synthetic fixtures into evidence.
 //!
 //! Run:
 //! cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_calibration_analyzer -- path/to/session.json
 
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
 
@@ -16,6 +17,7 @@ use std::fs;
 struct TrialMetrics {
     id: String,
     kind: String,
+    footprint_area_mm2: Option<f64>,
     observed_brush_mass_loss_mg: Option<f64>,
     brush_evaporation_loss_mg: Option<f64>,
     brush_transfer_mass_mg: Option<f64>,
@@ -34,6 +36,39 @@ struct TrialMetrics {
     gross_deposit_mm3: Option<f64>,
     gross_pickup_mm3: Option<f64>,
     profile_retention_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct DescriptiveStats {
+    count: usize,
+    mean: f64,
+    sample_sd: Option<f64>,
+    standard_error_of_mean: Option<f64>,
+    minimum: f64,
+    maximum: f64,
+}
+
+#[derive(Debug, Clone)]
+struct NumericSpread {
+    label: &'static str,
+    unit: &'static str,
+    count: usize,
+    minimum: f64,
+    maximum: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ReplicateSummary {
+    group_id: String,
+    kind: String,
+    condition_name: Option<String>,
+    trial_count: usize,
+    footprint_area_mm2: Option<DescriptiveStats>,
+    brush_transfer_mass_mg: Option<DescriptiveStats>,
+    surface_transfer_mass_mg: Option<DescriptiveStats>,
+    mean_film_delta_um: Option<DescriptiveStats>,
+    mass_closure_residual_mg: Option<DescriptiveStats>,
+    observed_input_spreads: Vec<NumericSpread>,
 }
 
 fn number(object: &Value, key: &str) -> Option<f64> {
@@ -361,6 +396,61 @@ fn validate_session(root: &Value) -> Result<(f64, f64, Vec<Value>), Vec<String>>
         }
     }
 
+    // A replicate group is an operator-declared set of independent trials under
+    // one intended condition. Enforce type/label consistency and unique indices;
+    // measured input spreads are reported later rather than silently normalized.
+    let mut replicate_groups: BTreeMap<String, (String, Option<String>, HashSet<u64>)> =
+        BTreeMap::new();
+    for (index, trial) in trials.iter().enumerate() {
+        let group_id = match trial.get("replicate_group_id") {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(value)) if !value.trim().is_empty() => value.trim().to_string(),
+            Some(Value::String(_)) => {
+                issues.push(format!(
+                    "trials[{index}].replicate_group_id cannot be empty"
+                ));
+                continue;
+            }
+            Some(_) => {
+                issues.push(format!(
+                    "trials[{index}].replicate_group_id must be a string or null"
+                ));
+                continue;
+            }
+        };
+        let (Some(kind), Some(repeat_index)) = (
+            string(trial, "trial_type"),
+            trial.get("repeat_index").and_then(Value::as_u64),
+        ) else {
+            continue;
+        };
+        let condition_name = string(trial, "condition_name").map(str::to_string);
+        if condition_name.is_none() {
+            issues.push(format!(
+                "trials[{index}].condition_name is required when replicate_group_id is set"
+            ));
+        }
+        let entry = replicate_groups
+            .entry(group_id.clone())
+            .or_insert_with(|| (kind.to_string(), condition_name.clone(), HashSet::new()));
+        if entry.0 != kind {
+            issues.push(format!(
+                "replicate group '{group_id}' mixes trial types '{}' and '{kind}'",
+                entry.0
+            ));
+        }
+        if entry.1 != condition_name {
+            issues.push(format!(
+                "replicate group '{group_id}' has inconsistent condition_name labels"
+            ));
+        }
+        if !entry.2.insert(repeat_index) {
+            issues.push(format!(
+                "replicate group '{group_id}' repeats repeat_index {repeat_index}"
+            ));
+        }
+    }
+
     match (density, resolution) {
         (Some(density), Some(resolution)) if issues.is_empty() => Ok((density, resolution, trials)),
         _ => Err(issues),
@@ -374,6 +464,7 @@ fn analyze_trial(trial: &Value, density_g_cm3: f64, scale_resolution_mg: f64) ->
     let mut metrics = TrialMetrics {
         id,
         kind,
+        footprint_area_mm2: number(trial, "footprint_area_mm2"),
         observed_brush_mass_loss_mg: None,
         brush_evaporation_loss_mg: None,
         brush_transfer_mass_mg: None,
@@ -482,6 +573,195 @@ fn analyze_trial(trial: &Value, density_g_cm3: f64, scale_resolution_mg: f64) ->
     metrics
 }
 
+fn descriptive_stats(values: &[f64]) -> Option<DescriptiveStats> {
+    let finite: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    if finite.is_empty() {
+        return None;
+    }
+
+    let count = finite.len();
+    let mean = finite.iter().sum::<f64>() / count as f64;
+    let minimum = finite.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sample_sd = if count >= 2 {
+        let sum_squared_deviations = finite
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>();
+        Some((sum_squared_deviations / (count - 1) as f64).sqrt())
+    } else {
+        None
+    };
+    let standard_error_of_mean = sample_sd.map(|sd| sd / (count as f64).sqrt());
+
+    Some(DescriptiveStats {
+        count,
+        mean,
+        sample_sd,
+        standard_error_of_mean,
+        minimum,
+        maximum,
+    })
+}
+
+fn metric_stats<F>(
+    indices: &[usize],
+    metrics: &[TrialMetrics],
+    value: F,
+) -> Option<DescriptiveStats>
+where
+    F: Fn(&TrialMetrics) -> Option<f64>,
+{
+    let values: Vec<f64> = indices
+        .iter()
+        .filter_map(|index| value(&metrics[*index]))
+        .collect();
+    descriptive_stats(&values)
+}
+
+fn summarize_replicate_groups(trials: &[Value], metrics: &[TrialMetrics]) -> Vec<ReplicateSummary> {
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, trial) in trials.iter().enumerate() {
+        if let Some(group_id) = string(trial, "replicate_group_id") {
+            groups.entry(group_id.to_string()).or_default().push(index);
+        }
+    }
+
+    groups
+        .into_iter()
+        .filter_map(|(group_id, indices)| {
+            let first_index = *indices.first()?;
+            let kind = metrics.get(first_index)?.kind.clone();
+            let condition_name = string(&trials[first_index], "condition_name").map(str::to_string);
+
+            let mut observed_input_spreads = Vec::new();
+            for (key, label, unit) in [
+                ("normal_force_n", "normal force", "N"),
+                ("contact_angle_deg", "contact angle", "deg"),
+                ("speed_mm_s", "stroke speed", "mm/s"),
+                ("path_length_mm", "path length", "mm"),
+                ("duration_ms", "trial duration", "ms"),
+                ("coated_area_mm2", "coated area", "mm2"),
+            ] {
+                let values: Vec<f64> = indices
+                    .iter()
+                    .filter_map(|index| number(&trials[*index], key))
+                    .collect();
+                if let Some(stats) = descriptive_stats(&values) {
+                    observed_input_spreads.push(NumericSpread {
+                        label,
+                        unit,
+                        count: stats.count,
+                        minimum: stats.minimum,
+                        maximum: stats.maximum,
+                    });
+                }
+            }
+
+            Some(ReplicateSummary {
+                group_id,
+                kind,
+                condition_name,
+                trial_count: indices.len(),
+                footprint_area_mm2: metric_stats(&indices, metrics, |m| m.footprint_area_mm2),
+                brush_transfer_mass_mg: metric_stats(&indices, metrics, |m| {
+                    m.brush_transfer_mass_mg
+                }),
+                surface_transfer_mass_mg: metric_stats(&indices, metrics, |m| {
+                    m.surface_transfer_mass_mg
+                }),
+                mean_film_delta_um: metric_stats(&indices, metrics, |m| m.mean_film_delta_um),
+                mass_closure_residual_mg: metric_stats(&indices, metrics, |m| m.closure_error_mg),
+                observed_input_spreads,
+            })
+        })
+        .collect()
+}
+
+fn print_descriptive_stats(label: &str, stats: Option<&DescriptiveStats>, unit: &str) {
+    let Some(stats) = stats else {
+        return;
+    };
+    print!(
+        "  {label}: n={} mean={:.6} {unit}; range=[{:.6}, {:.6}] {unit}",
+        stats.count, stats.mean, stats.minimum, stats.maximum
+    );
+    match (stats.sample_sd, stats.standard_error_of_mean) {
+        (Some(sd), Some(sem)) => {
+            print!("; sample SD={sd:.6} {unit}; u(mean)=s/sqrt(n)={sem:.6} {unit}");
+        }
+        _ => print!("; sample SD/u(mean) unavailable (n < 2)"),
+    }
+    if stats.count < 5 {
+        println!("; below initial-screen count target (5)");
+    } else {
+        println!("; initial-screen count met only, not calibration approval");
+    }
+}
+
+fn print_replicate_summaries(summaries: &[ReplicateSummary]) {
+    if summaries.is_empty() {
+        println!("\nReplicate analysis: no trials declare replicate_group_id; no cross-trial statistics computed.");
+        return;
+    }
+
+    println!("\n=== REPEATABILITY / WITHIN-SESSION REPLICATE SUMMARIES ===");
+    for summary in summaries {
+        println!("\n--- group '{}' [{}] ---", summary.group_id, summary.kind);
+        if let Some(name) = &summary.condition_name {
+            println!("  Condition: {name}");
+        }
+        println!("  Independent trials declared: {}", summary.trial_count);
+        println!(
+            "  Group count target: initial screen >=5 independent repetitions; response-specific n is shown below"
+        );
+
+        print_descriptive_stats("Footprint area", summary.footprint_area_mm2.as_ref(), "mm2");
+        print_descriptive_stats(
+            "Brush transfer estimate",
+            summary.brush_transfer_mass_mg.as_ref(),
+            "mg",
+        );
+        print_descriptive_stats(
+            "Surface transfer estimate",
+            summary.surface_transfer_mass_mg.as_ref(),
+            "mg",
+        );
+        print_descriptive_stats(
+            "Mean film thickness change",
+            summary.mean_film_delta_um.as_ref(),
+            "um",
+        );
+        print_descriptive_stats(
+            "Mass-closure residual",
+            summary.mass_closure_residual_mg.as_ref(),
+            "mg",
+        );
+
+        if !summary.observed_input_spreads.is_empty() {
+            println!("  Observed input spreads (reported, not auto-corrected):");
+            for spread in &summary.observed_input_spreads {
+                println!(
+                    "    {}: n={} range=[{:.6}, {:.6}] {}",
+                    spread.label, spread.count, spread.minimum, spread.maximum, spread.unit
+                );
+            }
+        }
+
+        if summary.kind == "recovery" {
+            println!("  Profile time series are not pooled here; scans must first be aligned by measured delay and spatial window.");
+        }
+    }
+
+    println!("\nInterpretation: u(mean)=sample SD/sqrt(n) is a descriptive Type-A component for independent observations under the same condition; it is not the total uncertainty budget or a coverage interval.");
+    println!("Groups are operator-declared. Inspect the displayed force/speed/duration/area ranges before treating trials as genuinely equivalent.");
+    println!("These summaries describe within-session variation only; they do not estimate day-to-day reproducibility.");
+}
+
 fn print_optional(label: &str, value: Option<f64>, unit: &str) {
     match value {
         Some(value) => println!("  {label:<35} {value:>14.6} {unit}"),
@@ -504,8 +784,12 @@ fn run(path: &str) -> Result<(), String> {
     println!("Trials: {}", trials.len());
     println!("No model coefficients are fitted by this analyzer.");
 
-    for trial in &trials {
-        let metrics = analyze_trial(trial, density, resolution);
+    let trial_metrics: Vec<TrialMetrics> = trials
+        .iter()
+        .map(|trial| analyze_trial(trial, density, resolution))
+        .collect();
+
+    for metrics in &trial_metrics {
         println!("\n--- {} [{}] ---", metrics.id, metrics.kind);
         print_optional(
             "Observed brush mass loss (+)",
@@ -601,6 +885,8 @@ fn run(path: &str) -> Result<(), String> {
         "\nInterpretation: mass closure includes independent brush and surface evaporation controls; the uncertainty envelope is a screening check, not proof of a physical model."
     );
     println!("Regional height measurements are only netted over the regions actually supplied.");
+    let replicate_summaries = summarize_replicate_groups(&trials, &trial_metrics);
+    print_replicate_summaries(&replicate_summaries);
     Ok(())
 }
 
@@ -624,8 +910,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_trial, validate_session};
-    use serde_json::json;
+    use super::{analyze_trial, descriptive_stats, summarize_replicate_groups, validate_session};
+    use serde_json::{json, Value};
 
     // Synthetic fixtures validate unit conversions and accounting code only.
     // They are not physical measurements and are not calibration evidence.
@@ -952,5 +1238,150 @@ mod tests {
             }]
         });
         assert!(validate_session(&fixture).is_err());
+    }
+
+    #[test]
+    fn replicate_statistics_use_sample_standard_deviation_and_standard_error_of_mean() {
+        let stats = descriptive_stats(&[8.0, 10.0, 12.0, 10.0, 10.0]).unwrap();
+        assert_eq!(stats.count, 5);
+        assert!((stats.mean - 10.0).abs() < 1e-12);
+        assert!((stats.sample_sd.unwrap() - 2.0_f64.sqrt()).abs() < 1e-12);
+        assert!((stats.standard_error_of_mean.unwrap() - (2.0_f64 / 5.0).sqrt()).abs() < 1e-12);
+        assert_eq!(stats.minimum, 8.0);
+        assert_eq!(stats.maximum, 12.0);
+    }
+
+    #[test]
+    fn replicate_groups_summarize_only_declared_groups_and_expose_observed_input_spread() {
+        let trials: Vec<Value> = (1..=5)
+            .map(|repeat| {
+                json!({
+                    "trial_id": format!("footprint-{repeat}"),
+                    "trial_type": "footprint",
+                    "repeat_index": repeat,
+                    "replicate_group_id": "flat-brush-load-low",
+                    "condition_name": "low normal load",
+                    "normal_force_n": 0.5 + repeat as f64 * 0.01,
+                    "footprint_area_mm2": 20.0 + repeat as f64
+                })
+            })
+            .chain(std::iter::once(json!({
+                "trial_id": "ungrouped",
+                "trial_type": "footprint",
+                "repeat_index": 1,
+                "footprint_area_mm2": 99.0
+            })))
+            .collect();
+        let metrics: Vec<_> = trials
+            .iter()
+            .map(|trial| analyze_trial(trial, 1.0, 1.0))
+            .collect();
+
+        let summaries = summarize_replicate_groups(&trials, &metrics);
+        assert_eq!(summaries.len(), 1);
+        let summary = &summaries[0];
+        assert_eq!(summary.trial_count, 5);
+        let footprint = summary.footprint_area_mm2.as_ref().unwrap();
+        assert_eq!(footprint.count, 5);
+        assert_eq!(footprint.mean, 23.0);
+        assert_eq!(footprint.minimum, 21.0);
+        assert_eq!(footprint.maximum, 25.0);
+        assert_eq!(summary.observed_input_spreads.len(), 1);
+        assert_eq!(summary.observed_input_spreads[0].count, 5);
+        assert!((summary.observed_input_spreads[0].maximum - 0.55).abs() < 1e-12);
+    }
+
+    #[test]
+    fn session_requires_condition_name_for_declared_replicate_group() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "missing-condition-label",
+            "material": {"density_g_cm3": 1.0, "density_method": "measured"},
+            "brush": {
+                "brush_id": "flat-1", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "controlled loading"
+            },
+            "substrate": {
+                "substrate_id": "glass-1", "material": "glass", "surface_description": "clean glass"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "footprint-1", "trial_type": "footprint", "repeat_index": 1,
+                "replicate_group_id": "load-low", "footprint_area_mm2": 20.0
+            }]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("condition_name is required")));
+    }
+
+    #[test]
+    fn session_rejects_duplicate_repeat_index_inside_a_declared_group() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "duplicate-repeat-index",
+            "material": {"density_g_cm3": 1.0, "density_method": "measured"},
+            "brush": {
+                "brush_id": "flat-1", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "controlled loading"
+            },
+            "substrate": {
+                "substrate_id": "glass-1", "material": "glass", "surface_description": "clean glass"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [
+                {
+                    "trial_id": "footprint-1", "trial_type": "footprint", "repeat_index": 1,
+                    "replicate_group_id": "load-low", "condition_name": "low load",
+                    "footprint_area_mm2": 20.0
+                },
+                {
+                    "trial_id": "footprint-2", "trial_type": "footprint", "repeat_index": 1,
+                    "replicate_group_id": "load-low", "condition_name": "low load",
+                    "footprint_area_mm2": 21.0
+                }
+            ]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("repeats repeat_index 1")));
+    }
+
+    #[test]
+    fn session_rejects_inconsistent_condition_labels_inside_a_declared_group() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "inconsistent-group-label",
+            "material": {"density_g_cm3": 1.0, "density_method": "measured"},
+            "brush": {
+                "brush_id": "flat-1", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "controlled loading"
+            },
+            "substrate": {
+                "substrate_id": "glass-1", "material": "glass", "surface_description": "clean glass"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [
+                {
+                    "trial_id": "footprint-1", "trial_type": "footprint", "repeat_index": 1,
+                    "replicate_group_id": "load-group", "condition_name": "low load",
+                    "footprint_area_mm2": 20.0
+                },
+                {
+                    "trial_id": "footprint-2", "trial_type": "footprint", "repeat_index": 2,
+                    "replicate_group_id": "load-group", "condition_name": "high load",
+                    "footprint_area_mm2": 21.0
+                }
+            ]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("inconsistent condition_name")));
     }
 }

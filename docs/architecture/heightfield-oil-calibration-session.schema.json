@@ -344,6 +344,14 @@
             "type": "integer",
             "minimum": 1
           },
+          "replicate_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "description": "Optional stable identifier for independently repeated trials under one intended condition. When present, trial_type and condition_name must agree within the group, and repeat_index values must be unique within that group. The analyzer reports observed input spreads; the operator remains responsible for declaring equivalent conditions."
+          },
           "condition_name": {
             "type": [
               "string",
@@ -674,6 +682,29 @@
           }
         },
         "allOf": [
+          {
+            "if": {
+              "properties": {
+                "replicate_group_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "replicate_group_id"
+              ]
+            },
+            "then": {
+              "required": [
+                "condition_name"
+              ],
+              "properties": {
+                "condition_name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
           {
             "if": {
               "properties": {

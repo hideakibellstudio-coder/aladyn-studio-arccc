@@ -44,6 +44,15 @@ ISO 8655-6:2022 is a standard for gravimetric testing of piston-operated volumet
 
 - Reference: ISO 8655-6:2022, clause 7.3: https://www.iteh.eu/catalog/standards/sist/004284ae-57b0-41ea-9322-eaa36637c3b5/sist-en-iso-8655-6-2022
 
+### Repeatability and uncertainty of the mean
+
+NIST TN 1297 describes a Type-A evaluation from independent observations under the same measurement conditions and gives the standard deviation of the mean as the corresponding standard uncertainty component. This supports reporting `s / sqrt(n)` alongside, not instead of, sample standard deviation. It does not justify treating that component as a complete uncertainty budget.
+
+- NIST TN 1297, §3 and Appendix A: https://www.nist.gov/pml/nist-technical-note-1297/nist-tn-1297-3-type-evaluation-standard-uncertainty
+- NIST/SEMATECH Engineering Statistics Handbook, Measurement Process Characterization: https://www.itl.nist.gov/div898/handbook/mpc/section1/mpc114.htm
+
+NIST's measurement-process guidance distinguishes short-term repeatability from day-to-day variability. Accordingly, a set of trials captured in one session must not be presented as evidence of between-day reproducibility.
+
 ## Required session controls
 
 Every session must identify the exact paint batch/formulation, medium and solvent additions, brush, substrate, wetting procedure, environmental conditions and measuring instruments.
@@ -222,13 +231,25 @@ A session identifies material, brush, substrate, instrumentation, environment an
 
 The template contains placeholders only and **must not be treated as a measurement**. Replace them with observed data. A schema-valid file can still contain poor measurements; validity means only that its structure and units can be interpreted.
 
+### Independent repetitions and within-session analysis
+
+Assign the same `replicate_group_id` to trials that are intended to represent the same controlled condition. Keep the trial type consistent, provide the same nonempty condition label for every member, and use a unique repetition index. Do not group different loads, speeds, brush wetting protocols, paint batches, substrates or film ages merely because they share a broad label. The group identifier is an explicit experimental declaration; it is not proof that conditions were equivalent.
+
+The analyzer reports, where measured, the sample count, mean, sample standard deviation, standard uncertainty of the mean (`s / sqrt(n)`), and observed range for scalar footprint and mass-transfer outcomes. It also reports the within-group ranges of recorded normal force, contact angle, speed, path length, duration and coated area. Those input ranges are diagnostic: the analyzer does not silently rescale observations or decide that a spread is acceptable. Inspect the ranges before interpreting a group as one condition.
+
+The protocol's five independent repetitions are an initial screening target, not a universal sample-size guarantee or proof of a stable measurement process. For independent observations of the same measurand under comparable conditions, the standard deviation of the mean is a Type-A uncertainty component; it is not the complete uncertainty budget. Witness mismatch, balance resolution, density, area, force and height measurement contributions remain separate until explicitly propagated. The analyzer does not produce a confidence interval or approve a physical law.
+
+Groups assembled within one session describe within-session variation only. They do not establish day-to-day reproducibility. Reproducibility requires observations across sessions/days with the same controlled reference procedure; repeated measurements in one short sequence can miss longer-term drift. The current analyzer does not pool groups across sessions.
+
+Recovery profile time series are not pooled into one scalar repeatability result. Their full scans must first be aligned by actual delay after pen-up and identical spatial-window definitions; the analyzer currently leaves those trajectories at trial level.
+
 Run the analyzer:
 
     cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_calibration_analyzer -- path/to/session.json
 
-The analyzer reports raw brush/surface mass changes, independent brush/surface evaporation witness losses, each control uncertainty bound, the balance quantization bound, corrected transfer mass and volume on both sides, mean film-thickness change, a conservative mass-closure screening envelope, regional gross deposition/pickup where measured, and first-to-last profile-height retention where at least two scans exist. It does not fit transfer coefficients, estimate a constitutive rheology law, or approve physical parameters.
+The analyzer reports raw brush/surface mass changes, independent brush/surface evaporation witness losses, each control uncertainty bound, the balance quantization bound, corrected transfer mass and volume on both sides, mean film-thickness change, a conservative mass-closure screening envelope, regional gross deposition/pickup where measured, and first-to-last profile-height retention where at least two scans exist. When trials declare `replicate_group_id`, it also reports within-session descriptive statistics and measured input ranges for scalar footprint/mass-transfer outcomes. Recovery profile series remain unpooled until their scan delays can be aligned. It does not fit transfer coefficients, estimate a constitutive rheology law, or approve physical parameters.
 
-Its unit-test fixtures are explicitly synthetic and validate arithmetic only.
+The analyzer's arithmetic and replicate-statistics fixtures are explicitly synthetic. They test code paths only and are not physical observations.
 
 ## Data quality gates before fitting
 
@@ -266,7 +287,7 @@ Only after the calibration data pass the quality gates should we compare transfe
 - Protocol: prepared.
 - Versioned session schema: prepared.
 - Empty JSON template: prepared.
-- Offline analyzer: implemented and unit-tested with synthetic arithmetic fixtures. It requires two evaporation witnesses for mass-transfer trials.
+- Offline analyzer: implemented and unit-tested with synthetic arithmetic and replicate-analysis fixtures. It requires two evaporation witnesses for mass-transfer trials and summarizes only explicitly declared replicate groups.
 - Physical dataset: **not yet captured**.
 - Calibrated transfer law: **not selected**.
 - Production integration: **not authorized by this evidence stage**.
