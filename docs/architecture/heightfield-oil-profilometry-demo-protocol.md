@@ -124,7 +124,7 @@ A 1200 DPI, os periodos calculados correspondem a aproximadamente 33.48 a 100.45
 
 Os numeros sao periodos fundamentais do termo sinusoidal analitico. Nao incluem a modulacao longitudinal das cerdas, a textura canvas-weave, a resposta da ponta, o comportamento de tinta fisica nem uma FFT do mapa rasterizado. Nao sao uma medida de cerdas reais ou uma especificacao universal para todos os tamanhos editaveis. Servem para provar que a escala da geometria e dependente de tamanho/pressao e que nao se deve inferir uma unica feicao lateral a partir do nome do preset.
 
-### 3.7 Confirmacao no perfil realmente rasterizado
+### 3.6 Confirmacao no perfil realmente rasterizado
 
 Foi criado e executado **heightfield_oil_raster_profile_study.rs**, usando o OilSweptStrokeRenderer real, o StrokeInkLedger real, o preset integrado e a funcao real de dimensionamento por pressao:
 
@@ -152,8 +152,8 @@ O agrupamento de oito fases subpixel e um instrumento de diagnostico do campo am
 
 **Consequencia para a arquitetura:** a grade de altura pode precisar de resolucao propria, independente da grade RGBA. Em 1200 DPI, duas amostras por pixel equivalem a pitch de 10.5833 um, que fornece cerca de 3.16 amostras por periodo no caso critico de 1.582 px. Um Heightfield 2x por eixo teria quatro amostras por pixel de cor; em payload bruto isso representa 8 bytes/pixel de cor em f16 ou 16 bytes/pixel em f32, antes de mapas, alinhamento, tiles e snapshots. Isso compara com 4 bytes/pixel para f32 1x. O alinhamento entre pitch do sensor e 2x e uma hipotese a testar, nao uma escolha de armazenamento aprovada.
 
-O proximo benchmark de representacao deve confrontar pelo menos 1x f32, 2x f16, 2x f32 e uma opcao 4x seletiva, usando as mesmas pinceladas reais do renderer. Medir erro de perfil/gradiente apos reamostragem, memoria base, detach COW, numero de snapshots, custo de leitura/composicao e historico. A decisao deve tambem considerar se o sensor fornece amostragem real XY suficiente, sem interpolacao inventada.
-### 3.6 Limites verticais, temporais e de campo de visao que permanecem abertos
+A primeira rodada do benchmark comparativo de resolucao foi executada e esta registrada na Secao 3.8. O resultado favorece investigar 2x f16 e uma promocao seletiva por tile, mas nao aprova formato nem politica: faltam convergencia da referencia, mais familias de pinceladas, textura/wet pickup, compositor, serializacao e escalabilidade para documentos completos.
+### 3.7 Limites verticais, temporais e de campo de visao que permanecem abertos
 
 A auditoria confirmou que **impasto_depth** e um controle adimensional em [0,1]. O renderer gera **height** normalizado, e o ledger armazena **coverage** como **f32** durante a sessao do stroke; esse valor e transitorio, nao uma espessura fisica. **MaterialRenderContext** nao recebe DPI, e o armazenamento persistente do documento ainda nao possui Heightfield fisico. O estudo numerico que testou incrementos de 1 um foi um teste de precisao de representacao, nao uma calibracao de tinta nem um requisito vertical.
 
@@ -167,6 +167,97 @@ Consequentemente, o codigo atual nao permite derivar:
 - inclinacao maxima e limite aceitavel de lacunas em cristas/vales.
 
 Para um sensor de linha a 10 kHz e pitch Y maximo de 10.5833 um, a velocidade teorica correspondente e 105.833 mm/s; percorrer 7 mm nessa velocidade levaria 66.142 ms. Esse calculo pressupoe 10 kHz sustentados durante a faixa Z, exposicao e retorno usados. Nao e uma medicao do CLI8500-7 em tinta nem uma promessa de tempo de mapa. A taxa real, o sincronismo e a cobertura devem ser medidos no equipamento.
+### 3.8 Benchmark comparativo de resolucao, erro e COW
+
+Foi criado e executado **heightfield_oil_multires_resolution_benchmark.rs** em Release. O harness usa o **OilSweptStrokeRenderer** e o **StrokeInkLedger** reais. A saida observada e coverage normalizado do ledger; ela funciona como sinal espacial para comparar amostragem, mas nao e altura Z, volume fisico ou micrometros de tinta.
+
+Comando reproduzivel:
+
+    cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark
+
+#### Metodo e limites do ensaio
+
+- Cada resolucao e rasterizada diretamente pelo engine: 1x usa uma fase; 2x usa 2x2 fases; 4x usa 4x4 fases. Cada fase desloca a pincelada para que os centros das amostras caiam nas subcelulas da grade. Nenhuma grade e criada ampliando ou interpolando uma grade menor.
+- A referencia 4x e um conjunto de 16 fases independentes do mesmo renderer, nao uma verdade continua nem uma referencia fisica. Serve para comparar as tres discretizacoes digitais sob a mesma geometria de pincel.
+- A ROI mede 448x128 pixels documentais e ocupa oito tiles logicos de 128x128. Os oito tiles completos sao alocados nos candidatos, inclusive as partes fora da ROI; isso permite comparar o custo de payload e o detach de um tile de documento.
+- Foram avaliados seis cenarios: 12, 36 e 72 px, cada um com pressao constante 0.30 e 0.95. Textura e wet pickup foram desligados; tilt e variacao longitudinal de pressao tambem nao fazem parte deste ensaio. O objetivo e isolar a geometria swept e o sinal de coverage.
+- As grades 1x e 2x sao reconstruidas por interpolacao bilinear nos centros da grade 4x. RMSE, MAE e MAX sao erros de coverage adimensional. GRAD_RMSE e GRAD_MAX comparam o vetor de gradiente central em unidades de coverage por pixel documental. A mascara inclui pontos em que a referencia ou a reconstrucao excede 0.002.
+- O codec f16 passou round-trip exaustivo em todos os valores binary16 finitos. Isso verifica o codec usado pelo benchmark, nao resolve a adequacao fisica de f16.
+
+#### Erro observado por resolucao
+
+| Pincel / pressao | 1x f32 RMSE | 2x f16 RMSE | 2x f32 RMSE | 4x f16 RMSE | 1x f32 GRAD RMSE | 2x f16 GRAD RMSE | 4x f16 GRAD RMSE |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 12 px / 0.30 | 0.0581437 | 0.0243527 | 0.0243532 | 0.0000768 | 0.1696635 | 0.0807475 | 0.0002894 |
+| 12 px / 0.95 | 0.0250804 | 0.0086842 | 0.0086845 | 0.0000764 | 0.0670780 | 0.0228313 | 0.0002980 |
+| 36 px / 0.30 | 0.0199438 | 0.0056630 | 0.0056623 | 0.0000985 | 0.0500255 | 0.0135861 | 0.0003862 |
+| 36 px / 0.95 | 0.0157013 | 0.0043810 | 0.0043811 | 0.0000975 | 0.0353563 | 0.0084751 | 0.0003854 |
+| 72 px / 0.30 | 0.0137698 | 0.0040885 | 0.0040887 | 0.0001007 | 0.0298237 | 0.0076861 | 0.0003971 |
+| 72 px / 0.95 | 0.0138094 | 0.0038546 | 0.0038540 | 0.0000991 | 0.0292070 | 0.0066144 | 0.0003924 |
+
+A grade 2x f16 reduziu o erro RMSE de coverage em todos os seis cenarios, aproximadamente 58% a 72% frente a 1x f32. O erro de gradiente tambem caiu em todos os cenarios. O resultado mais importante para formato numerico e que 2x f16 e 2x f32 ficaram praticamente empatados: a diferenca de RMSE foi menor que 0.000001 em todos os seis casos. Neste sinal, a limitacao dominante e a densidade espacial, nao a precisao adicional de f32 na grade 2x.
+
+A grade 4x f16 ficou muito proxima da referencia 4x f32: RMSE de coverage entre 0.0000764 e 0.0001007, erro maximo de valor de 0.0002441, e GRAD_RMSE entre 0.0002894 e 0.0003971. O erro zero de 4x f32 e esperado porque ela propria define a referencia; nao e uma aprovacao independente de qualidade de 4x.
+
+#### Verificacao de convergencia da referencia
+
+A referencia 4x foi confrontada com 8x em tres cenarios, com 64 fases independentes em 8x. O RMSE abaixo e calculado na mesma ROI de oito tiles:
+
+| Candidato comparado | Pincel / pressao | 4x f32 vs 8x f32 | Gradiente RMSE |
+|---|---|---:|---:|
+| 4x f32 | 12 px / 0.30 | 0.0106415 | 0.0617659 |
+| 4x f16 | 12 px / 0.30 | 0.0106413 | 0.0617658 |
+| 4x f32 | 12 px / 0.95 | 0.0029892 | 0.0133409 |
+| 4x f16 | 12 px / 0.95 | 0.0029899 | 0.0133448 |
+| 4x f32 | 36 px / 0.30 | 0.0017104 | 0.0064286 |
+| 4x f16 | 36 px / 0.30 | 0.0017117 | 0.0064408 |
+
+A diferenca entre 4x e 8x e relevante no menor pincel e baixa pressao. Assim, o erro muito baixo de 4x f16 contra 4x f32 na tabela anterior nao deve ser interpretado como convergencia da discretizacao; ele mede sobretudo o codec numerico quando ambas usam as mesmas amostras. Mais uma vez, f16 e f32 permanecem praticamente empatados quando a grade espacial e a mesma.
+
+Foi feita uma verificacao adicional no tile (2,2) do cenario critico de 12 px/0.30, comparando 8x com 16x (256 fases). O resultado local foi:
+
+| Candidato | Referencia | Coverage RMSE | Coverage MAE | Coverage MAX | Gradiente RMSE | Gradiente MAX |
+|---|---|---:|---:|---:|---:|---:|
+| 8x f32 | 16x f32 | 0.0026792 | 0.0018029 | 0.0100485 | 0.0241235 | 0.0904625 |
+| 8x f16 | 16x f32 | 0.0026794 | 0.0018032 | 0.0101577 | 0.0241257 | 0.0921019 |
+
+O desvio 8x-versus-16x foi menor que 4x-versus-8x no caso critico, mas ainda nao e zero nem desprezivel para gradientes. O teste 16x foi restrito a um tile e nao foi confrontado com 32x; portanto, isto e evidencia de reducao progressiva do erro, nao prova de convergencia continua. A grade 16x tambem nao e uma verdade fisica.
+
+#### Payload por oito tiles e custo de detach
+
+| Candidato | Amostras por pixel de cor | Bytes por pixel de cor | Payload em 8 tiles |
+|---|---:|---:|---:|
+| 1x f32 | 1 | 4 | 512 KiB |
+| 2x f16 | 4 | 8 | 1024 KiB |
+| 2x f32 | 4 | 16 | 2048 KiB |
+| 4x f16 | 16 | 32 | 4096 KiB |
+| 4x f32 | 16 | 64 | 8192 KiB |
+
+O payload acima conta apenas os vetores de amostras dos oito tiles completos. Nao inclui HashMap, Arc, metadados, alinhamento, serializacao, allocator overhead nem estruturas de historico. Portanto, e uma comparacao de payload, nao uma estimativa completa de RAM por documento.
+
+O ensaio COW cria 50 snapshots e modifica um unico tile por versao, forçando detach desse tile. As alocacoes medidas foram 3218.4 KiB em 1x f32, 6418.4 KiB em 2x f16, 12818.4 KiB em 2x f32 e 25618.4 KiB em 4x f16. O valor inclui clones dos mapas de snapshot e os tiles destacados. A amostra usa sempre o maior tile do candidato; nao representa uma distribuicao real de edicoes, nem o historico persistente de producao.
+
+#### Exploracao de 4x seletivo por tile
+
+Foi testada uma politica de pesquisa: iniciar em 2x f16 e promover um tile inteiro para 4x f16 quando o RMSE local de coverage, comparado com a referencia 4x, excede um limiar. Os limiares abaixo sao somente uma varredura de sensibilidade; nenhum foi aprovado como limite visual ou fisico.
+
+| Pincel / pressao | Limiar 0.005 | Limiar 0.010 | Limiar 0.020 |
+|---|---|---|---|
+| 12 px / 0.30 | 8/8; RMSE 0.0000768; grad 0.0002894 | 8/8; RMSE 0.0000768; grad 0.0002894 | 5/8; RMSE 0.0095116; grad 0.0308513 |
+| 12 px / 0.95 | 7/8; RMSE 0.0013130; grad 0.0030528 | 3/8; RMSE 0.0058895; grad 0.0146727 | 0/8; RMSE 0.0086842; grad 0.0228313 |
+| 36 px / 0.30 | 5/8; RMSE 0.0028494; grad 0.0056124 | 0/8; RMSE 0.0056630; grad 0.0135861 | 0/8; RMSE 0.0056630; grad 0.0135861 |
+| 36 px / 0.95 | 0/8; RMSE 0.0043810; grad 0.0084751 | 0/8; RMSE 0.0043810; grad 0.0084751 | 0/8; RMSE 0.0043810; grad 0.0084751 |
+| 72 px / 0.30 | 0/8; RMSE 0.0040885; grad 0.0076861 | 0/8; RMSE 0.0040885; grad 0.0076861 | 0/8; RMSE 0.0040885; grad 0.0076861 |
+| 72 px / 0.95 | 0/8; RMSE 0.0038546; grad 0.0066144 | 0/8; RMSE 0.0038546; grad 0.0066144 | 0/8; RMSE 0.0038546; grad 0.0066144 |
+
+A promocao foi sensivel ao tamanho/pressao e ao limiar. No menor pincel, thresholds conservadores promoveram quase todos os tiles, reduzindo a vantagem de memoria; para cenarios maiores, a regra nao promoveu nenhum tile. Isso indica que a selecao precisa de um criterio de erro que represente a qualidade visual/funcional desejada, possivelmente considerando gradiente e frequencia local. Nao se deve converter esses limiares de coverage em politica de producao por intuicao.
+
+#### Consequencia e proxima prova
+
+A evidencia atual favorece manter **2x f16 como candidato de custo/qualidade** para a proxima rodada, nao como decisao arquitetural. 2x f32 nao mostrou ganho material neste sinal, enquanto 4x f16 reduz mais o erro, com oito vezes o payload de 1x f32. Uma estrategia seletiva pode ser interessante, mas a regra de promocao ainda nao esta definida.
+
+Antes de qualquer promocao, falta demonstrar convergencia espacial alem dos testes 4x/8x e do teste local 8x/16x (ainda sem comparacao 16x/32x), ampliar as familias de pinceladas curvas e variacao de pressao/tilt, e ligar textura canvas-weave, wet pickup e deplecao. Tambem faltam compositor, leitura de gradiente, snapshots/restauracao, serializacao, documentos esparsos em escala e comparacao com amostragem real de um instrumento. Nenhum resultado desta secao representa tinta fisica, calibracao ou uma decisao de compra.
+
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
 ### 4.1 Padroes de referencia obrigatorios
@@ -338,7 +429,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O ajuste por oito fases subpixel preservou a componente fundamental com R2 entre 0.996 e 0.998, mas e apenas diagnostico de renderer. Uma grade de altura 2x por eixo e agora candidata a benchmark porque oferece cerca de 3.16 amostras por ciclo no caso critico; nao esta aprovada.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark comparativo da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com amostragem 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. Os testes 4x/8x e 8x/16x sugeriram reducao progressiva do erro, mas ainda nao estabeleceram convergencia (16x nao foi comparado com 32x). Tudo isso ainda usa coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 e uma candidata para a proxima rodada, nao uma decisao aprovada.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 
@@ -450,6 +541,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x do coverage real do renderer, erro de valor/gradiente, payload de tiles e COW.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
