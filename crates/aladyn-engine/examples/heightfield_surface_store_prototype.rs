@@ -2,7 +2,7 @@
 //! Canonical unit: micrometers. Reference storage: f32. No production integration.
 
 use aladyn_engine::canvas::TILE_SIZE;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
@@ -108,8 +108,88 @@ impl SurfaceStore {
         if !next.is_finite() || next > f32::MAX as f64 {
             return Err("Deposited thickness exceeds f32 storage range".to_string());
         }
+        if (next as f32) <= current {
+            return Err(
+                "Deposited thickness is below f32 resolution at the destination".to_string(),
+            );
+        }
         self.set_internal(x, y, next as f32);
         Ok(())
+    }
+
+    /// Distribute an explicitly supplied material volume over a brush profile.
+    /// Profile weights are dimensionless; cell area normalizes the transfer across DPI.
+    /// Duplicate pixel coordinates are rejected so the transfer ledger is unambiguous.
+    fn deposit_profile_volume(
+        &mut self,
+        profile: &[(usize, usize, f32)],
+        volume_um3: f64,
+    ) -> Result<f64, String> {
+        if !volume_um3.is_finite() || volume_um3 < 0.0 {
+            return Err("Transferred volume must be finite and nonnegative".to_string());
+        }
+        if profile.is_empty() {
+            return Err("Brush profile cannot be empty".to_string());
+        }
+        if volume_um3 == 0.0 {
+            return Ok(0.0);
+        }
+
+        let cell_area = self.cell_area_um2();
+        let mut seen = HashSet::with_capacity(profile.len());
+        let mut weighted_area_um2 = 0.0f64;
+
+        for &(x, y, weight) in profile {
+            if self.tile_coord_and_index(x, y).is_none() {
+                return Err("Brush profile contains a point outside the document".to_string());
+            }
+            if !weight.is_finite() || weight < 0.0 {
+                return Err("Brush profile weights must be finite and nonnegative".to_string());
+            }
+            if !seen.insert((x, y)) {
+                return Err("Brush profile contains duplicate pixel coordinates".to_string());
+            }
+            weighted_area_um2 += weight as f64 * cell_area;
+        }
+        if !weighted_area_um2.is_finite() || weighted_area_um2 <= 0.0 {
+            return Err("Brush profile has no positive support".to_string());
+        }
+
+        let mut expected_added_volume_um3 = 0.0f64;
+        for &(x, y, weight) in profile {
+            if weight == 0.0 {
+                continue;
+            }
+            let delta_um = volume_um3 * weight as f64 / weighted_area_um2;
+            let current = self.get(x, y);
+            let next = current as f64 + delta_um;
+            if !delta_um.is_finite() || !next.is_finite() || next > f32::MAX as f64 {
+                return Err("Transferred thickness exceeds f32 storage range".to_string());
+            }
+            if delta_um > 0.0 && (next as f32) <= current {
+                return Err(
+                    "Transferred thickness is below f32 resolution at the destination".to_string(),
+                );
+            }
+            expected_added_volume_um3 += delta_um * cell_area;
+        }
+
+        let mut actual_added_volume_um3 = 0.0f64;
+        for &(x, y, weight) in profile {
+            if weight == 0.0 {
+                continue;
+            }
+            let delta_um = (volume_um3 * weight as f64 / weighted_area_um2) as f32;
+            let before = self.get(x, y);
+            self.set_internal(x, y, before + delta_um);
+            actual_added_volume_um3 += delta_um as f64 * cell_area;
+        }
+
+        debug_assert!(
+            (actual_added_volume_um3 - expected_added_volume_um3).abs()
+                <= expected_added_volume_um3.max(1.0) * 1e-5
+        );
+        Ok(actual_added_volume_um3)
     }
 
     /// Add two films occupying the same substrate plane.
@@ -134,9 +214,14 @@ impl SurfaceStore {
                     if delta <= 0.0 {
                         continue;
                     }
-                    let sum = self.get(x, y) as f64 + delta as f64;
+                    let current = self.get(x, y);
+                    let sum = current as f64 + delta as f64;
                     if !sum.is_finite() || sum > f32::MAX as f64 {
                         return Err("Fused thickness exceeds f32 storage range".to_string());
+                    }
+                    if (sum as f32) <= current {
+                        return Err("Fused thickness is below f32 resolution at the destination"
+                            .to_string());
                     }
                 }
             }
@@ -186,10 +271,43 @@ impl SurfaceStore {
             return Ok(0.0);
         }
 
-        let mut removed_volume_um3 = 0.0f64;
         let cell_area = self.cell_area_um2();
         let coords: Vec<TileCoord> = self.tiles.keys().copied().collect();
 
+        // Preflight every affected cell so a sub-ULP request cannot partially remove material.
+        for coord in &coords {
+            let origin_x = coord.x * TILE_SIZE;
+            let origin_y = coord.y * TILE_SIZE;
+            let pixels = self
+                .tiles
+                .get(coord)
+                .expect("tile key came from the same map");
+            for local_y in 0..TILE_SIZE {
+                let y = origin_y + local_y;
+                if y >= self.height {
+                    continue;
+                }
+                for local_x in 0..TILE_SIZE {
+                    let x = origin_x + local_x;
+                    if x >= self.width {
+                        continue;
+                    }
+                    let index = local_y * TILE_SIZE + local_x;
+                    let global_index = y * self.width + x;
+                    let before = pixels[index];
+                    let requested = removal_um * mask[global_index];
+                    let after = (before - requested).max(0.0);
+                    if before > 0.0 && requested > 0.0 && after == before {
+                        return Err(
+                            "Requested removal is below f32 resolution at the destination"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut removed_volume_um3 = 0.0f64;
         for coord in coords {
             let origin_x = coord.x * TILE_SIZE;
             let origin_y = coord.y * TILE_SIZE;
@@ -435,6 +553,43 @@ fn reflect_coordinate(position: f64, extent: usize) -> f64 {
     }
 }
 
+fn physical_dab_profile(
+    width: usize,
+    height: usize,
+    dpi: f64,
+    center_x_um: f64,
+    center_y_um: f64,
+    radius_um: f64,
+) -> Vec<(usize, usize, f32)> {
+    let pitch = UM_PER_INCH / dpi;
+    let center_x_px = center_x_um / pitch - 0.5;
+    let center_y_px = center_y_um / pitch - 0.5;
+    let radius_px = radius_um / pitch;
+    let min_x = (center_x_px - radius_px - 1.0).floor().max(0.0) as usize;
+    let max_x = (center_x_px + radius_px + 1.0)
+        .ceil()
+        .min(width.saturating_sub(1) as f64) as usize;
+    let min_y = (center_y_px - radius_px - 1.0).floor().max(0.0) as usize;
+    let max_y = (center_y_px + radius_px + 1.0)
+        .ceil()
+        .min(height.saturating_sub(1) as f64) as usize;
+
+    let mut profile = Vec::new();
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx_um = (x as f64 + 0.5) * pitch - center_x_um;
+            let dy_um = (y as f64 + 0.5) * pitch - center_y_um;
+            let radius_squared = (dx_um * dx_um + dy_um * dy_um) / (radius_um * radius_um);
+            if radius_squared < 1.0 {
+                let one_minus_radius = 1.0 - radius_squared;
+                let weight = (one_minus_radius * one_minus_radius) as f32;
+                profile.push((x, y, weight));
+            }
+        }
+    }
+    profile
+}
+
 fn seed_physical_test_surface() -> SurfaceStore {
     let mut surface = SurfaceStore::new(TEST_WIDTH, TEST_HEIGHT, 300.0).unwrap();
 
@@ -489,6 +644,34 @@ fn main() {
         TEST_WIDTH, TEST_HEIGHT, TILE_SIZE
     );
     println!("This is an isolated prototype, not a production layer implementation.");
+
+    println!("\n=== FIXED MATERIAL VOLUME ACROSS DPI ===");
+    let material_volume_um3 = 2_500_000_000.0f64;
+    for dpi in [72.0, 150.0, 300.0, 600.0, 1200.0] {
+        let pitch = UM_PER_INCH / dpi;
+        let canvas_width = (50_000.0 / pitch).ceil() as usize;
+        let canvas_height = canvas_width;
+        let mut document = SurfaceStore::new(canvas_width, canvas_height, dpi).unwrap();
+        let profile = physical_dab_profile(
+            canvas_width,
+            canvas_height,
+            dpi,
+            25_000.0,
+            25_000.0,
+            1_500.0,
+        );
+        let transferred = document
+            .deposit_profile_volume(&profile, material_volume_um3)
+            .unwrap();
+        let measured = document.total_volume_um3();
+        let relative_error = ((measured - material_volume_um3) / material_volume_um3) * 100.0;
+        println!(
+            "dpi={dpi:.0} canvas={canvas_width}x{canvas_height} profile_cells={} tiles={} peak={:.3}um requested={material_volume_um3:.3}um3 measured={measured:.3}um3 transfer={transferred:.3}um3 error={relative_error:.9}%",
+            profile.len(),
+            document.active_tile_count(),
+            document.max_thickness_um()
+        );
+    }
 
     println!("\n=== EXPLICIT THICKNESS DEPOSITION / TILE SEAMS ===");
     let mut surface = seed_physical_test_surface();
@@ -681,6 +864,61 @@ mod tests {
         assert!(surface.deposit_thickness(TEST_WIDTH, 12, 5.0).is_err());
         assert!(surface.deposit_thickness(1, 1, f32::NAN).is_err());
         assert!(surface.deposit_thickness(1, 1, -1.0).is_err());
+        let mut precision = SurfaceStore::new(8, 8, 300.0).unwrap();
+        precision.deposit_thickness(2, 2, 5_000.0).unwrap();
+        assert!(precision.deposit_thickness(2, 2, 0.0001).is_err());
+        assert_eq!(precision.get(2, 2), 5_000.0);
+    }
+
+    #[test]
+    fn fixed_material_volume_is_dpi_invariant_for_a_fixed_physical_dab() {
+        let requested_volume = 2_500_000_000.0f64;
+        for dpi in [72.0, 150.0, 300.0, 600.0, 1200.0] {
+            let pitch = super::UM_PER_INCH / dpi;
+            let width = (50_000.0 / pitch).ceil() as usize;
+            let mut surface = SurfaceStore::new(width, width, dpi).unwrap();
+            let profile =
+                super::physical_dab_profile(width, width, dpi, 25_000.0, 25_000.0, 1_500.0);
+            let actual_transfer = surface
+                .deposit_profile_volume(&profile, requested_volume)
+                .unwrap();
+            let measured_volume = surface.total_volume_um3();
+            assert!(profile.len() > 0);
+            assert!(((measured_volume - requested_volume) / requested_volume).abs() < 1e-6);
+            assert!(((actual_transfer - requested_volume) / requested_volume).abs() < 1e-6);
+            assert!(surface.max_thickness_um() > 0.0);
+        }
+    }
+
+    #[test]
+    fn volume_deposition_rejects_invalid_profiles_without_partial_mutation() {
+        let mut surface = SurfaceStore::new(64, 64, 300.0).unwrap();
+        assert!(surface.deposit_profile_volume(&[], 100.0).is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(2, 2, f32::NAN)], 100.0)
+            .is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(2, 2, -1.0)], 100.0)
+            .is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(2, 2, 0.0)], 100.0)
+            .is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(2, 2, 1.0), (2, 2, 1.0)], 100.0)
+            .is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(64, 2, 1.0)], 100.0)
+            .is_err());
+        assert!(surface
+            .deposit_profile_volume(&[(2, 2, 1.0)], f64::INFINITY)
+            .is_err());
+        assert_eq!(surface.active_tile_count(), 0);
+        assert_eq!(surface.total_volume_um3(), 0.0);
+
+        surface.deposit_thickness(2, 2, 5_000.0).unwrap();
+        let before_precision_guard = surface.get(2, 2);
+        assert!(surface.deposit_profile_volume(&[(2, 2, 1.0)], 1.0).is_err());
+        assert_eq!(surface.get(2, 2), before_precision_guard);
     }
 
     #[test]
@@ -731,6 +969,19 @@ mod tests {
         assert!(((before - after) - removed).abs() / removed < 1e-8);
         assert!(surface.max_thickness_um() >= 0.0);
         assert!(surface.remove_with_mask(&mask, -1.0).is_err());
+
+        let mut precision_surface = SurfaceStore::new(8, 8, 300.0).unwrap();
+        precision_surface.deposit_thickness(2, 2, 500.0).unwrap();
+        precision_surface.deposit_thickness(3, 3, 5_000.0).unwrap();
+        let mut precision_mask = vec![0.0f32; 8 * 8];
+        precision_mask[2 * 8 + 2] = 1.0;
+        precision_mask[3 * 8 + 3] = 0.0001;
+        assert!(precision_surface
+            .remove_with_mask(&precision_mask, 1.0)
+            .is_err());
+        assert_eq!(precision_surface.get(2, 2), 500.0);
+        assert_eq!(precision_surface.get(3, 3), 5_000.0);
+
         let mut invalid_mask = mask.clone();
         invalid_mask[0] = 2.0;
         let before_invalid = surface.total_volume_um3();
