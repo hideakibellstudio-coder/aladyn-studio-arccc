@@ -85,6 +85,59 @@ Congelar antes do teste:
 
 Registrar tempo de cada linha, contador do encoder e posicao Y. Se o mapa for sequencial, nao atribuir um unico t a todas as linhas sem demonstrar que a variacao durante a varredura e desprezivel frente a incerteza e ao sinal de interesse.
 
+### 3.4 Auditoria da escala espacial produzida pelo renderer de oleo
+
+Foi criado e executado o estudo analitico **heightfield_oil_spatial_scale_study.rs**, usando **BrushPresetEngine**, **BrushEngine::calculate_size_factor** e as mesmas relacoes geometricas documentadas em **swept_oil.rs**. O harness e reproduzivel por:
+
+    cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_spatial_scale_study
+
+O estudo nao altera producao, nao executa uma medicao optica e nao representa uma amostra de tinta fisica. Ele deriva a escala da geometria que o renderer atual tenta produzir.
+
+O documento aceita DPI entre 72 e 1200, com clamp em **boundary/mod.rs**. Para preservar a grade documental com margem de aquisicao de duas amostras por pixel, o limite provisorio de pitch do sensor e metade do pitch do documento:
+
+| DPI | Pitch do pixel | Pitch maximo de amostragem do sensor |
+|---:|---:|---:|
+| 72 | 352.7778 um | 176.3889 um |
+| 150 | 169.3333 um | 84.6667 um |
+| 300 | 84.6667 um | 42.3333 um |
+| 600 | 42.3333 um | 21.1667 um |
+| 1200 | 21.1667 um | 10.5833 um |
+
+O valor de 10.5833 um e, portanto, o gate de amostragem para cobrir todo o intervalo documental ate 1200 DPI. Nao e a resolucao lateral efetiva do sensor, nao e a incerteza XY e nao e uma exigencia da ISO. A resolucao efetiva deve ser qualificada separadamente com padroes laterais/line-pair e transferencia espacial. O oversampling de 2x cria margem para filtragem antialias e reamostragem para a grade de um valor por pixel; o filtro e o metodo de reamostragem futuros terao de ser explicitados, nunca aplicados silenciosamente.
+
+### 3.5 Escala analitica das ranhuras do preset de oleo
+
+O preset integrado **flat-oil-impasto** tem tamanho nominal 36 px, **min_size_ratio=0.30**, **roundness=0.45**, angulo de ponta 45 graus e controle de tamanho por pressao. O benchmark de renderer existente avaliou tamanhos 12, 36 e 72 px e pressao entre 0.30 e 0.95. O estudo adicional calculou o periodo fundamental da fase de cerdas para esses tamanhos, usando uma trajetoria reta e a orientacao de ponta do preset.
+
+A funcao de pressao fornece **size_factor = 0.30 + 0.70 * pressure**; o raio e metade do tamanho efetivo. O renderer usa **bundle_count = clamp(round(radius / 3), 3, 14)** e uma fase transversal com **bundle_count** ciclos ao longo da secao. Para a geometria reta e o angulo de 45 graus, o estudo deriva:
+
+| Pincel | Pressao | Raio | Feixes | Periodo de ranhura |
+|---:|---:|---:|---:|---:|
+| 12 px | 0.30 | 3.06 px | 3 | 1.582 px |
+| 12 px | 0.95 | 5.79 px | 3 | 2.993 px |
+| 36 px | 0.30 | 9.18 px | 3 | 4.745 px |
+| 36 px | 0.95 | 17.37 px | 6 | 4.490 px |
+| 72 px | 0.30 | 18.36 px | 6 | 4.745 px |
+| 72 px | 0.95 | 34.74 px | 12 | 4.490 px |
+
+A 1200 DPI, os periodos calculados correspondem a aproximadamente 33.48 a 100.45 um. O limite de amostragem de 10.5833 um representa 3.16 a 9.49 amostras por periodo. A rasterizacao documental de um valor por pixel representa somente 1.58 amostras por periodo no caso de 12 px / pressao 0.30; esse caso fica abaixo do criterio de Nyquist de duas amostras por ciclo. Isso e um risco potencial de subamostragem do proprio perfil digital, nao uma falha do sensor. Se esse canto do envelope tiver de ser suportado, o renderer devera ser auditado para antialias/filtragem ou para limites de tamanho/pressao antes de atribuir essa geometria ao Heightfield persistente.
+
+Os numeros sao periodos fundamentais do termo sinusoidal analitico. Nao incluem a modulacao longitudinal das cerdas, a textura canvas-weave, a resposta da ponta, o comportamento de tinta fisica nem uma FFT do mapa rasterizado. Nao sao uma medida de cerdas reais ou uma especificacao universal para todos os tamanhos editaveis. Servem para provar que a escala da geometria e dependente de tamanho/pressao e que nao se deve inferir uma unica feicao lateral a partir do nome do preset.
+
+### 3.6 Limites verticais, temporais e de campo de visao que permanecem abertos
+
+A auditoria confirmou que **impasto_depth** e um controle adimensional em [0,1]. O renderer gera **height** normalizado, e o ledger armazena **coverage** como **f32** durante a sessao do stroke; esse valor e transitorio, nao uma espessura fisica. **MaterialRenderContext** nao recebe DPI, e o armazenamento persistente do documento ainda nao possui Heightfield fisico. O estudo numerico que testou incrementos de 1 um foi um teste de precisao de representacao, nao uma calibracao de tinta nem um requisito vertical.
+
+Consequentemente, o codigo atual nao permite derivar:
+- menor incremento vertical fisico **delta_z_min_um**;
+- maior altura/espessura fisica que o produto precisa medir;
+- incerteza expandida vertical admissivel;
+- menor feicao lateral fisica da tinta abaixo da grade documental;
+- tempo maximo de mapa apos pen-up;
+- campo de visao universal, pois tamanho de pincel, DPI, orientacao e comprimento do stroke variam;
+- inclinacao maxima e limite aceitavel de lacunas em cristas/vales.
+
+Para um sensor de linha a 10 kHz e pitch Y maximo de 10.5833 um, a velocidade teorica correspondente e 105.833 mm/s; percorrer 7 mm nessa velocidade levaria 66.142 ms. Esse calculo pressupoe 10 kHz sustentados durante a faixa Z, exposicao e retorno usados. Nao e uma medicao do CLI8500-7 em tinta nem uma promessa de tempo de mapa. A taxa real, o sincronismo e a cobertura devem ser medidos no equipamento.
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
 ### 4.1 Padroes de referencia obrigatorios
@@ -254,7 +307,11 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 ### Gate 0 - requisitos congelados
 
-**Bloqueio** se delta_z_min_um, altura maxima, menor feicao lateral, ROI, tempo maximo de mapa e envelope de inclinacao ainda nao tiverem responsavel e valor aprovado. E possivel executar uma demonstracao exploratoria, mas nao aprovar adequacao ao produto.
+**Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
+
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do renderer mostrou ainda que o caso 12 px / pressao 0.30 produz uma ranhura fundamental de 1.582 px, subamostrada pela grade de um valor por pixel; e uma limitacao potencial do modelo digital, nao uma exigencia a transferir cegamente ao sensor.
+
+Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 
 ### Gate A - padroes rastreaveis
 
@@ -362,6 +419,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 ## 16. Referencias internas e externas
 
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
+- **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
