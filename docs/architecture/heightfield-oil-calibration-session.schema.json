@@ -577,6 +577,92 @@
                     "string",
                     "null"
                   ]
+                },
+                "areal_scan": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "grid_path",
+                    "grid_format",
+                    "coordinate_frame_id",
+                    "reference_plane_id",
+                    "width_samples",
+                    "height_samples",
+                    "origin_x_mm",
+                    "origin_y_mm",
+                    "spacing_x_mm",
+                    "spacing_y_mm",
+                    "height_unit",
+                    "sample_order",
+                    "registration_method",
+                    "registration_uncertainty_xy_um",
+                    "grid_sha256"
+                  ],
+                  "properties": {
+                    "grid_path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Path relative to the session JSON directory to the normalized Aladyn height-grid CSV. Preserve the original instrument file separately in scan_path."
+                    },
+                    "grid_format": {
+                      "const": "aladyn-height-grid-csv-v1"
+                    },
+                    "coordinate_frame_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reference_plane_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "width_samples": {
+                      "type": "integer",
+                      "minimum": 2
+                    },
+                    "height_samples": {
+                      "type": "integer",
+                      "minimum": 2
+                    },
+                    "origin_x_mm": {
+                      "type": "number"
+                    },
+                    "origin_y_mm": {
+                      "type": "number"
+                    },
+                    "spacing_x_mm": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "spacing_y_mm": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "height_unit": {
+                      "const": "um"
+                    },
+                    "sample_order": {
+                      "const": "row-major-y-increasing-x-fastest"
+                    },
+                    "registration_method": {
+                      "const": "fixture_locked",
+                      "description": "Only fixed-fixture registration is supported by this analyzer; no automatic registration."
+                    },
+                    "registration_uncertainty_xy_um": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Measured XY registration uncertainty bound; reported but not propagated into volume uncertainty."
+                    },
+                    "grid_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$",
+                      "description": "SHA-256 of the normalized height-grid CSV bytes, including its format header and line endings."
+                    }
+                  }
+                },
+                "source_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "SHA-256 of the immutable original instrument-native scan file referenced by scan_path."
                 }
               }
             }
@@ -682,6 +768,46 @@
           }
         },
         "allOf": [
+          {
+            "if": {
+              "properties": {
+                "profile_measurements": {
+                  "type": "array",
+                  "contains": {
+                    "type": "object",
+                    "required": [
+                      "areal_scan"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "profile_measurements"
+              ]
+            },
+            "then": {
+              "properties": {
+                "profile_measurements": {
+                  "items": {
+                    "required": [
+                      "scan_path",
+                      "areal_scan",
+                      "source_sha256"
+                    ],
+                    "properties": {
+                      "scan_path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Relative path to immutable original instrument-native scan export."
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
           {
             "if": {
               "properties": {

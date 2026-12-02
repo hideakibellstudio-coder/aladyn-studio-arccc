@@ -201,6 +201,51 @@ For each scan, preserve the raw profile and calculate mean height, maximum heigh
 
 A later drying/curing study is a separate experiment; it must not be inferred from the first hour of a wet-film profile.
 
+### Full areal scan artifact and temporal comparison contract
+
+Scalar mean_height_um, max_height_um and surface_rms_um values are not substitutes for the spatial field. When the instrument produces areal topography, preserve its original native scan in scan_path and create a separate normalized height grid referenced by areal_scan.grid_path. Record lowercase SHA-256 digests for both artifacts as source_sha256 and areal_scan.grid_sha256. The analyzer verifies both digests before using a scan and rejects changed files. Never overwrite the native source export. The session JSON carries coordinate and unit metadata; the grid file carries only the sampled height matrix.
+
+The first normalized exchange format is aladyn-height-grid-csv-v1:
+
+- UTF-8 text with the exact first line ALADYN_HEIGHT_GRID_CSV_V1.
+- Exactly height_samples following rows and width_samples comma-separated columns per row.
+- Values are finite signed heights in micrometers relative to the declared reference_plane_id; NA denotes a missing sample. Decimal separator is a period.
+- Columns increase in +X. Rows increase in +Y, with X varying fastest (row-major).
+- origin_x_mm and origin_y_mm locate the first sample; spacing_x_mm and spacing_y_mm are sample pitch. All scans in one time series share dimensions, origin, pitch, coordinate frame, reference plane and profile_window_id.
+- Both normalized grid and original native file paths are relative to the session JSON directory. The analyzer rejects parent traversal and paths resolving outside the session folder. SHA-256 checksums bind the session metadata to the exact native and normalized file contents. The first implementation caps one grid at 4,194,304 samples (2048 x 2048) and one normalized grid file at 128 MiB, whichever limit is reached first. Both limits are checked before unbounded allocation or reading; the analyzer retains only baseline, previous and current decoded grids.
+
+Version 1 supports only a fixture-locked setup. It does not estimate transforms, run ICP, re-register on changing paint, resample different grids, interpolate NA holes, or apply leveling/filtering. The same fixture, orientation and height datum must be preserved for every time point. registration_uncertainty_xy_um is exposed per scan but is not propagated into volume uncertainty.
+
+For each scan pair, the analyzer integrates the later-minus-earlier height field over cells whose four corner samples are valid in both scans. It reports valid-area coverage, signed/absolute/RMS height change, maximum node deposition and pickup, net volume change, gross positive volume and gross negative volume. The four-corner area integral is a tensor-product trapezoidal approximation over the regular grid. Incomplete cells are excluded; no interpolation occurs. Each later scan is compared with both the preceding scan and the first scan, keeping local change separate from cumulative change.
+
+The raw-grid RMS difference is not ISO Sq. ISO 25178-2 defines areal surface texture parameters on a scale-limited surface, and ISO 16610-61 describes Gaussian areal filtering to separate spatial wavelength components. Until a filtering/nesting-index procedure and instrument bandwidth are selected, this analyzer reports raw map differences only; it does not claim standardized texture parameters or roughness compliance.
+
+- ISO 25178-2:2021, official standard record: https://www.iso.org/standard/74591.html
+- ISO 16610-61:2015, official standard record: https://www.iso.org/standard/60813.html
+
+Run the spatial analyzer:
+
+    cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_profile_evolution_analyzer -- path/to/session.json
+
+Scalar-only legacy profile series remain valid and are not spatially analyzed by this example.
+
+### Initial analyzer benchmark
+
+The release executable was measured on a Windows 11 Home Single Language build 26200 workstation with an Intel Core i5-11400 (11th Gen, 2.60 GHz), 19.8 GiB installed RAM, rustc 1.100.0 and Cargo 1.100.0. The example uses the crate's release profile (opt-level=3, LTO enabled, one codegen unit).
+
+Each grid size below used two scans, two warm-up executions and five measured executions. The table reports the median of the five internal analyzer elapsed times; it includes session parsing, native/grid SHA-256 verification, grid file I/O and parsing, pairwise comparison, volume integration and report output, but excludes OS process startup. The CSV grids and native-source placeholders were generated synthetically and are not physical measurements.
+
+| Grid per scan | Normalized grid bytes (2 scans) | Release median |
+|---:|---:|---:|
+| 256 × 256 | 1,048,628 | 6.124 ms |
+| 512 × 512 | 4,194,356 | 20.059 ms |
+| 1024 × 1024 | 16,777,268 | 74.869 ms |
+| 2048 × 2048 | 67,108,916 | 284.963 ms |
+
+These are warm-cache medians after two warm-up executions, not cold-cache guarantees. On the final 2048 × 2048 run, the two warm-ups measured 280.887 ms and 285.114 ms before the five measured executions.
+
+This is an initial implementation benchmark on one workstation, not a cross-device guarantee. It does not measure the instrument's native-file export/conversion cost, height-sensor acquisition, or peak process memory. Rebenchmark with representative instrument scans and target hardware before using these figures as product performance claims.
+
 ## Initial staged experiment matrix
 
 Avoid a huge factorial experiment before confirming that the apparatus is repeatable. Use staged screening:
@@ -287,7 +332,8 @@ Only after the calibration data pass the quality gates should we compare transfe
 - Protocol: prepared.
 - Versioned session schema: prepared.
 - Empty JSON template: prepared.
-- Offline analyzer: implemented and unit-tested with synthetic arithmetic and replicate-analysis fixtures. It requires two evaporation witnesses for mass-transfer trials and summarizes only explicitly declared replicate groups.
+- Offline mass/replicate analyzer: implemented and unit-tested with synthetic arithmetic and replicate-analysis fixtures. It requires two evaporation witnesses for mass-transfer trials and summarizes only explicitly declared replicate groups.
+- Offline areal profile-evolution analyzer: implemented and unit-tested with synthetic full-grid and SHA-256 tamper-detection fixtures; fixture-locked comparisons only, with no registration, interpolation, leveling or filtering.
 - Physical dataset: **not yet captured**.
 - Calibrated transfer law: **not selected**.
 - Production integration: **not authorized by this evidence stage**.
