@@ -124,6 +124,35 @@ A 1200 DPI, os periodos calculados correspondem a aproximadamente 33.48 a 100.45
 
 Os numeros sao periodos fundamentais do termo sinusoidal analitico. Nao incluem a modulacao longitudinal das cerdas, a textura canvas-weave, a resposta da ponta, o comportamento de tinta fisica nem uma FFT do mapa rasterizado. Nao sao uma medida de cerdas reais ou uma especificacao universal para todos os tamanhos editaveis. Servem para provar que a escala da geometria e dependente de tamanho/pressao e que nao se deve inferir uma unica feicao lateral a partir do nome do preset.
 
+### 3.7 Confirmacao no perfil realmente rasterizado
+
+Foi criado e executado **heightfield_oil_raster_profile_study.rs**, usando o OilSweptStrokeRenderer real, o StrokeInkLedger real, o preset integrado e a funcao real de dimensionamento por pressao:
+
+    cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_raster_profile_study
+
+O ensaio percorre uma linha reta, mede o perfil transversal de coverage no centro do percurso e repete a rasterizacao em oito posicoes de fase subpixel (passos de 0.125 px). A tabela distingue:
+- native_rows: pixels de altura ativa no perfil de uma unica rasterizacao, dentro da janela central de +/- 0.78 do raio transversal;
+- native_samples_per_cycle: linhas ativas divididas pelo numero de ciclos teoricos dentro dessa janela;
+- pooled_samples: pontos provenientes das oito rasterizacoes deslocadas, combinados para ajustar a componente fundamental;
+- fit_R2: qualidade do ajuste seno/cosseno fundamental mais tendencia quadratica;
+- fit_amplitude: amplitude do termo fundamental no sinal normalizado do renderer.
+
+| Pincel | Pressao | Periodo | Linhas nativas | Amostras/ciclo nativas | R2 do perfil agrupado |
+|---:|---:|---:|---:|---:|---:|
+| 12 px | 0.30 | 1.582 px | 4 | 1.709 | 0.997473 |
+| 12 px | 0.95 | 2.993 px | 8 | 3.419 | 0.997705 |
+| 36 px | 0.30 | 4.745 px | 12 | 5.128 | 0.997628 |
+| 36 px | 0.95 | 4.490 px | 22 | 4.701 | 0.997187 |
+| 72 px | 0.30 | 4.745 px | 22 | 4.701 | 0.997226 |
+| 72 px | 0.95 | 4.490 px | 42 | 4.487 | 0.996239 |
+
+O perfil efetivamente rasterizado confirmou a componente de ranhura (R2 entre 0.9962 e 0.9977 no ajuste agrupado). Na grade nativa de um pixel, o cenario de 12 px/pressao 0.30 fica abaixo de duas amostras por ciclo dentro da janela de analise; os outros cinco casos ficam acima. Isso confirma o risco de subamostragem no menor caso, mas nao demonstra por si so aliasing perceptualmente visivel em toda a pincelada.
+
+O agrupamento de oito fases subpixel e um instrumento de diagnostico do campo amostrado pelo renderer. Nao e uma captura de uma unica rasterizacao, nao e um Heightfield de producao, nao mede tinta real e nao deve ser interpretado como se o documento atual retivesse os 1/8 px. Textura e wet pickup foram desligados para isolar a geometria das cerdas; o preset e a geometria do swept renderer continuam sendo os do engine.
+
+**Consequencia para a arquitetura:** a grade de altura pode precisar de resolucao propria, independente da grade RGBA. Em 1200 DPI, duas amostras por pixel equivalem a pitch de 10.5833 um, que fornece cerca de 3.16 amostras por periodo no caso critico de 1.582 px. Um Heightfield 2x por eixo teria quatro amostras por pixel de cor; em payload bruto isso representa 8 bytes/pixel de cor em f16 ou 16 bytes/pixel em f32, antes de mapas, alinhamento, tiles e snapshots. Isso compara com 4 bytes/pixel para f32 1x. O alinhamento entre pitch do sensor e 2x e uma hipotese a testar, nao uma escolha de armazenamento aprovada.
+
+O proximo benchmark de representacao deve confrontar pelo menos 1x f32, 2x f16, 2x f32 e uma opcao 4x seletiva, usando as mesmas pinceladas reais do renderer. Medir erro de perfil/gradiente apos reamostragem, memoria base, detach COW, numero de snapshots, custo de leitura/composicao e historico. A decisao deve tambem considerar se o sensor fornece amostragem real XY suficiente, sem interpolacao inventada.
 ### 3.6 Limites verticais, temporais e de campo de visao que permanecem abertos
 
 A auditoria confirmou que **impasto_depth** e um controle adimensional em [0,1]. O renderer gera **height** normalizado, e o ledger armazena **coverage** como **f32** durante a sessao do stroke; esse valor e transitorio, nao uma espessura fisica. **MaterialRenderContext** nao recebe DPI, e o armazenamento persistente do documento ainda nao possui Heightfield fisico. O estudo numerico que testou incrementos de 1 um foi um teste de precisao de representacao, nao uma calibracao de tinta nem um requisito vertical.
@@ -309,7 +338,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do renderer mostrou ainda que o caso 12 px / pressao 0.30 produz uma ranhura fundamental de 1.582 px, subamostrada pela grade de um valor por pixel; e uma limitacao potencial do modelo digital, nao uma exigencia a transferir cegamente ao sensor.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O ajuste por oito fases subpixel preservou a componente fundamental com R2 entre 0.996 e 0.998, mas e apenas diagnostico de renderer. Uma grade de altura 2x por eixo e agora candidata a benchmark porque oferece cerca de 3.16 amostras por ciclo no caso critico; nao esta aprovada.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 
@@ -420,6 +449,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
+- **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
