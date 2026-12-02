@@ -1,0 +1,371 @@
+# Protocolo de demonstracao metrologica para Heightfield em tinta a oleo
+
+- **Data:** 2026-12-02
+- **Status:** protocolo de ensaio proposto; ainda nao executado
+- **Decisao permitida:** solicitar demonstracao/emprestimo e avaliar dados
+- **Decisao proibida nesta etapa:** compra, selecao definitiva ou integracao de producao
+
+## 1. Objetivo e limites
+
+Este protocolo transforma a comparacao metrologica em uma demonstracao reproduzivel com amostras reais de tinta a oleo, referencias rastreaveis e dados nativos preservados. A primeira demonstracao solicitada sera de um sensor confocal cromatico de linha, tomando o Micro-Epsilon CLI8500-7 como referencia comercial concreta. A tecnologia, e nao apenas esse modelo, continua em avaliacao. CSI/interferometria pode atuar como metodo independente de comparacao em regioes pequenas.
+
+A pergunta central e: o instrumento mede a superficie livre real da tinta umida, com coordenadas XY e altura Z rastreaveis, nas combinacoes de pigmento, brilho, inclinacao, espessura e idade de filme que o Aladyn precisa representar?
+
+Este documento e um plano, nao um relatorio de resultados. Nenhuma amostra real foi medida por um profilometro nesta etapa. Os valores de estudos anteriores, fixtures X3P e grids sinteticos nao sao resultados fisicos de tinta.
+
+O protocolo complementa, mas nao substitui, **heightfield-oil-physical-calibration-protocol.md**. Aquele documento trata da transferencia de material, massa, volume, densidade, evaporacao e evolucao do filme. Este documento qualifica o sistema de medicao de topografia. Os dois conjuntos de evidencias devem permanecer separados e depois ser correlacionados.
+
+## 2. Mensurando e definicoes que nao podem ser confundidas
+
+O mensurando principal e o campo de altura da superficie livre:
+
+**Z(x, y, t)**
+
+- **x** e **y** pertencem a um referencial fisico fixo ao suporte.
+- **Z** e a coordenada vertical da interface superior da tinta, relativa a um plano de referencia medido e identificado.
+- **t** e o instante real de aquisicao. Em um sensor de linha, cada perfil possui seu proprio instante; um mapa sequencial nao e automaticamente uma fotografia instantanea.
+- Pontos ausentes, saturados, ambiguos ou com multiplos retornos permanecem identificados como tais.
+
+Separar explicitamente:
+1. **Topografia da superficie livre:** geometria Z(x,y); mensurando primario do Heightfield.
+2. **Espessura do filme:** distancia entre superficie superior e interface tinta/substrato; exige identificacao das duas interfaces ou outro metodo.
+3. **Textura:** variacao em uma banda espacial definida; nao substitui altura assinada nem volume.
+4. **Massa transferida:** grandeza gravimetrica independente; nao pode ser inferida apenas de uma imagem ou de um mapa sem densidade e controles.
+
+O zero de altura nao sera presumido como a superficie do substrato. O plano de referencia deve ter identidade, medicao, incerteza e relacao geometrica documentadas.
+
+## 3. Requisitos a congelar antes de comparar fornecedores
+
+A demonstracao deve comecar com uma folha de requisitos assinada. Nao permitir que o fornecedor escolha limites depois de ver os resultados.
+
+### 3.1 Resolucao lateral derivada da escala do Aladyn
+
+O motor aceita documentos de 72 a 1200 DPI. O pitch fisico de um pixel e:
+
+**pixel_pitch_um = 25400 / DPI**
+
+No limite de 1200 DPI:
+
+**pixel_pitch_um = 25400 / 1200 = 21.1667 um**
+
+Como gate conservador de aquisicao, exigir pelo menos duas amostras ao longo de uma feicao com largura de um pixel fisico. Isso produz o limite provisorio:
+
+- **sample_pitch_x_um <= 10.5833 um**
+- **sample_pitch_y_um <= 10.5833 um**
+
+Este limite e derivado do suporte de 1200 DPI e da decisao conservadora de distinguir feicoes com largura de um pixel usando pelo menos duas amostras. E mais exigente do que registrar um ponto por pixel. Trata-se de um requisito de triagem do projeto, nao de uma declaracao de conformidade ISO nem prova de que toda a geometria subpixel esteja resolvida; deve ser ratificado pelo responsavel do Heightfield antes da demonstracao. Se o instrumento nao cumprir, a demonstracao pode continuar em um envelope de menor resolucao, mas nao pode fundamentar uma alegacao de compatibilidade metrologica com o documento maximo de 1200 DPI.
+
+Distinguir tres valores: pitch de amostragem, resolucao lateral efetiva/funcao de transferencia espacial e incerteza da escala XY. O valor nominal de 2.7 um citado para o CLI8500-7 nao substitui a medicao com padrao lateral certificado. O eixo Y depende do movimento, encoder e frequencia real de perfil.
+
+Para um sensor de linha, **pitch_y = velocidade_y / frequencia_de_perfil**. A 10 kHz, um pitch de 10.5833 um corresponde matematicamente a 105.833 mm/s. Isso e apenas um limite cinematico calculado; nao garante que a frequencia maxima seja alcancada com a faixa Z, exposicao e material reais.
+
+### 3.2 Requisito vertical que ainda precisa de decisao do produto
+
+O menor incremento fisico de altura que o Aladyn precisa distinguir (**delta_z_min_um**) ainda nao foi validado por uma medida real de tinta. O estudo numerico de precisao usou incrementos de 1 um como caso de sensibilidade de armazenamento; isso nao transforma 1 um em requisito fisico de produto.
+
+Antes da demonstracao, o responsavel pelo Heightfield deve declarar:
+- menor variacao vertical que precisa ser preservada;
+- maior altura/espessura de operacao que deve caber em uma captura;
+- incerteza expandida maxima admissivel para essa variacao;
+- faixa de inclinacao e geometria que deve permanecer mensuravel.
+
+Como criterio provisorio de decisao, propor **U95 <= delta_z_min_um / 4**. E uma margem de engenharia do projeto para separar o menor sinal da incerteza, nao um limite imposto pela ISO. Deve ser ratificada ou substituida antes da coleta. Sem delta_z_min_um aprovado, o fornecedor pode demonstrar desempenho, mas a equipe nao pode declarar aprovada a adequacao vertical para producao.
+
+A faixa numerica de 50 a 5000 um usada em estudos de representacao e teste e apenas um envelope experimental. Nao e um limite de produto nem evidencia de que um sensor com faixa Z de 2.1 mm cubra todos os impastos desejados. Se a maior altura exigida exceder a faixa calibrada de um modelo, esse modelo fica limitado a um sub-envelope; nao se deve mascarar isso com multiplas capturas nao registradas.
+
+### 3.3 Campo de visao, tempo e movimento
+
+Congelar antes do teste:
+- largura e comprimento minimos da regiao de interesse;
+- comprimento maximo de pincelada a ser capturado;
+- tempo maximo entre pen-up e primeira linha util;
+- duracao maxima admissivel para completar o mapa;
+- velocidade e direcao do movimento Y;
+- se a aplicacao exige mapa temporal completo ou somente perfis locais em tempos definidos.
+
+Registrar tempo de cada linha, contador do encoder e posicao Y. Se o mapa for sequencial, nao atribuir um unico t a todas as linhas sem demonstrar que a variacao durante a varredura e desprezivel frente a incerteza e ao sinal de interesse.
+
+## 4. Amostras, padroes e cadeia de rastreabilidade
+
+### 4.1 Padroes de referencia obrigatorios
+
+Solicitar certificados vigentes e valores medidos, nao apenas valores nominais, para:
+
+1. **Padrao de altura escalonada:** pelo menos tres alturas distribuidas pela faixa Z util que sera ensaiada. Registrar valor certificado, incerteza, laboratorio, metodo, data e temperatura de referencia.
+2. **Referencia plana:** padrao de planicidade/forma adequado para ruido, deriva e estabilidade Z. A especificacao de planicidade e incerteza precisam ser documentadas.
+3. **Padrao lateral:** grade, pitch ou artefato com distancias X/Y certificadas para verificar escala, ortogonalidade e distorcao.
+4. **Referencia de inclinacao/forma:** artefato com rampa ou geometria conhecida para verificar perda de retorno em superficies inclinadas e transicoes.
+
+Os padroes devem cobrir a regiao efetivamente usada e nao somente um ponto central. Medir centro e regioes perifericas da linha/area quando o fabricante declarar desempenho espacialmente variavel.
+
+Um certificado rastreavel nao elimina erro de montagem. Registrar temperatura, orientacao, suporte, limpeza, data de validade e qualquer ajuste executado pelo fornecedor. Nao ajustar o equipamento entre repeticoes sem registrar e reiniciar a serie correspondente.
+
+### 4.2 Referencial mecanico independente da tinta
+
+Usar uma placa rigida com fixacao repetivel e identificacao de coordenadas. Preferir referencias fiduciais fora da regiao molhada. O suporte deve impedir deslocamento, rotacao ou flexao mensuravel durante a captura.
+
+Definir **coordinate_frame_id**, eixos X/Y, origem, sentido positivo, plano Z e **reference_plane_id**. O plano pode ser materializado por regioes de referencia nao pintadas/co-planares ou por um artefato de referencia medido na mesma montagem. Sua cota e incerteza devem ser medidas antes e depois da serie.
+
+Medir o substrato antes da aplicacao. Se a superficie de base nao for plana, preservar o mapa inicial e subtrair somente por comparacao no mesmo referencial, sem ajustar um plano sobre a tinta. Nao usar auto-leveling, best-fit da superficie pintada ou registro automatico para fazer a amostra parecer plana.
+
+### 4.3 Amostras de tinta
+
+Usar tinta a oleo artistica real, com marca, linha, lote, pigmento(s), aglutinante, medium, solvente, proporcao de mistura, data de abertura e condicao de armazenamento registrados. Usar o substrato efetivamente pretendido para o Aladyn; se a escolha ainda nao estiver fechada, incluir um painel rigido de referencia e um cupom do substrato artistico pretendido, sem tratar os dois como equivalentes.
+
+A triagem deve cobrir, sem montar um fatorial enorme antes de provar repetibilidade:
+- pigmentos claros, escuros e de alta cromaticidade;
+- formulacoes opacas e translucidas quando disponiveis;
+- filme liso/fino, deposito espesso, crista, vale e transicao inclinada;
+- superficies com brilho especular distinto;
+- diferentes idades do filme apos aplicacao.
+
+Primeiro executar cupons que isolem uma dificuldade optica por vez. Depois testar combinacoes que representem a pincelada real. Nao misturar lotes ou medios dentro de um mesmo grupo de repeticao.
+
+Para cada condicao de triagem, produzir pelo menos cinco pinceladas independentes em cupons separados. Cinco e o minimo inicial de screening, nao uma amostra estatistica universal. Aumentar n quando a variancia, a deriva ou o intervalo de incerteza nao permitirem a decisao. Repetir a serie em outra sessao/dia para medir reproducibilidade entre sessoes.
+
+### 4.4 Matriz minima de triagem em tinta
+
+| ID | Condicao principal | Pergunta metrologica |
+|---|---|---|
+| O-01 | Substrato sem tinta | Ruido, textura base, plano e falso retorno |
+| O-02 | Filme fino e liso, pigmento claro/opaco | Retorno na superficie superior |
+| O-03 | Filme fino e liso, pigmento escuro/opaco | Dependencia de cor/pigmento |
+| O-04 | Filme translucido ou com medium transparente | Interface superior versus retorno interno |
+| O-05 | Filme espesso e brilhante | Saturacao, reflexo direto e faixa Z |
+| O-06 | Crista de pincelada com inclinacao | Perda de pontos em faces ingremes |
+| O-07 | Vale e transicao crista-vale | Retorno em cavidades e multiplos caminhos |
+| O-08 | Textura/brilho distintos na mesma amostra | Sensibilidade a reflexao e iluminacao |
+
+A matriz e um screening minimo, nao um fatorial completo. Cada cupom precisa de fotografia contextual, mapa do substrato antes da tinta, procedimento de aplicacao e timestamp de pen-up. A fotografia documenta a amostra; nao e uma referencia de altura.
+
+## 5. Etapa A - qualificacao do instrumento com padroes
+
+Executar antes de qualquer conclusao baseada em tinta.
+
+1. Identificar instrumento, sensor, numero de serie, firmware, software, lente/sonda, faixa Z, distancia de trabalho, calibracao vigente e configuracao.
+2. Aguardar estabilizacao conforme fabricante e registrar tempo, temperatura e condicao ambiental.
+3. Capturar a referencia plana em pelo menos cinco repeticoes independentes, sem remontar; calcular ruido, repetibilidade e deriva.
+4. Medir os padroes escalonados em posicoes centrais e perifericas, com pelo menos cinco repeticoes por posicao.
+5. Medir o padrao lateral nos eixos X e Y; repetir com a amostra rotacionada em 90 graus quando a montagem permitir.
+6. Testar rampas/arestas em orientacoes distintas para revelar dependencia de inclinacao e direcao.
+7. Remontar o conjunto pelo menos tres vezes e repetir a referencia principal. Separar repetibilidade sem remontagem de reproducibilidade apos remontagem.
+8. Repetir a referencia plana e um degrau ao final da sessao para quantificar deriva pre/post.
+
+Para cada padrao, comparar resultado e certificado com incertezas declaradas. Quando as incertezas expandidas tiverem a mesma probabilidade de cobertura, usar como diagnostico **En = (medido - certificado) / sqrt(U_medicao^2 + U_certificado^2)**. Registrar o fator de cobertura e as premissas; considerar correlacoes quando existirem. Nao usar **|En| <= 1** sem que ambos os U sejam comparaveis, completos e independentes ou com a covariancia incorporada.
+
+## 6. Etapa B - compatibilidade optica com oleo umido
+
+A configuracao validada na Etapa A deve ser congelada. Fazer a triagem com os cupons O-01 a O-08, em ordem randomizada dentro de blocos praticaveis.
+
+Para cada cupom:
+1. Medir o substrato no referencial fixo antes da tinta.
+2. Aplicar tinta usando procedimento documentado. Registrar pincel, largura, carga, diluicao, percurso, velocidade, pressao quando medida e instante de pen-up.
+3. Capturar a regiao sem tocar na amostra. Registrar todas as linhas, posicoes do encoder e tempos reais.
+4. Preservar dados brutos, flags de validade, intensidade/espectro/retornos quando o sensor disponibilizar.
+5. Repetir a captura sem reposicionar para estimar repetibilidade de leitura; depois fazer nova montagem para separar erro de remount.
+6. Medir novamente padrao plano/degrau ao final do bloco para verificar deriva.
+7. Repetir com CSI ou outra tecnologia independente na mesma regiao, quando possivel, usando fiduciais e preservando o referencial. CSI e uma comparacao independente, nao verdade absoluta, ate sua propria qualificacao.
+
+Registrar para cada ROI: numero total de amostras, pontos validos, ausentes, saturados, ambiguos/multiplos, rejeitados, cobertura percentual, maior lacuna contigua, localizacao de lacunas e distribuicao espacial dos pontos perdidos. Nao preencher lacunas para calcular a cobertura.
+
+Analisar separadamente crista, flanco, vale, filme liso e substrato exposto. Uma cobertura media alta nao compensa a perda sistematica exatamente nas cristas ou nos vales que definem o impasto.
+
+Comparar a resposta entre cores, brilho, inclinacoes e idades do filme. Uma mudanca de altura aparente correlacionada a pigmento ou angulo, sem mudanca geometrica correspondente comprovada, e evidencia de interacao optica e deve ser tratada como erro sistematico ou limitacao do instrumento.
+
+## 7. Etapa C - dinamica da pincelada
+
+Executar somente apos A e B passarem pela revisao tecnica.
+
+Usar pelo menos cinco pinceladas independentes por condicao critica, com ordem randomizada e controle de lote, substrato, ferramenta e ambiente. Fazer series de aquisicao nominalmente proximas de pen-up (por exemplo 0, 1, 10 e 60 s), mas registrar o tempo real da primeira linha, de cada linha e da ultima linha. Nunca gravar "0 s" se o primeiro perfil comecou depois.
+
+O sensor de linha varre a area sequencialmente. Por isso:
+- cada linha deve ter **line_index**, timestamp UTC, timestamp monotonic, contador/posicao do encoder e coordenada Y;
+- guardar inicio/fim da captura e duracao total do mapa;
+- manter o mesmo ROI e referencial entre repeticoes;
+- se o filme mudar durante a varredura, analisar a serie como aquisicao espaco-temporal, nao como mapa instantaneo;
+- repetir a captura em pelo menos duas sessoes/dias para avaliar reproducibilidade temporal.
+
+Usar uma testemunha de evaporacao/controle pareada quando o objetivo incluir perda de massa ou volume. Seguir o protocolo fisico existente para testemunhas do pincel e da superficie. Nao atribuir a diferenca entre scans somente a redistribuicao se evaporacao, movimento da amostra ou deriva do instrumento nao foram medidos.
+
+## 8. Massa e volume como verificacao independente
+
+Quando houver dados de massa, medir em balanca calibrada com resolucao e incerteza adequadas ao deposito. Medir densidade do lote e sua incerteza por metodo documentado. Controlar evaporacao com testemunhas pareadas e tempos equivalentes.
+
+Calcular volume topografico apenas sobre regioes com suporte valido e referencial de substrato conhecido. Para uma comparacao de deposito, a grandeza conceitual e a integral da diferenca entre superficie apos e antes da aplicacao, no mesmo XY e sem preencher pontos ausentes. Reportar area valida e area ausente separadamente.
+
+A conversao massa-volume usa densidade medida e deve incluir sua incerteza. Comparar massa corrigida, volume topografico e incertezas combinadas. Nao ajustar uma curva de densidade ou um fator arbitrario para forcar fechamento. Discordancia acima do envelope de incerteza deve bloquear a promocao dos dados e gerar investigacao de causa.
+
+Massa nao valida por si so a topografia local; uma concordancia de volume integrado pode esconder cristas e vales errados. Manter ambas as verificacoes.
+
+## 9. Dados brutos, proveniencia e integridade
+
+Cada sessao de demonstracao deve ter um identificador unico e uma pasta imutavel apos encerramento:
+
+    session-<id>/
+      protocol-and-requirements/
+      instrument-config/
+      reference-certificates/
+      native/
+      normalized/
+      specimens/
+      environment/
+      reports/
+      SHA256SUMS.txt
+
+Obrigatorio por scan:
+- arquivo nativo original do instrumento e SHA-256;
+- fabricante, modelo, serie, firmware, software, lente/sonda e configuracao completa;
+- unidades, eixos, origem, pitch, coordenadas, faixa Z e referencial;
+- plano de referencia e forma de obtencao;
+- timestamp UTC e timestamp monotonic; por linha, encoder/posicao Y e tempo;
+- contador de pontos validos/ausentes/saturados/multiplos/rejeitados;
+- metodo e versao de qualquer conversao;
+- grid normalizado e SHA-256, quando existir;
+- parametros de filtro, averaging, threshold, smoothing ou reconstrucao;
+- fotos contextuais, identificacao do cupom e registro do procedimento.
+
+Preservar os arquivos nativos sem editar, reexportar ou sobrescrever. O grid derivado deve apontar para o hash do original e para a versao exata do conversor. Se o fabricante entregar somente uma superficie filtrada, exigir o dado bruto ou documentar essa limitacao como bloqueio de proveniencia.
+
+Nao aplicar leveling, registro, interpolacao, preenchimento de buracos, smoothing, remocao de outliers ou correcoes de cor silenciosas no caminho primario. Se o fornecedor exigir algum processamento, preservar antes/depois, parametros, mascara de pontos alterados e algoritmo/versao. A analise exploratoria pode gerar derivados, nunca substituir o original.
+
+O contrato X3P V1 nao deve ser alterado para acomodar um sensor que nao exporte X3P. O futuro adaptador sera especifico do formato/SDK real e somente sera especificado depois de receber uma captura nativa representativa.
+
+## 10. Orcamento de incerteza
+
+Apresentar um orcamento separado para Z, X, Y e para o volume integrado. Incluir, quando aplicavel:
+- incerteza do padrao certificado e sua rastreabilidade;
+- escala, linearidade e nao linearidade do sensor;
+- repetibilidade de perfil e variacao entre linhas;
+- deriva termica e pre/post;
+- escala e ortogonalidade XY;
+- encoder, velocidade e sincronismo;
+- localizacao do plano de referencia e montagem;
+- registro XY entre substrato e scans posteriores;
+- interacao optica com pigmento, brilho, transparencia e inclinacao;
+- pontos ausentes, multiplos retornos e algoritmo de reconstrucao;
+- variacao temporal do filme durante a varredura;
+- densidade, balanca e testemunhas de evaporacao para comparacao massa-volume.
+
+Para cada contribuicao registrar estimativa, unidade, Tipo A/Tipo B, distribuicao, divisor, graus de liberdade quando conhecidos, coeficiente de sensibilidade, contribuicao padrao e fonte. Registrar correlacoes quando relevantes. Calcular incerteza combinada e expandida somente com premissas explicitas e fator de cobertura justificado.
+
+Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearidade de catalogo nao equivalem a incerteza total. Nao reduzir incerteza por media sem justificar independencia e estabilidade das observacoes. Efeitos sistematicos nao caracterizados nao podem ser convertidos em ruido aleatorio conveniente.
+
+## 11. Criterios de aprovacao, aprovacao condicionada e bloqueio
+
+### Gate 0 - requisitos congelados
+
+**Bloqueio** se delta_z_min_um, altura maxima, menor feicao lateral, ROI, tempo maximo de mapa e envelope de inclinacao ainda nao tiverem responsavel e valor aprovado. E possivel executar uma demonstracao exploratoria, mas nao aprovar adequacao ao produto.
+
+### Gate A - padroes rastreaveis
+
+**Aprovar** somente quando:
+- certificados e cadeia de rastreabilidade estiverem completos;
+- erros de altura/lateral forem comparados aos valores certificados e ao orcamento de incerteza;
+- repetibilidade sem remontagem, reproducibilidade com remontagem e deriva pre/post estiverem separados;
+- pitch X/Y e resolucao lateral efetiva atenderem aos limites congelados;
+- faixa Z cobrir a amostra sem clipping ou troca de escala nao documentada.
+
+**Bloquear** se os padroes nao forem medidos, se a incerteza nao puder ser montada ou se os resultados dependerem de ajuste nao documentado.
+
+### Gate B - tinta real
+
+**Aprovar para a proxima etapa** somente quando:
+- o retorno identificado corresponder a superficie superior da tinta nos casos avaliados;
+- cristas, flancos e vales criticos nao sofrerem perda sistematica de pontos;
+- ausencias, saturacoes e multiplos retornos forem expostos e localizados;
+- variacoes por pigmento, brilho, transparencia e inclinacao forem quantificadas;
+- repeticoes independentes e comparacao cruzada forem compativeis com o orcamento de incerteza;
+- nenhum filtro/leveling oculto for necessario para produzir um mapa aparentemente plausivel.
+
+Uma porcentagem global de cobertura nao aprova o sensor sozinha. Antes do ensaio, marcar ROIs criticas e declarar o limite de lacuna aceitavel para a menor feicao que o produto deve preservar. Se esse limite nao estiver definido, a equipe deve classificar a cobertura como observacao exploratoria, nao como aprovacao.
+
+### Gate C - evolucao temporal
+
+**Aprovar** somente quando timestamps e encoder permitirem reconstruir o tempo de cada linha, e a duracao do mapa for compativel com a variacao observada do filme. Se a superficie mudar significativamente durante uma varredura e o sensor nao registrar tempo/posicao por linha, nao promover o resultado como mapa em um instante especifico.
+
+### Gate D - dados e adaptador
+
+**Aprovar prototipo de aquisicao** somente quando os arquivos nativos, metadados, unidades, coordenadas, flags e configuracao puderem ser preservados e verificados por hash. A conversao deve ser reproduzivel, sem passos implicitos, e validada em padroes independentes. Isso autoriza um prototipo de ingestao, nao a integracao do Heightfield persistente em producao.
+
+### Razoes de reprovacao imediata
+
+- leitura acompanha pigmento, brilho ou angulo em vez da geometria, sem modelo de correcao validado;
+- interface interna confundida com a superficie livre;
+- cristas/vales criticos saturam ou desaparecem;
+- dados brutos/flags nao sao acessiveis nem auditaveis;
+- coordenada Y e tempo nao podem ser reconstruidos;
+- plano de referencia depende de nivelamento automatico da tinta;
+- incerteza vertical/lateral nao e quantificavel;
+- mapa completo demora tanto que mistura mudanca temporal com geometria sem timestamp por linha.
+
+## 12. Folha de resultado da demonstracao
+
+Preencher uma linha por instrumento/configuracao e anexar evidencias:
+
+| Criterio | Resultado medido | Incerteza/evidencia | Estado |
+|---|---|---|---|
+| Certificados e rastreabilidade | PENDENTE | | |
+| Erro Z nos degraus | PENDENTE | | |
+| Ruido e repetibilidade Z | PENDENTE | | |
+| Deriva pre/post | PENDENTE | | |
+| Escala e pitch X | PENDENTE | | |
+| Escala, pitch e encoder Y | PENDENTE | | |
+| Resolucao lateral efetiva | PENDENTE | | |
+| Faixa Z sem saturacao | PENDENTE | | |
+| Cobertura em filme liso | PENDENTE | | |
+| Cobertura em cristas e vales | PENDENTE | | |
+| Dependencia de pigmento/brilho | PENDENTE | | |
+| Multiplos retornos/interface superior | PENDENTE | | |
+| Duracao e timestamp por linha | PENDENTE | | |
+| Exportacao nativa e flags | PENDENTE | | |
+| Volume versus massa independente | PENDENTE | | |
+
+Estados permitidos: **PASS**, **CONDITIONAL**, **FAIL**, **NOT_TESTED**. Nao substituir NOT_TESTED por aprovacao. Qualquer condicao deve declarar o sub-envelope exato em que o instrumento funcionou e o que permanece excluido.
+
+## 13. Perguntas objetivas ao fornecedor para a demonstracao
+
+1. A demonstracao pode usar nossos cupons reais de tinta a oleo umida, incluindo pigmentos claros/escuros, brilho e cristas ingremes?
+2. O fornecedor entrega todos os perfis nativos, sem smoothing/leveling, com valores Z, intensidade/espectro e flags de validade?
+3. Qual a incerteza de medicao Z e XY no modelo/configuracao oferecidos, separada de resolucao e linearidade?
+4. Como o software identifica multiplos retornos e escolhe a superficie superior em filme translucido?
+5. Qual pitch Y pode ser obtido com encoder e qual frequencia real permanece disponivel com faixa Z completa?
+6. Qual a taxa de perfil e duracao de mapa em nossa ROI, incluindo configuracao real de exposicao e processamento?
+7. Qual a faixa angular demonstrada em reflexao direta, nao apenas em alvo difuso?
+8. Como sao exportados timestamps, encoder, flags, unidades, origem e transformacoes de coordenadas?
+9. Qual a divergencia entre 2.624 pontos/perfil na tabela CLI8500-7 e 2.688 pontos na nota de linearidade? Qual valor e aplicavel ao equipamento entregue?
+10. O fornecedor disponibiliza padroes certificados, certificados de calibracao, SDK e emprestimo/demonstracao com exportacao nativa?
+
+Solicitar os arquivos de exemplo antes da visita, para verificar formato, metadados e API. Nao assumir que GigE Vision/SDK significa exportacao X3P.
+
+## 14. Posicao especifica do CLI8500-7 antes do ensaio
+
+Os dados publicados no documento de selecao indicam linha X de 7 mm, resolucao lateral declarada de 2.7 um, faixa Z de 2.1 mm e frequencia maxima declarada de 10 kHz. A escala X nominal parece promissora frente ao limite preliminar de 10.5833 um; ainda precisa ser verificada com padrao certificado. O eixo Y, o encoder e a frequencia real com tinta sao decisivos.
+
+A faixa Z de 2.1 mm precisa ser confrontada com o maior impasto que o produto pretende medir. O envelope numerico de 50-5000 um nao e requisito aprovado, mas mostra por que nao se deve declarar cobertura universal com base na ficha. Se o produto exigir mais que 2.1 mm em uma unica captura, este modelo nao cobre esse requisito sem outra configuracao/tecnologia.
+
+A ficha informa 2.624 pontos em tabela e 2.688 em nota de linearidade; a demonstracao nao pode prosseguir com essa ambiguidade sem resposta escrita. A inclinacao em reflexao direta pode ser inferior a declaracao para alvo difuso. Nenhum desses valores prova desempenho em tinta a oleo.
+
+**Conclusao previa:** pedir demonstracao controlada e dados nativos. Nao recomendar compra. Apos o ensaio, comparar resultados, incerteza, cobertura, tempo e proveniencia com CSI e com os requisitos congelados.
+
+## 15. Regra de promocao da evidencia para arquitetura
+
+A sequencia obrigatoria e:
+
+1. **Benchmark:** medir padroes e amostras reais, com repeticoes, controles e tempos reais.
+2. **Evidencia:** preservar dados nativos, hashes, certificados, incertezas, flags, falhas e relatorios.
+3. **Arquitetura:** somente entao especificar adaptador de fabricante, formato normalizado e limites operacionais.
+4. **Prototipo:** validar a conversao contra padroes rastreaveis e capturas repetidas.
+5. **Promocao:** integrar ao fluxo do Heightfield apenas depois de aprovar persistencia, COW, historico, serializacao, composicao e custo com o dado fisico validado.
+
+Nao converter uma demonstracao comercial em escolha de arquitetura por impressao visual. Um mapa bonito, uma resolucao nominal alta ou um volume integrado plausivel nao substituem a evidencia metrologica completa.
+
+## 16. Referencias internas e externas
+
+- **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
+- **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
+- **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
+- **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
+- ISO 25178-600:2019, ISO 25178-700:2022 e ISO 25178-602:2025 para metrologia areal e sonda confocal cromatica; ISO 25178-604:2025 para CSI.
+- Micro-Epsilon, ficha confocalLINE: https://www.micro-epsilon.co.uk/fileadmin/download/products/cat--confocalLINE--en.pdf
+
+**Estado final desta etapa:** protocolo registrado para execucao futura com fornecedor e amostras reais. Nenhum sensor foi selecionado, comprado ou integrado.
