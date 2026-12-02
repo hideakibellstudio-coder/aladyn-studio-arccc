@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "session_id": "FILL-IN-UNIQUE-SESSION-ID",
+  "captured_on": null,
+  "operator_note": "Template only. Replace all identifying placeholders with observed values; do not enter scenario/synthetic measurements.",
+  "material": {
+    "material_id": "FILL-IN",
+    "description": "FILL-IN-EXACT-PAINT-AND-MEDIUM",
+    "manufacturer_batch": null,
+    "pigment_and_binder_notes": null,
+    "medium_and_solvent_notes": null,
+    "density_g_cm3": null,
+    "density_uncertainty_pct": null,
+    "density_method": "FILL-IN-HOW-DENSITY-WAS-MEASURED",
+    "volatile_content_note": null
+  },
+  "brush": {
+    "brush_id": "FILL-IN",
+    "brush_type": "FILL-IN-ROUND-FLAT-ETC",
+    "manufacturer": null,
+    "nominal_width_mm": null,
+    "nominal_depth_mm": null,
+    "bristle_length_mm": null,
+    "bristle_material": null,
+    "wetting_protocol": "FILL-IN-IMMERSION-DEPTH-AND-DRAIN-TIME",
+    "immersion_depth_mm": null,
+    "conditioning_time_s": null
+  },
+  "substrate": {
+    "substrate_id": "FILL-IN",
+    "material": "FILL-IN",
+    "surface_description": "FILL-IN",
+    "roughness_note": null,
+    "coupon_area_mm2": null
+  },
+  "instrumentation": {
+    "scale_id": null,
+    "scale_resolution_mg": null,
+    "scale_capacity_g": null,
+    "camera_id": null,
+    "camera_frame_rate_fps": null,
+    "image_scale_um_per_px": null,
+    "height_sensor_id": null,
+    "height_resolution_um": null,
+    "force_sensor_id": null,
+    "force_uncertainty_n": null,
+    "calibration_notes": null
+  },
+  "environment": {
+    "temperature_c": null,
+    "relative_humidity_pct": null,
+    "airflow_note": null
+  },
+  "trials": []
+}

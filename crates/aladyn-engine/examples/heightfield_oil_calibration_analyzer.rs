@@ -1,0 +1,665 @@
+//! Offline analyzer for measured oil-paint calibration sessions.
+//!
+//! Input is a JSON session following docs/architecture/heightfield-oil-calibration-session.schema.json.
+//! The analyzer only calculates observed mass/volume/thickness/profile metrics.
+//! It does not fit physical parameters or turn synthetic fixtures into evidence.
+//!
+//! Run:
+//! cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_calibration_analyzer -- path/to/session.json
+
+use serde_json::Value;
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+
+#[derive(Debug, Clone)]
+struct TrialMetrics {
+    id: String,
+    kind: String,
+    brush_loss_mg: Option<f64>,
+    corrected_surface_gain_mg: Option<f64>,
+    brush_transfer_mm3: Option<f64>,
+    surface_transfer_mm3: Option<f64>,
+    mean_film_delta_um: Option<f64>,
+    closure_error_mg: Option<f64>,
+    closure_limit_mg: Option<f64>,
+    closure_ok: Option<bool>,
+    gross_deposit_mm3: Option<f64>,
+    gross_pickup_mm3: Option<f64>,
+    profile_retention_ratio: Option<f64>,
+}
+
+fn number(object: &Value, key: &str) -> Option<f64> {
+    object.get(key)?.as_f64().filter(|value| value.is_finite())
+}
+
+fn string<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
+    object
+        .get(key)?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn required_positive(
+    object: &Value,
+    key: &str,
+    context: &str,
+    issues: &mut Vec<String>,
+) -> Option<f64> {
+    match number(object, key) {
+        Some(value) if value > 0.0 => Some(value),
+        Some(_) => {
+            issues.push(format!("{context}.{key} must be greater than zero"));
+            None
+        }
+        None => {
+            issues.push(format!(
+                "{context}.{key} is missing or is not a finite number"
+            ));
+            None
+        }
+    }
+}
+
+fn collect_placeholder_issues(value: &Value, path: &str, issues: &mut Vec<String>) {
+    match value {
+        Value::String(text) if text.starts_with("FILL-IN") => {
+            issues.push(format!("{path} still contains a template placeholder"));
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                collect_placeholder_issues(item, &format!("{path}[{index}]"), issues);
+            }
+        }
+        Value::Object(items) => {
+            for (key, item) in items {
+                collect_placeholder_issues(item, &format!("{path}.{key}"), issues);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_session(root: &Value) -> Result<(f64, f64, Vec<Value>), Vec<String>> {
+    let mut issues = Vec::new();
+    collect_placeholder_issues(root, "session", &mut issues);
+
+    if root.get("schema_version").and_then(Value::as_u64) != Some(1) {
+        issues.push("schema_version must equal 1".to_string());
+    }
+    if string(root, "session_id").is_none() {
+        issues.push("session_id is required".to_string());
+    }
+
+    let material = root.get("material").unwrap_or(&Value::Null);
+    let density = required_positive(material, "density_g_cm3", "material", &mut issues);
+    if string(material, "density_method").is_none() {
+        issues.push("material.density_method must describe how density was measured".to_string());
+    }
+
+    let brush = root.get("brush").unwrap_or(&Value::Null);
+    for key in ["brush_id", "brush_type", "wetting_protocol"] {
+        if string(brush, key).is_none() {
+            issues.push(format!("brush.{key} is required"));
+        }
+    }
+    required_positive(brush, "nominal_width_mm", "brush", &mut issues);
+    required_positive(brush, "bristle_length_mm", "brush", &mut issues);
+
+    let substrate = root.get("substrate").unwrap_or(&Value::Null);
+    for key in ["substrate_id", "material", "surface_description"] {
+        if string(substrate, key).is_none() {
+            issues.push(format!("substrate.{key} is required"));
+        }
+    }
+
+    let environment = root.get("environment").unwrap_or(&Value::Null);
+    if number(environment, "temperature_c").is_none() {
+        issues.push("environment.temperature_c must be a finite measured value".to_string());
+    }
+
+    let instrumentation = root.get("instrumentation").unwrap_or(&Value::Null);
+    let resolution = required_positive(
+        instrumentation,
+        "scale_resolution_mg",
+        "instrumentation",
+        &mut issues,
+    );
+
+    let trials = match root.get("trials").and_then(Value::as_array) {
+        Some(trials) if !trials.is_empty() => trials.clone(),
+        _ => {
+            issues.push("trials must contain at least one measured trial".to_string());
+            Vec::new()
+        }
+    };
+
+    let mut ids = HashSet::new();
+    for (index, trial) in trials.iter().enumerate() {
+        let context = format!("trials[{index}]");
+        let id = string(trial, "trial_id");
+        if id.is_none() {
+            issues.push(format!("{context}.trial_id is required"));
+        } else if !ids.insert(id.unwrap().to_string()) {
+            issues.push(format!("{context}.trial_id must be unique"));
+        }
+
+        let kind = string(trial, "trial_type");
+        if !matches!(
+            kind,
+            Some("footprint" | "deposit" | "pickup" | "mixed_exchange" | "recovery")
+        ) {
+            issues.push(format!(
+                "{context}.trial_type must be footprint, deposit, pickup, mixed_exchange, or recovery"
+            ));
+        }
+        match trial.get("repeat_index").and_then(Value::as_u64) {
+            Some(value) if value >= 1 => {}
+            _ => issues.push(format!(
+                "{context}.repeat_index must be an integer greater than or equal to 1"
+            )),
+        }
+
+        if matches!(kind, Some("deposit" | "pickup" | "mixed_exchange")) {
+            for key in [
+                "initial_brush_mass_mg",
+                "final_brush_mass_mg",
+                "initial_surface_mass_mg",
+                "final_surface_mass_mg",
+            ] {
+                match number(trial, key) {
+                    Some(value) if value >= 0.0 => {}
+                    Some(_) => issues.push(format!("{context}.{key} cannot be negative")),
+                    None => issues.push(format!(
+                        "{context}.{key} is required for a mass-transfer trial"
+                    )),
+                }
+            }
+            required_positive(trial, "coated_area_mm2", &context, &mut issues);
+        }
+
+        match trial.get("witness_mass_loss_mg") {
+            None | Some(Value::Null) => {}
+            Some(value) => match value.as_f64() {
+                Some(mass) if mass.is_finite() && mass >= 0.0 => {}
+                _ => issues.push(format!(
+                    "{context}.witness_mass_loss_mg must be null or a finite nonnegative number"
+                )),
+            },
+        }
+
+        let surface_regions = match trial.get("surface_regions") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(regions)) => Some(regions),
+            Some(_) => {
+                issues.push(format!(
+                    "{context}.surface_regions must be null or an array"
+                ));
+                None
+            }
+        };
+        if let Some(regions) = surface_regions {
+            let mut region_ids = HashSet::new();
+            for (region_index, region) in regions.iter().enumerate() {
+                let region_context = format!("{context}.surface_regions[{region_index}]");
+                if string(region, "region_id").is_none() {
+                    issues.push(format!("{region_context}.region_id is required"));
+                } else if !region_ids.insert(string(region, "region_id").unwrap().to_string()) {
+                    issues.push(format!(
+                        "{region_context}.region_id must be unique within the trial"
+                    ));
+                }
+                required_positive(region, "area_mm2", &region_context, &mut issues);
+                for key in ["initial_mean_height_um", "final_mean_height_um"] {
+                    match number(region, key) {
+                        Some(value) if value >= 0.0 => {}
+                        Some(_) => {
+                            issues.push(format!("{region_context}.{key} cannot be negative"))
+                        }
+                        None => {
+                            issues.push(format!("{region_context}.{key} must be a finite number"))
+                        }
+                    }
+                }
+            }
+        }
+
+        let profile_measurements = match trial.get("profile_measurements") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(samples)) => Some(samples),
+            Some(_) => {
+                issues.push(format!(
+                    "{context}.profile_measurements must be null or an array"
+                ));
+                None
+            }
+        };
+        if let Some(samples) = profile_measurements {
+            let mut previous_delay = -1.0;
+            let mut profile_window: Option<String> = None;
+            for (sample_index, sample) in samples.iter().enumerate() {
+                let sample_context = format!("{context}.profile_measurements[{sample_index}]");
+                match string(sample, "profile_window_id") {
+                    Some(window_id) => {
+                        if let Some(previous) = &profile_window {
+                            if previous != window_id {
+                                issues.push(format!("{sample_context}.profile_window_id must match every scan in the same profile series"));
+                            }
+                        } else {
+                            profile_window = Some(window_id.to_string());
+                        }
+                    }
+                    None => issues.push(format!("{sample_context}.profile_window_id is required to prove spatial-window consistency")),
+                }
+                let delay = number(sample, "delay_after_pen_up_ms");
+                match delay {
+                    Some(value) if value >= 0.0 && value >= previous_delay => {
+                        previous_delay = value;
+                    }
+                    _ => issues.push(format!(
+                        "{sample_context}.delay_after_pen_up_ms must be finite, nonnegative, and ordered"
+                    )),
+                }
+                let mean_height = number(sample, "mean_height_um");
+                let max_height = number(sample, "max_height_um");
+                for (key, value) in [
+                    ("mean_height_um", mean_height),
+                    ("max_height_um", max_height),
+                ] {
+                    match value {
+                        Some(height) if height >= 0.0 => {}
+                        Some(_) => {
+                            issues.push(format!("{sample_context}.{key} cannot be negative"))
+                        }
+                        None => {
+                            issues.push(format!("{sample_context}.{key} must be a finite number"))
+                        }
+                    }
+                }
+                if matches!((mean_height, max_height), (Some(mean), Some(max)) if max < mean) {
+                    issues.push(format!(
+                        "{sample_context}.max_height_um cannot be lower than mean_height_um"
+                    ));
+                }
+            }
+        }
+
+        if kind == Some("footprint") {
+            required_positive(trial, "footprint_area_mm2", &context, &mut issues);
+        }
+        if kind == Some("recovery")
+            && profile_measurements.map_or(true, |samples| samples.len() < 2)
+        {
+            issues.push(format!(
+                "{context}.profile_measurements requires at least two ordered scans"
+            ));
+        }
+    }
+
+    match (density, resolution) {
+        (Some(density), Some(resolution)) if issues.is_empty() => Ok((density, resolution, trials)),
+        _ => Err(issues),
+    }
+}
+
+fn analyze_trial(trial: &Value, density_g_cm3: f64, scale_resolution_mg: f64) -> TrialMetrics {
+    let id = string(trial, "trial_id").unwrap_or("unnamed").to_string();
+    let kind = string(trial, "trial_type").unwrap_or("unknown").to_string();
+
+    let mut metrics = TrialMetrics {
+        id,
+        kind,
+        brush_loss_mg: None,
+        corrected_surface_gain_mg: None,
+        brush_transfer_mm3: None,
+        surface_transfer_mm3: None,
+        mean_film_delta_um: None,
+        closure_error_mg: None,
+        closure_limit_mg: None,
+        closure_ok: None,
+        gross_deposit_mm3: None,
+        gross_pickup_mm3: None,
+        profile_retention_ratio: None,
+    };
+
+    let is_mass_trial = matches!(
+        metrics.kind.as_str(),
+        "deposit" | "pickup" | "mixed_exchange"
+    );
+    if is_mass_trial {
+        let brush_loss = number(trial, "initial_brush_mass_mg").unwrap()
+            - number(trial, "final_brush_mass_mg").unwrap();
+        let observed_surface_gain = number(trial, "final_surface_mass_mg").unwrap()
+            - number(trial, "initial_surface_mass_mg").unwrap();
+        let has_witness_correction = number(trial, "witness_mass_loss_mg").is_some();
+        let witness_loss = number(trial, "witness_mass_loss_mg").unwrap_or(0.0);
+        let corrected_surface_gain = observed_surface_gain + witness_loss;
+        let closure_error = brush_loss - corrected_surface_gain;
+        let resolution_multiplier = if has_witness_correction { 3.0 } else { 2.0 };
+        let closure_limit = resolution_multiplier * scale_resolution_mg;
+        let area_mm2 = number(trial, "coated_area_mm2").unwrap();
+        let brush_transfer = brush_loss / density_g_cm3;
+        let surface_transfer = corrected_surface_gain / density_g_cm3;
+
+        metrics.brush_loss_mg = Some(brush_loss);
+        metrics.corrected_surface_gain_mg = Some(corrected_surface_gain);
+        metrics.brush_transfer_mm3 = Some(brush_transfer);
+        metrics.surface_transfer_mm3 = Some(surface_transfer);
+        metrics.mean_film_delta_um = Some(surface_transfer * 1_000.0 / area_mm2);
+        metrics.closure_error_mg = Some(closure_error);
+        metrics.closure_limit_mg = Some(closure_limit);
+        metrics.closure_ok = Some(closure_error.abs() <= closure_limit);
+    }
+
+    if let Some(regions) = trial.get("surface_regions").and_then(Value::as_array) {
+        if !regions.is_empty() {
+            let mut deposited = 0.0;
+            let mut picked_up = 0.0;
+            for region in regions {
+                let area = number(region, "area_mm2").unwrap();
+                let delta_height = number(region, "final_mean_height_um").unwrap()
+                    - number(region, "initial_mean_height_um").unwrap();
+                let delta_volume = delta_height * area / 1_000.0;
+                if delta_volume >= 0.0 {
+                    deposited += delta_volume;
+                } else {
+                    picked_up += -delta_volume;
+                }
+            }
+            metrics.gross_deposit_mm3 = Some(deposited);
+            metrics.gross_pickup_mm3 = Some(picked_up);
+        }
+    }
+
+    if let Some(samples) = trial
+        .get("profile_measurements")
+        .and_then(Value::as_array)
+        .filter(|samples| samples.len() >= 2)
+    {
+        let first_height = number(&samples[0], "mean_height_um").unwrap();
+        let last_height = number(samples.last().unwrap(), "mean_height_um").unwrap();
+        if first_height > 0.0 {
+            metrics.profile_retention_ratio = Some(last_height / first_height);
+        }
+    }
+
+    metrics
+}
+
+fn print_optional(label: &str, value: Option<f64>, unit: &str) {
+    match value {
+        Some(value) => println!("  {label:<35} {value:>14.6} {unit}"),
+        None => println!("  {label:<35} not measured"),
+    }
+}
+
+fn run(path: &str) -> Result<(), String> {
+    let source =
+        fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))?;
+    let root: Value = serde_json::from_str(&source)
+        .map_err(|error| format!("invalid JSON in {path}: {error}"))?;
+    let (density, resolution, trials) = validate_session(&root)
+        .map_err(|issues| format!("session validation failed:\n- {}", issues.join("\n- ")))?;
+
+    println!("=== ALADYN OIL CALIBRATION SESSION ANALYSIS ===");
+    println!("Session: {}", string(&root, "session_id").unwrap());
+    println!("Density: {density:.6} g/cm3 (measured input)");
+    println!("Scale resolution: {resolution:.6} mg");
+    println!("Trials: {}", trials.len());
+    println!("No model coefficients are fitted by this analyzer.");
+
+    for trial in &trials {
+        let metrics = analyze_trial(trial, density, resolution);
+        println!("\n--- {} [{}] ---", metrics.id, metrics.kind);
+        print_optional(
+            "Brush mass lost (+) / gained (-)",
+            metrics.brush_loss_mg,
+            "mg",
+        );
+        print_optional(
+            "Corrected surface mass gained (+)",
+            metrics.corrected_surface_gain_mg,
+            "mg",
+        );
+        print_optional(
+            "Brush-side signed transfer",
+            metrics.brush_transfer_mm3,
+            "mm3",
+        );
+        print_optional(
+            "Surface-side signed transfer",
+            metrics.surface_transfer_mm3,
+            "mm3",
+        );
+        print_optional(
+            "Mean wet-film thickness change",
+            metrics.mean_film_delta_um,
+            "um",
+        );
+        print_optional(
+            "Gross regional deposition",
+            metrics.gross_deposit_mm3,
+            "mm3",
+        );
+        print_optional("Gross regional pickup", metrics.gross_pickup_mm3, "mm3");
+        print_optional(
+            "Profile mean-height retention",
+            metrics.profile_retention_ratio,
+            "ratio",
+        );
+        if let (Some(error), Some(limit), Some(ok)) = (
+            metrics.closure_error_mg,
+            metrics.closure_limit_mg,
+            metrics.closure_ok,
+        ) {
+            println!(
+                "  {:<35} {:>14.6} mg (limit {:.6} mg): {}",
+                "Mass-closure residual",
+                error,
+                limit,
+                if ok {
+                    "within resolution floor"
+                } else {
+                    "OUTSIDE resolution floor"
+                }
+            );
+        }
+    }
+
+    println!(
+        "\nInterpretation: resolution-floor agreement is a screening check, not proof of a physical model."
+    );
+    println!("Regional height measurements are only netted over the regions actually supplied.");
+    Ok(())
+}
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let Some(path) = args.next() else {
+        eprintln!(
+            "Usage: cargo run --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_calibration_analyzer -- <session.json>"
+        );
+        std::process::exit(2);
+    };
+    if args.next().is_some() {
+        eprintln!("Expected exactly one session JSON path");
+        std::process::exit(2);
+    }
+    if let Err(error) = run(&path) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{analyze_trial, validate_session};
+    use serde_json::json;
+
+    // Synthetic fixtures validate unit conversions and accounting code only.
+    // They are not physical measurements and are not calibration evidence.
+
+    #[test]
+    fn gravimetric_wet_film_thickness_uses_mass_density_and_area() {
+        let fixture = json!({
+            "trial_id": "synthetic",
+            "trial_type": "deposit",
+            "initial_brush_mass_mg": 1000.0,
+            "final_brush_mass_mg": 900.0,
+            "initial_surface_mass_mg": 5000.0,
+            "final_surface_mass_mg": 5096.0,
+            "witness_mass_loss_mg": 4.0,
+            "coated_area_mm2": 10000.0
+        });
+        let metrics = analyze_trial(&fixture, 1.0, 1.0);
+        assert!((metrics.mean_film_delta_um.unwrap() - 10.0).abs() < 1e-12);
+        assert_eq!(metrics.closure_error_mg, Some(0.0));
+        assert_eq!(metrics.closure_ok, Some(true));
+    }
+
+    #[test]
+    fn regional_profiles_preserve_gross_deposition_and_pickup_separately() {
+        let fixture = json!({
+            "trial_id": "synthetic-split",
+            "trial_type": "mixed_exchange",
+            "initial_brush_mass_mg": 1000.0,
+            "final_brush_mass_mg": 998.0,
+            "initial_surface_mass_mg": 5000.0,
+            "final_surface_mass_mg": 5002.0,
+            "coated_area_mm2": 1000.0,
+            "surface_regions": [
+                {
+                    "region_id": "deposit-zone",
+                    "area_mm2": 100.0,
+                    "initial_mean_height_um": 0.0,
+                    "final_mean_height_um": 40.0
+                },
+                {
+                    "region_id": "pickup-zone",
+                    "area_mm2": 100.0,
+                    "initial_mean_height_um": 60.0,
+                    "final_mean_height_um": 40.0
+                }
+            ]
+        });
+        let metrics = analyze_trial(&fixture, 1.0, 1.0);
+        assert_eq!(metrics.gross_deposit_mm3, Some(4.0));
+        assert_eq!(metrics.gross_pickup_mm3, Some(2.0));
+    }
+
+    #[test]
+    fn profile_retention_compares_first_and_last_measured_height() {
+        let fixture = json!({
+            "trial_id": "synthetic-recovery",
+            "trial_type": "recovery",
+            "profile_measurements": [
+                {"profile_window_id": "same-region", "delay_after_pen_up_ms": 0.0, "mean_height_um": 100.0, "max_height_um": 160.0},
+                {"profile_window_id": "same-region", "delay_after_pen_up_ms": 1000.0, "mean_height_um": 80.0, "max_height_um": 120.0}
+            ]
+        });
+        let metrics = analyze_trial(&fixture, 1.0, 1.0);
+        assert_eq!(metrics.profile_retention_ratio, Some(0.8));
+    }
+
+    #[test]
+    fn null_witness_uses_the_unadjusted_mass_resolution_floor() {
+        let fixture = json!({
+            "trial_id": "synthetic-no-witness",
+            "trial_type": "deposit",
+            "initial_brush_mass_mg": 1000.0,
+            "final_brush_mass_mg": 900.0,
+            "initial_surface_mass_mg": 5000.0,
+            "final_surface_mass_mg": 5088.0,
+            "witness_mass_loss_mg": null,
+            "coated_area_mm2": 10000.0
+        });
+        let metrics = analyze_trial(&fixture, 1.0, 5.0);
+        assert_eq!(metrics.closure_error_mg, Some(12.0));
+        assert_eq!(metrics.closure_limit_mg, Some(10.0));
+        assert_eq!(metrics.closure_ok, Some(false));
+    }
+
+    #[test]
+    fn session_rejects_profile_scans_from_different_spatial_windows() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "profile-window-test",
+            "material": {"density_g_cm3": 1.0, "density_method": "test"},
+            "brush": {
+                "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "test"
+            },
+            "substrate": {
+                "substrate_id": "test", "material": "test", "surface_description": "test"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "recovery-1", "trial_type": "recovery", "repeat_index": 1,
+                "profile_measurements": [
+                    {"profile_window_id": "roi-a", "delay_after_pen_up_ms": 0.0, "mean_height_um": 10.0, "max_height_um": 15.0},
+                    {"profile_window_id": "roi-b", "delay_after_pen_up_ms": 1000.0, "mean_height_um": 8.0, "max_height_um": 12.0}
+                ]
+            }]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("profile_window_id")));
+    }
+
+    #[test]
+    fn session_rejects_malformed_witness_mass_and_missing_repeat_index() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "malformed-witness-test",
+            "material": {"density_g_cm3": 1.0, "density_method": "test"},
+            "brush": {
+                "brush_id": "test", "brush_type": "flat", "nominal_width_mm": 3.0,
+                "bristle_length_mm": 10.0, "wetting_protocol": "test"
+            },
+            "substrate": {
+                "substrate_id": "test", "material": "test", "surface_description": "test"
+            },
+            "instrumentation": {"scale_resolution_mg": 1.0},
+            "environment": {"temperature_c": 23.0},
+            "trials": [{
+                "trial_id": "deposit-1", "trial_type": "deposit",
+                "initial_brush_mass_mg": 100.0, "final_brush_mass_mg": 90.0,
+                "initial_surface_mass_mg": 200.0, "final_surface_mass_mg": 210.0,
+                "coated_area_mm2": 100.0, "witness_mass_loss_mg": "10"
+            }]
+        });
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("witness_mass_loss_mg")));
+        assert!(errors.iter().any(|issue| issue.contains("repeat_index")));
+    }
+
+    #[test]
+    fn session_rejects_unreplaced_template_placeholders() {
+        let fixture = json!({"session_id": "FILL-IN-SESSION-ID"});
+        let errors = validate_session(&fixture).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|issue| issue.contains("session.session_id")));
+    }
+
+    #[test]
+    fn session_rejects_missing_density_or_scale_resolution() {
+        let fixture = json!({
+            "schema_version": 1,
+            "session_id": "synthetic-invalid",
+            "material": {"density_method": "fixture"},
+            "instrumentation": {},
+            "trials": [{
+                "trial_id": "t1",
+                "trial_type": "footprint",
+                "footprint_area_mm2": 20.0
+            }]
+        });
+        assert!(validate_session(&fixture).is_err());
+    }
+}
