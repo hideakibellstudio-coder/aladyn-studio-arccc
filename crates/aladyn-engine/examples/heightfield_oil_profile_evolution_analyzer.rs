@@ -416,6 +416,241 @@ fn ensure_same_grid_reference(first: &ScanMetadata, next: &ScanMetadata) -> Resu
     Ok(())
 }
 
+fn corner_mean(corners: [f64; 4]) -> f64 {
+    corners[0] * 0.25 + corners[1] * 0.25 + corners[2] * 0.25 + corners[3] * 0.25
+}
+
+fn linear_at(start: f64, end: f64, x: f64) -> f64 {
+    start + (end - start) * x
+}
+
+// Integrate P(t)^2 / D(t) over t in [0, 1], where P and D are linear,
+// 0 <= P(t) <= D(t), and D(t) is nonnegative. This is the closed-form
+// integral needed when a bilinear cell crosses zero between its corners.
+fn integrate_linear_square_over_linear(
+    mut p0: f64,
+    mut p1: f64,
+    mut d0: f64,
+    mut d1: f64,
+) -> Result<f64, String> {
+    if ![p0, p1, d0, d1].iter().all(|v| v.is_finite())
+        || p0 < 0.0
+        || p1 < 0.0
+        || d0 < 0.0
+        || d1 < 0.0
+        || p0 > d0
+        || p1 > d1
+    {
+        return Err("bilinear clipping produced invalid integration endpoints".to_string());
+    }
+
+    let scale = d0.max(d1);
+    if scale == 0.0 {
+        if p0 == 0.0 && p1 == 0.0 {
+            return Ok(0.0);
+        }
+        return Err("zero denominator with nonzero positive component".to_string());
+    }
+
+    p0 /= scale;
+    p1 /= scale;
+    d0 /= scale;
+    d1 /= scale;
+
+    // If both linear endpoints vanish at one end, P and D share that
+    // endpoint zero and the quotient reduces to a linear function.
+    if d0 == 0.0 {
+        if p0 != 0.0 || d1 == 0.0 {
+            return Err("degenerate positive-area integration interval".to_string());
+        }
+        let result = scale * (p1 * p1) / (2.0 * d1);
+        return if result.is_finite() {
+            Ok(result)
+        } else {
+            Err("bilinear clipped integral overflowed".to_string())
+        };
+    }
+    if d1 == 0.0 {
+        if p1 != 0.0 {
+            return Err("degenerate positive-area integration interval".to_string());
+        }
+        let result = scale * (p0 * p0) / (2.0 * d0);
+        return if result.is_finite() {
+            Ok(result)
+        } else {
+            Err("bilinear clipped integral overflowed".to_string())
+        };
+    }
+
+    // Reverse the parameter when necessary so q is always in (-1, 0].
+    // This avoids large ratios and improves the logarithmic form.
+    if d1 > d0 {
+        std::mem::swap(&mut p0, &mut p1);
+        std::mem::swap(&mut d0, &mut d1);
+    }
+
+    let q = (d1 - d0) / d0;
+    let (j0, j1, j2) = if q.abs() < 1.0e-3 {
+        // Stable series for integral(t^k / (1 + q*t), t=0..1).
+        let mut j0 = 0.0;
+        let mut j1 = 0.0;
+        let mut j2 = 0.0;
+        let mut power = 1.0;
+        for k in 0..12 {
+            let kf = k as f64;
+            j0 += power / (kf + 1.0);
+            j1 += power / (kf + 2.0);
+            j2 += power / (kf + 3.0);
+            power *= -q;
+        }
+        (j0, j1, j2)
+    } else {
+        let logarithm = q.ln_1p();
+        (
+            logarithm / q,
+            (q - logarithm) / (q * q),
+            (q * q * 0.5 - q + logarithm) / (q * q * q),
+        )
+    };
+
+    let delta_p = p1 - p0;
+    let normalized = (p0 * p0 * j0 + 2.0 * p0 * delta_p * j1 + delta_p * delta_p * j2) / d0;
+    let result = scale * normalized;
+    if result.is_finite() && result >= 0.0 {
+        Ok(result)
+    } else {
+        Err("bilinear clipped integral overflowed or became negative".to_string())
+    }
+}
+
+// For a cell with corners [z00, z10, z01, z11], assume the height change
+// is the bilinear interpolant. Integrate max(z, 0) and max(-z, 0) over
+// the unit cell. The y integral is analytic; x is split at both edge-zero
+// crossings and each remaining rational integral is evaluated in closed form.
+fn integrate_bilinear_positive_negative(corners: [f64; 4]) -> Result<(f64, f64), String> {
+    if !corners.iter().all(|v| v.is_finite()) {
+        return Err("bilinear integration requires finite corner values".to_string());
+    }
+
+    if corners.iter().all(|v| *v >= 0.0) {
+        return Ok((corner_mean(corners), 0.0));
+    }
+    if corners.iter().all(|v| *v <= 0.0) {
+        return Ok((0.0, -corner_mean(corners)));
+    }
+
+    let top_start = corners[0];
+    let top_end = corners[1];
+    let bottom_start = corners[2];
+    let bottom_end = corners[3];
+
+    let mut breaks = vec![0.0, 1.0];
+    for (start, end) in [(top_start, top_end), (bottom_start, bottom_end)] {
+        let slope = end - start;
+        if !slope.is_finite() {
+            return Err("bilinear interpolation slope overflowed".to_string());
+        }
+        if slope != 0.0 {
+            let root = -start / slope;
+            if root > 0.0 && root < 1.0 {
+                breaks.push(root);
+            }
+        }
+    }
+    breaks.sort_by(f64::total_cmp);
+
+    let mut positive = 0.0;
+    let mut negative = 0.0;
+    for interval in breaks.windows(2) {
+        let x0 = interval[0];
+        let x1 = interval[1];
+        let width = x1 - x0;
+        if width <= 0.0 {
+            continue;
+        }
+
+        let top0 = linear_at(top_start, top_end, x0);
+        let top1 = linear_at(top_start, top_end, x1);
+        let bottom0 = linear_at(bottom_start, bottom_end, x0);
+        let bottom1 = linear_at(bottom_start, bottom_end, x1);
+        let midpoint = (x0 + x1) * 0.5;
+        let top_mid = linear_at(top_start, top_end, midpoint);
+        let bottom_mid = linear_at(bottom_start, bottom_end, midpoint);
+
+        if top_mid >= 0.0 && bottom_mid >= 0.0 {
+            positive += width * (top0 + bottom0 + top1 + bottom1) * 0.25;
+        } else if top_mid <= 0.0 && bottom_mid <= 0.0 {
+            negative += width * -(top0 + bottom0 + top1 + bottom1) * 0.25;
+        } else {
+            let (positive0, negative0, positive1, negative1) = if top_mid > 0.0 && bottom_mid < 0.0
+            {
+                (
+                    top0.max(0.0),
+                    (-bottom0).max(0.0),
+                    top1.max(0.0),
+                    (-bottom1).max(0.0),
+                )
+            } else if top_mid < 0.0 && bottom_mid > 0.0 {
+                (
+                    bottom0.max(0.0),
+                    (-top0).max(0.0),
+                    bottom1.max(0.0),
+                    (-top1).max(0.0),
+                )
+            } else {
+                return Err("could not classify bilinear zero-crossing interval".to_string());
+            };
+
+            let denominator0 = positive0 + negative0;
+            let denominator1 = positive1 + negative1;
+            positive += width
+                * 0.5
+                * integrate_linear_square_over_linear(
+                    positive0,
+                    positive1,
+                    denominator0,
+                    denominator1,
+                )?;
+            negative += width
+                * 0.5
+                * integrate_linear_square_over_linear(
+                    negative0,
+                    negative1,
+                    denominator0,
+                    denominator1,
+                )?;
+        }
+    }
+
+    if positive.is_finite() && negative.is_finite() && positive >= 0.0 && negative >= 0.0 {
+        Ok((positive, negative))
+    } else {
+        Err("bilinear positive/negative integrals are non-finite".to_string())
+    }
+}
+
+// A bilinear interpolant squared is biquadratic. Tensor-product 2x2
+// Gauss-Legendre quadrature therefore integrates its cell mean exactly.
+fn bilinear_mean_square(corners: [f64; 4]) -> Result<f64, String> {
+    let offset = 0.5 / 3.0_f64.sqrt();
+    let nodes = [0.5 - offset, 0.5 + offset];
+    let mut sum = 0.0;
+    for x in nodes {
+        for y in nodes {
+            let top = linear_at(corners[0], corners[1], x);
+            let bottom = linear_at(corners[2], corners[3], x);
+            let value = linear_at(top, bottom, y);
+            sum += value * value;
+        }
+    }
+    let mean_square = sum * 0.25;
+    if mean_square.is_finite() && mean_square >= 0.0 {
+        Ok(mean_square)
+    } else {
+        Err("bilinear RMS integration overflowed".to_string())
+    }
+}
+
 fn compare_grids(earlier: &LoadedScan, later: &LoadedScan) -> Result<PairMetrics, String> {
     ensure_same_grid_reference(&earlier.metadata, &later.metadata)?;
     let width = earlier.grid.width;
@@ -446,6 +681,9 @@ fn compare_grids(earlier: &LoadedScan, later: &LoadedScan) -> Result<PairMetrics
     let mut min_delta = f64::INFINITY;
     let mut max_delta = f64::NEG_INFINITY;
     let cell_area_mm2 = earlier.metadata.spacing_x_mm * earlier.metadata.spacing_y_mm;
+    if !cell_area_mm2.is_finite() || cell_area_mm2 <= 0.0 {
+        return Err("cell area must be finite and positive".to_string());
+    }
 
     for y in 0..(height - 1) {
         for x in 0..(width - 1) {
@@ -465,6 +703,12 @@ fn compare_grids(earlier: &LoadedScan, later: &LoadedScan) -> Result<PairMetrics
                     break;
                 }
                 let delta = b - a;
+                if !delta.is_finite() {
+                    return Err(
+                        "height difference overflowed while comparing finite scan samples"
+                            .to_string(),
+                    );
+                }
                 corners[corner] = delta;
             }
             if !complete {
@@ -472,11 +716,10 @@ fn compare_grids(earlier: &LoadedScan, later: &LoadedScan) -> Result<PairMetrics
             }
 
             valid_cells += 1;
-            let mean = corners.iter().sum::<f64>() / 4.0;
-            let mean_absolute = corners.iter().map(|v| v.abs()).sum::<f64>() / 4.0;
-            let mean_squared = corners.iter().map(|v| v * v).sum::<f64>() / 4.0;
-            let mean_deposit = corners.iter().map(|v| v.max(0.0)).sum::<f64>() / 4.0;
-            let mean_pickup = corners.iter().map(|v| (-v).max(0.0)).sum::<f64>() / 4.0;
+            let mean = corner_mean(corners);
+            let mean_squared = bilinear_mean_square(corners)?;
+            let (mean_deposit, mean_pickup) = integrate_bilinear_positive_negative(corners)?;
+            let mean_absolute = mean_deposit + mean_pickup;
 
             signed_integral_um_mm2 += mean * cell_area_mm2;
             absolute_integral_um_mm2 += mean_absolute * cell_area_mm2;
@@ -498,6 +741,20 @@ fn compare_grids(earlier: &LoadedScan, later: &LoadedScan) -> Result<PairMetrics
 
     let valid_area_mm2 = valid_cells as f64 * cell_area_mm2;
     let total_area_mm2 = total_cells as f64 * cell_area_mm2;
+    if ![
+        signed_integral_um_mm2,
+        absolute_integral_um_mm2,
+        squared_integral_um2_mm2,
+        deposit_integral_um_mm2,
+        pickup_integral_um_mm2,
+        valid_area_mm2,
+        total_area_mm2,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+    {
+        return Err("integrated area or volume overflowed".to_string());
+    }
     Ok(PairMetrics {
         from_delay_ms: earlier.metadata.delay_after_pen_up_ms,
         to_delay_ms: later.metadata.delay_after_pen_up_ms,
@@ -699,7 +956,8 @@ fn run(session_path: &str) -> Result<(), String> {
         "\nGrid bytes referenced: {total_grid_bytes}; elapsed analyzer time: {:.3} ms",
         started.elapsed().as_secs_f64() * 1_000.0
     );
-    println!("Integration: area-weighted four-corner (tensor-product trapezoidal) quadrature over complete valid cells.");
+    println!("Cell model: bilinear interpolation between the four measured corner heights.");
+    println!("Integration: signed mean exact for bilinear cells; RMS by exact tensor-product 2x2 Gauss-Legendre; absolute and clipped deposit/pickup by split, closed-form bilinear integration.");
     println!("RMS delta is an unfiltered raw-grid difference metric; it is not ISO Sq or another scale-limited texture parameter.");
     Ok(())
 }
@@ -725,8 +983,9 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_recovery_trial, compare_grids, ensure_same_grid_reference, load_grid,
-        resolve_session_artifact, sha256_bytes, Grid, LoadedScan, ScanMetadata,
+        analyze_recovery_trial, compare_grids, ensure_same_grid_reference,
+        integrate_linear_square_over_linear, load_grid, resolve_session_artifact, sha256_bytes,
+        Grid, LoadedScan, ScanMetadata,
     };
     use serde_json::{json, Value};
     use std::fs;
@@ -784,17 +1043,140 @@ mod tests {
     }
 
     #[test]
-    fn differential_map_separates_gross_deposit_pickup_from_net_zero() {
+    fn differential_map_integrates_signed_and_clipped_bilinear_volume() {
         let before = scan(vec![0.0, 0.0, 0.0, 0.0]);
         let after = scan(vec![10.0, -10.0, 10.0, -10.0]);
         let metrics = compare_grids(&before, &after).unwrap();
         assert_eq!(metrics.coverage_pct, 100.0);
         assert!((metrics.mean_signed_delta_um).abs() < 1e-12);
-        assert!((metrics.mean_absolute_delta_um - 10.0).abs() < 1e-12);
-        assert!((metrics.rms_delta_um - 10.0).abs() < 1e-12);
+        assert!((metrics.mean_absolute_delta_um - 5.0).abs() < 1e-12);
+        assert!((metrics.rms_delta_um - (100.0_f64 / 3.0).sqrt()).abs() < 1e-12);
         assert!((metrics.net_volume_delta_mm3).abs() < 1e-12);
-        assert!((metrics.gross_deposit_volume_mm3 - 0.005).abs() < 1e-12);
-        assert!((metrics.gross_pickup_volume_mm3 - 0.005).abs() < 1e-12);
+        assert!((metrics.gross_deposit_volume_mm3 - 0.0025).abs() < 1e-12);
+        assert!((metrics.gross_pickup_volume_mm3 - 0.0025).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bilinear_clipping_handles_one_axis_zero_crossing_analytically() {
+        let before = scan(vec![0.0; 4]);
+        let after = scan(vec![10.0, 10.0, -1.0, -1.0]);
+        let metrics = compare_grids(&before, &after).unwrap();
+        assert!((metrics.mean_signed_delta_um - 4.5).abs() < 1e-12);
+        assert!((metrics.mean_absolute_delta_um - 101.0 / 22.0).abs() < 1e-12);
+        assert!((metrics.rms_delta_um - (91.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert!((metrics.net_volume_delta_mm3 - 0.0045).abs() < 1e-12);
+        assert!((metrics.gross_deposit_volume_mm3 - (50.0 / 11_000.0)).abs() < 1e-12);
+        assert!((metrics.gross_pickup_volume_mm3 - (1.0 / 22_000.0)).abs() < 1e-12);
+    }
+
+    fn independent_simpson_bilinear_clipping_reference(corners: [f64; 4]) -> (f64, f64) {
+        // Independently integrate the positive/negative vertical cross-section
+        // with composite Simpson quadrature in x. This reference deliberately
+        // does not call the closed-form rational integrator under test.
+        const INTERVALS: usize = 4096;
+        let h = 1.0 / INTERVALS as f64;
+        let mut positive_sum = 0.0;
+        let mut negative_sum = 0.0;
+        for index in 0..=INTERVALS {
+            let x = index as f64 * h;
+            let top = super::linear_at(corners[0], corners[1], x);
+            let bottom = super::linear_at(corners[2], corners[3], x);
+            let (positive, negative) = if top >= 0.0 && bottom >= 0.0 {
+                ((top + bottom) * 0.5, 0.0)
+            } else if top <= 0.0 && bottom <= 0.0 {
+                (0.0, -(top + bottom) * 0.5)
+            } else if top > 0.0 && bottom < 0.0 {
+                let span = top - bottom;
+                (top * top / (2.0 * span), bottom * bottom / (2.0 * span))
+            } else if top < 0.0 && bottom > 0.0 {
+                let span = bottom - top;
+                (bottom * bottom / (2.0 * span), top * top / (2.0 * span))
+            } else {
+                unreachable!("zero endpoint belongs to one of the full-sign branches");
+            };
+            let weight = if index == 0 || index == INTERVALS {
+                1.0
+            } else if index % 2 == 0 {
+                2.0
+            } else {
+                4.0
+            };
+            positive_sum += weight * positive;
+            negative_sum += weight * negative;
+        }
+        let scale = h / 3.0;
+        (positive_sum * scale, negative_sum * scale)
+    }
+
+    #[test]
+    fn closed_form_bilinear_clipping_matches_independent_simpson_reference() {
+        for index in 0..40 {
+            let mut state = index as i64 + 17;
+            let mut corners = [0.0; 4];
+            for corner in &mut corners {
+                state = (state * 109 + 89) % 997;
+                *corner = (state as f64 - 498.0) * 0.25;
+            }
+            let actual = super::integrate_bilinear_positive_negative(corners).unwrap();
+            let reference = independent_simpson_bilinear_clipping_reference(corners);
+            assert!(
+                (actual.0 - reference.0).abs() < 2.0e-7,
+                "positive integral mismatch for {corners:?}: actual={}, reference={}",
+                actual.0,
+                reference.0
+            );
+            assert!(
+                (actual.1 - reference.1).abs() < 2.0e-7,
+                "negative integral mismatch for {corners:?}: actual={}, reference={}",
+                actual.1,
+                reference.1
+            );
+        }
+    }
+
+    #[test]
+    fn bilinear_integrator_preserves_signed_volume_across_deterministic_corner_cases() {
+        for index in 0..256 {
+            let mut value = index as i64 + 1;
+            let mut corners = [0.0; 4];
+            for corner in &mut corners {
+                value = (value * 73 + 19) % 211;
+                *corner = value as f64 - 105.0;
+            }
+            let (deposit, pickup) = super::integrate_bilinear_positive_negative(corners).unwrap();
+            let signed_mean = super::corner_mean(corners);
+            let absolute_mean = deposit + pickup;
+            assert!((deposit - pickup - signed_mean).abs() < 1e-9);
+            assert!(absolute_mean + 1e-12 >= signed_mean.abs());
+            assert!(deposit >= 0.0 && pickup >= 0.0);
+        }
+    }
+
+    #[test]
+    fn bilinear_ratio_integrator_handles_small_slopes_and_shared_zero_endpoints() {
+        let d0 = 4.0;
+        let d1 = 4.0 + 1.0e-12;
+        let actual = integrate_linear_square_over_linear(2.0, 2.0, d0, d1).unwrap();
+        let expected = 4.0 * (d1 / d0).ln() / (d1 - d0);
+        assert!((actual - expected).abs() < 1e-12);
+
+        let starts_at_zero = integrate_linear_square_over_linear(0.0, 2.0, 0.0, 4.0).unwrap();
+        assert!((starts_at_zero - 0.5).abs() < 1e-12);
+
+        let ends_at_zero = integrate_linear_square_over_linear(2.0, 0.0, 4.0, 0.0).unwrap();
+        assert!((ends_at_zero - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bilinear_saddle_integrals_are_not_corner_averages() {
+        let before = scan(vec![0.0; 4]);
+        let after = scan(vec![1.0, -1.0, -1.0, 1.0]);
+        let metrics = compare_grids(&before, &after).unwrap();
+        assert!(metrics.mean_signed_delta_um.abs() < 1e-12);
+        assert!((metrics.mean_absolute_delta_um - 0.25).abs() < 1e-12);
+        assert!((metrics.rms_delta_um - (1.0_f64 / 9.0).sqrt()).abs() < 1e-12);
+        assert!((metrics.gross_deposit_volume_mm3 - 0.000125).abs() < 1e-12);
+        assert!((metrics.gross_pickup_volume_mm3 - 0.000125).abs() < 1e-12);
     }
 
     #[test]

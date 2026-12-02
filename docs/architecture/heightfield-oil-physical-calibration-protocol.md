@@ -216,7 +216,11 @@ The first normalized exchange format is aladyn-height-grid-csv-v1:
 
 Version 1 supports only a fixture-locked setup. It does not estimate transforms, run ICP, re-register on changing paint, resample different grids, interpolate NA holes, or apply leveling/filtering. The same fixture, orientation and height datum must be preserved for every time point. registration_uncertainty_xy_um is exposed per scan but is not propagated into volume uncertainty.
 
-For each scan pair, the analyzer integrates the later-minus-earlier height field over cells whose four corner samples are valid in both scans. It reports valid-area coverage, signed/absolute/RMS height change, maximum node deposition and pickup, net volume change, gross positive volume and gross negative volume. The four-corner area integral is a tensor-product trapezoidal approximation over the regular grid. Incomplete cells are excluded; no interpolation occurs. Each later scan is compared with both the preceding scan and the first scan, keeping local change separate from cumulative change.
+For each scan pair, the analyzer integrates the later-minus-earlier height field over cells whose four corner samples are valid in both scans. The declared within-cell model is bilinear interpolation of those four measured corner heights; this is a numerical surface assumption, not a claim that the physical film between samples is known exactly. No cell is formed across an NA sample.
+
+The cell integrals use methods appropriate to each metric: the signed mean is the exact area mean of the bilinear interpolant; mean-square height (and therefore RMS) is integrated by tensor-product 2x2 Gauss-Legendre quadrature, exact for the square of a bilinear function; and absolute height, positive deposition and negative pickup are integrated by splitting at zero crossings and evaluating the resulting clipped bilinear integrals in closed form. These absolute/gross metrics are not calculated by clipping or taking absolute values at the four corners and then averaging them. This distinction matters for cells where the interpolated surface changes sign between samples. Maximum node deposition/pickup remain sampled-node extrema, not a continuous-surface extremum estimate.
+
+The report includes valid-area coverage, signed/absolute/RMS height change, maximum node deposition and pickup, net volume change, gross positive volume and gross negative volume. Incomplete cells are excluded; no hidden interpolation or hole filling occurs. Each later scan is compared with both the preceding scan and the first scan, keeping local change separate from cumulative change.
 
 The raw-grid RMS difference is not ISO Sq. ISO 25178-2 defines areal surface texture parameters on a scale-limited surface, and ISO 16610-61 describes Gaussian areal filtering to separate spatial wavelength components. Until a filtering/nesting-index procedure and instrument bandwidth are selected, this analyzer reports raw map differences only; it does not claim standardized texture parameters or roughness compliance.
 
@@ -245,6 +249,25 @@ Each grid size below used two scans, two warm-up executions and five measured ex
 These are warm-cache medians after two warm-up executions, not cold-cache guarantees. On the final 2048 × 2048 run, the two warm-ups measured 280.887 ms and 285.114 ms before the five measured executions.
 
 This is an initial implementation benchmark on one workstation, not a cross-device guarantee. It does not measure the instrument's native-file export/conversion cost, height-sensor acquisition, or peak process memory. Rebenchmark with representative instrument scans and target hardware before using these figures as product performance claims.
+
+The table above is the pre-bilinear-integral baseline. Its four-corner trapezoidal metrics are superseded by the bilinear integration method described above, so the figures are retained only as historical context and are not a same-workload comparison with the post-correction runs below.
+
+### Post-correction bilinear integration benchmark
+
+The corrected release executable was measured on the same workstation and release profile. Each case contains two synthetic scans at the stated resolution, two warm-up executions and five measured executions. The internal analyzer timer includes session parsing, SHA-256 verification, grid file I/O and parsing, pairwise comparison, cell integration and report output; it excludes OS process startup. Grid and source files are synthetic, not profiler captures.
+
+Two data distributions were measured:
+- **Uniform positive change:** baseline is zero and the later scan is +1 um at every node. All valid cells use the same-sign fast path.
+- **Checkerboard sign-change stress:** the later scan alternates +1 and -1 um at adjacent nodes. Nearly every cell is a bilinear saddle and requires clipped positive/negative integration. This is a deliberately adversarial workload, not a representative model of a physical oil film.
+
+| Grid per scan | Uniform two-grid bytes | Uniform median | Checkerboard two-grid bytes | Checkerboard median |
+|---:|---:|---:|---:|---:|
+| 256 x 256 | 262,196 | 4.998 ms | 294,964 | 14.173 ms |
+| 512 x 512 | 1,048,628 | 15.268 ms | 1,179,700 | 51.026 ms |
+| 1024 x 1024 | 4,194,356 | 54.749 ms | 4,718,644 | 197.500 ms |
+| 2048 x 2048 | 16,777,268 | 207.814 ms | 18,874,420 | 793.697 ms |
+
+The 40 deterministic corner fixtures for the closed-form clipping integrator were also compared with an independent composite-Simpson integration of the vertical cross-section over x (4,096 intervals per fixture); both positive and negative integrals met an absolute difference tolerance of 2e-7 um per unit cell. The checkerboard case demonstrates the measured cost of frequent sign changes for the current closed-form clipping path. It remains below 0.76 s at 2048 x 2048 on this workstation, but this is not a cross-device guarantee. No peak process memory or sensor acquisition time was measured. A physical instrument's scan pitch, missing-point distribution and noise may produce a different workload; rebenchmark with native captures when available.
 
 ## Initial staged experiment matrix
 
