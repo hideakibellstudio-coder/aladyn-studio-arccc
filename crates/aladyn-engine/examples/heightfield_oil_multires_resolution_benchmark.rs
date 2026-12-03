@@ -825,6 +825,12 @@ fn run() {
             .expect("bundle gradient blend holdout matrix failed");
         return;
     }
+    if std::env::args().any(|argument| argument == "--bundle-gradient-motion-cadence-holdout-only")
+    {
+        run_bundle_gradient_motion_cadence_holdout_matrix(&presets)
+            .expect("bundle gradient motion/cadence holdout matrix failed");
+        return;
+    }
     if std::env::args().any(|argument| argument == "--bundle-gradient-blend-cost-only") {
         run_bundle_gradient_blend_cost_matrix(&presets)
             .expect("bundle gradient blend cost matrix failed");
@@ -1457,6 +1463,9 @@ fn run_curved_variable_input_matrix(presets: &BrushPresetEngine) {
 enum StressCurve {
     TightCompoundInflections,
     FigureEightCrossing,
+    RoundedZigzag,
+    InwardSpiral,
+    MultiLoopCrossing,
 }
 
 fn stress_path_point(t: f64, shift_x: f64, shift_y: f64, curve: StressCurve) -> (f64, f64) {
@@ -1470,6 +1479,25 @@ fn stress_path_point(t: f64, shift_x: f64, shift_y: f64, curve: StressCurve) -> 
             256.0 + 132.0 * (tau * t).sin() + shift_x,
             256.0 + 105.0 * (tau * 2.0 * t).sin() + shift_y,
         ),
+        StressCurve::RoundedZigzag => (
+            80.0 + 352.0 * t + shift_x,
+            256.0 + 58.0 * (tau * 2.0 * t).sin() + 14.0 * (tau * 5.0 * t).sin() + shift_y,
+        ),
+        StressCurve::InwardSpiral => {
+            let angle = tau * 1.5 * t + std::f64::consts::FRAC_PI_4;
+            let radius = 128.0 - 94.0 * t;
+            (
+                256.0 + radius * angle.cos() + shift_x,
+                256.0 + radius * angle.sin() + shift_y,
+            )
+        }
+        StressCurve::MultiLoopCrossing => {
+            let angle = tau * t;
+            (
+                256.0 + 112.0 * angle.sin() + 24.0 * (3.0 * angle).sin() + shift_x,
+                256.0 + 82.0 * (2.0 * angle).sin() + 20.0 * (3.0 * angle).cos() + shift_y,
+            )
+        }
     }
 }
 
@@ -4033,6 +4061,8 @@ enum BundlePressureProfile {
     SteadyLow,
     CompoundPulse,
     SteadyHigh,
+    RampUpPlateauRelease,
+    TriplePulse,
 }
 
 impl BundlePressureProfile {
@@ -4041,6 +4071,8 @@ impl BundlePressureProfile {
             Self::SteadyLow => "steady_low_030",
             Self::CompoundPulse => "compound_pulse_028_095",
             Self::SteadyHigh => "steady_high_095",
+            Self::RampUpPlateauRelease => "ramp_plateau_release_028_095",
+            Self::TriplePulse => "triple_pulse_028_095",
         }
     }
 
@@ -4049,13 +4081,21 @@ impl BundlePressureProfile {
             Self::SteadyLow => 0.30,
             Self::CompoundPulse => stress_pressure(t),
             Self::SteadyHigh => 0.95,
+            Self::RampUpPlateauRelease => {
+                let rise_t = (t / 0.30).clamp(0.0, 1.0);
+                let rise = rise_t * rise_t * (3.0 - 2.0 * rise_t);
+                let release_t = ((t - 0.72) / 0.28).clamp(0.0, 1.0);
+                let release = 1.0 - release_t * release_t * (3.0 - 2.0 * release_t);
+                0.28 + 0.67 * rise * release
+            }
+            Self::TriplePulse => 0.28 + 0.67 * (3.0 * std::f64::consts::PI * t).sin().powi(2),
         }
     }
 
     fn minimum(self) -> f64 {
         match self {
             Self::SteadyLow => 0.30,
-            Self::CompoundPulse => 0.28,
+            Self::CompoundPulse | Self::RampUpPlateauRelease | Self::TriplePulse => 0.28,
             Self::SteadyHigh => 0.95,
         }
     }
@@ -8016,6 +8056,231 @@ fn run_bundle_gradient_blend_holdout_matrix(presets: &BrushPresetEngine) -> std:
     writer.flush()?;
     println!(
         "  completed held-out strokes={stroke_count}; rows={row_count}; elapsed={:.2}s; CSV={}",
+        started.elapsed().as_secs_f64(),
+        output_path.display()
+    );
+    Ok(())
+}
+
+fn run_bundle_gradient_motion_cadence_holdout_matrix(
+    presets: &BrushPresetEngine,
+) -> std::io::Result<()> {
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_gradient_motion_cadence_holdout.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "material_case,brush_size_px,curve,pressure_profile,pose_spacing_ratio,poses,path_length_px,min_pressure,max_pressure,min_radius_px,max_radius_px,height_variant,method,active_pixels,mean_sobel_weight,candidate_height_mae_vs_engine,candidate_height_max_vs_engine,candidate_height_support_mismatch,control_height_mae_vs_engine,control_height_max_vs_engine,control_height_support_mismatch,production_rgb_changed_pixels,production_rgb_max_channel_error,rgb_mae_vs_engine,rgb_max_channel_error,rgb_mae_vs_central,normal_mean_delta_vs_central_deg,normal_max_delta_vs_central_deg,shade_mae_vs_central,neighbor_mean_angle_deg,neighbor_p95_angle_deg,neighbor_max_angle_deg"
+    )?;
+
+    let base = BundleResearchMaterialConfig::baseline();
+    let mut rough_bristle = base;
+    rough_bristle.tip_shape_id = "rough-bristle";
+    let scenarios = [("baseline_round", base), ("rough_bristle", rough_bristle)];
+    let trajectories = [
+        (
+            18.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+        ),
+        (24.0, StressCurve::FigureEightCrossing, "figure_eight"),
+        (36.0, StressCurve::RoundedZigzag, "rounded_zigzag"),
+        (48.0, StressCurve::InwardSpiral, "inward_spiral"),
+        (72.0, StressCurve::MultiLoopCrossing, "multi_loop_crossing"),
+    ];
+    let pressures = [
+        BundlePressureProfile::SteadyLow,
+        BundlePressureProfile::CompoundPulse,
+        BundlePressureProfile::RampUpPlateauRelease,
+        BundlePressureProfile::TriplePulse,
+    ];
+    // Native preset spacing ratios: no post-render resampling is involved.
+    let spacing_ratios = [0.04, 0.08, 0.14];
+    let base_grid = make_prepainted_base();
+    let specular = bundle_gradient_specular(presets);
+    let started = Instant::now();
+    let mut strokes = 0usize;
+    let mut rows = 0usize;
+
+    println!("HELD-OUT MOTION / PRESSURE / POSE-CADENCE MATRIX");
+    println!("  2 materials x 5 trajectories x 4 pressure profiles x 3 spacing ratios x 2 fields x 4 pipelines");
+    for (material_label, material) in scenarios {
+        let methods = [
+            ("central", BundleGradientBlendMode::Fixed(0.0)),
+            (
+                "adaptive_2_8deg",
+                BundleGradientBlendMode::Adaptive {
+                    low_angle_deg: 2.0,
+                    high_angle_deg: 8.0,
+                },
+            ),
+            ("sobel", BundleGradientBlendMode::Fixed(1.0)),
+            (
+                "tip_gated_adaptive_2_8deg",
+                if material.tip_shape_id == "rough-bristle" {
+                    BundleGradientBlendMode::Adaptive {
+                        low_angle_deg: 2.0,
+                        high_angle_deg: 8.0,
+                    }
+                } else {
+                    BundleGradientBlendMode::Fixed(0.0)
+                },
+            ),
+        ];
+        for (brush_size, curve, curve_label) in trajectories {
+            for pressure in pressures {
+                for spacing in spacing_ratios {
+                    let case = render_bundle_fullstroke_case_with_config(
+                        presets, brush_size, curve, pressure, spacing, material,
+                    );
+                    assert!(
+                        case.min_pressure + 1e-6 >= pressure.minimum(),
+                        "pressure floor failed: {material_label}/{curve_label}/{}",
+                        pressure.label()
+                    );
+                    assert!(
+                        case.max_pressure <= 0.95 + 1e-6,
+                        "pressure ceiling failed: {material_label}/{curve_label}/{}",
+                        pressure.label()
+                    );
+                    assert!(case.pose_count > 2, "stroke must contain multiple poses");
+                    let control = bundle_map_metrics(&case.baseline, &case.candidates[0].height);
+                    assert!(
+                        control.mae <= 0.00002
+                            && control.max_abs <= 0.001
+                            && control.support_mismatch == 0,
+                        "height control failed: {material_label}/{curve_label}/{}",
+                        pressure.label()
+                    );
+                    let changed = case
+                        .baseline_image
+                        .iter()
+                        .zip(&case.candidate_images[0])
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(
+                        changed,
+                        0,
+                        "production RGB control failed: {material_label}/{curve_label}/{}",
+                        pressure.label()
+                    );
+                    strokes += 1;
+
+                    for (height_index, height_label) in [(1usize, "rounded"), (3usize, "crossfade")]
+                    {
+                        let source = &case.candidates[height_index];
+                        let (cx, cy) = bundle_gradient_fields(
+                            &source.height,
+                            CANVAS,
+                            CANVAS,
+                            1.0,
+                            BundleGradientEstimator::Central,
+                        );
+                        let (sx, sy) = bundle_gradient_fields(
+                            &source.height,
+                            CANVAS,
+                            CANVAS,
+                            1.0,
+                            BundleGradientEstimator::Sobel3,
+                        );
+                        let mut central = source.clone();
+                        let _ = apply_bundle_gradient_blend(
+                            &mut central,
+                            &cx,
+                            &cy,
+                            &sx,
+                            &sy,
+                            BundleGradientBlendMode::Fixed(0.0),
+                            specular,
+                        );
+                        let central_image = render_bundle_surface_image(&central, &base_grid);
+
+                        for (method, mode) in methods {
+                            let mut candidate = source.clone();
+                            let stats = apply_bundle_gradient_blend(
+                                &mut candidate,
+                                &cx,
+                                &cy,
+                                &sx,
+                                &sy,
+                                mode,
+                                specular,
+                            );
+                            if method == "central"
+                                || (method == "tip_gated_adaptive_2_8deg"
+                                    && material.tip_shape_id != "rough-bristle")
+                            {
+                                assert_eq!(candidate.normal_x, central.normal_x);
+                                assert_eq!(candidate.normal_y, central.normal_y);
+                                assert_eq!(candidate.shade, central.shade);
+                            }
+                            if method == "adaptive_2_8deg"
+                                || (method == "tip_gated_adaptive_2_8deg"
+                                    && material.tip_shape_id == "rough-bristle")
+                            {
+                                let error = verify_fused_blend_equivalence(source, mode, specular);
+                                assert!(error <= 1e-6, "fused adaptive mismatch: {error}");
+                            }
+                            let image = render_bundle_surface_image(&candidate, &base_grid);
+                            let metrics = bundle_render_metrics(
+                                &case.baseline_image,
+                                &case.baseline,
+                                &image,
+                                &central_image,
+                                &candidate,
+                                &central,
+                            );
+                            let height = bundle_map_metrics(&case.baseline, &candidate.height);
+                            let roughness = bundle_normal_roughness(&candidate);
+                            writeln!(
+                                writer,
+                                "{material_label},{brush_size:.2},{curve_label},{},{spacing:.3},{},{:.6},{:.6},{:.6},{:.6},{:.6},{height_label},{method},{},{:.6},{:.9},{:.9},{},{:.9},{:.9},{},{},{},{:.6},{},{:.6},{:.6},{:.6},{:.9},{:.6},{:.6},{:.6}",
+                                pressure.label(),
+                                case.pose_count,
+                                case.path_length,
+                                case.min_pressure,
+                                case.max_pressure,
+                                case.min_radius,
+                                case.max_radius,
+                                stats.active_pixels,
+                                stats.mean_sobel_weight,
+                                height.mae,
+                                height.max_abs,
+                                height.support_mismatch,
+                                control.mae,
+                                control.max_abs,
+                                control.support_mismatch,
+                                changed,
+                                0,
+                                metrics.mae_rgb,
+                                metrics.max_channel_error,
+                                metrics.mae_rgb_vs_rounded_final_field,
+                                metrics.normal_mean_angle_deg,
+                                metrics.normal_max_angle_deg,
+                                metrics.shade_mae,
+                                roughness.mean_angle_deg,
+                                roughness.p95_angle_deg,
+                                roughness.max_angle_deg
+                            )?;
+                            rows += 1;
+                        }
+                    }
+                    if strokes % 12 == 0 {
+                        println!(
+                            "  progress: strokes={strokes}, rows={rows}; latest={material_label}/{curve_label}/{}/{spacing:.2}",
+                            pressure.label()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    writer.flush()?;
+    println!(
+        "  completed strokes={strokes}; rows={rows}; elapsed={:.2}s; CSV={}",
         started.elapsed().as_secs_f64(),
         output_path.display()
     );

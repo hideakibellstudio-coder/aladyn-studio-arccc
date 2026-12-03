@@ -1176,7 +1176,7 @@ O adaptativo geral tambem foi consistente nos sete grupos de rough-bristle, mas 
 
 O holdout reforca a hipotese de que o beneficio observado esta ligado ao formato rough-bristle, e nao a todos os strokes de oleo. Contudo, continua limitado a um conjunto definido de curvas, tamanhos e envelopes de pressao. O teste de roundness, textura e depletion ampliou as interacoes, mas nao cobre todas as combinacoes possiveis nem a variabilidade de entrada de uma sessao real de pintura.
 
-**Decisao: manter tip-gated como candidato de pesquisa, sem integracao no renderer de producao.** O fato de nao ter perdas neste holdout nao constitui garantia universal; trata-se de 52 strokes sinteticos completos, em quatro familias de trajeto/pressao. O proximo gate deve incluir mais formas de trajetoria, pressoes intermediarias, diferentes espacamentos de dab e comparacao visual com artistas antes de promover a especializacao.
+**Decisao: manter tip-gated como candidato de pesquisa, sem integracao no renderer de producao.** O fato de nao ter perdas neste holdout nao constitui garantia universal; trata-se de 52 strokes sinteticos completos, em quatro familias de trajeto/pressao. A ampliacao sintetica de trajetorias, perfis de pressao e espacamentos esta registrada na Secao 3.22. Ainda falta comparacao visual cega com artistas e validacao em uma sessao de pintura completa antes de promover a especializacao.
 
 Arquivo local ignorado pelo Git:
 - oil_bristle_gradient_blend_holdout.csv: 416 linhas, 52 strokes completos, 13 configuracoes e quatro pipelines;
@@ -1225,7 +1225,7 @@ A media geral depende da proporcao real de strokes rough-bristle; ela nao e uma 
 
 Os tempos referem-se a esta maquina, build Release, campos 512 x 512, suporte ativo e apenas o calculo/aplicacao de gradientes em normais/shading. Nao incluem rasterizacao do stroke, composicao RGB completa, GPU, UI ou ciclo de vida do documento. O scratch de 2 MiB cobre apenas os dois planos temporarios de gradiente, nao a memoria total da superficie, do ledger ou do documento.
 
-Proxima prova antes de qualquer integracao: aumentar a diversidade de trajetorias, pressao e cadencia de entrada; recolher comparacoes visuais cegas com strokes feitos por artistas; medir o impacto numa sessao de pintura completa e em diferentes tamanhos/resolucoes. A decisao final deve manter um caminho de compatibilidade e ser revogavel por material/ponta.
+A ampliacao sintetica de trajetorias, pressao e cadencia foi executada na Secao 3.22. A proxima prova antes de qualquer integracao e recolher strokes reais de artistas, fazer comparacoes visuais cegas e medir o impacto numa sessao de pintura completa e em diferentes tamanhos/resolucoes. A decisao final deve manter um caminho de compatibilidade e ser revogavel por material/ponta.
 
 Arquivos locais ignorados pelo Git:
 - oil_bristle_gradient_blend_cost.csv: matriz mais recente, 216 linhas;
@@ -1236,6 +1236,75 @@ Arquivos locais ignorados pelo Git:
 
 Nenhuma alteracao foi aplicada ao kernel de producao, aos presets padrao ou ao formato do documento.
 
+
+### 3.22 Holdout ampliado: geometria, pressao e cadencia de entrada
+
+A matriz anterior concentrava-se em duas familias de trajetoria e poucas combinacoes de pressao. Esta etapa amplia o conjunto sintetico para verificar se a especializacao tip-gated continua consistente quando a geometria, a curva de pressao e a densidade de poses variam de forma independente.
+
+Comando:
+
+~~~powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-gradient-motion-cadence-holdout-only
+~~~
+
+#### Desenho experimental
+
+Foram renderizados **120 strokes completos**: dois materiais x cinco trajetorias x quatro perfis de pressao x tres razoes de espacamento. Cada stroke gerou dois campos finais (rounded e crossfade) e quatro pipelines (central, adaptativo 2-8 graus geral, Sobel integral e tip-gated adaptativo 2-8 graus), totalizando **960 linhas** e 240 comparacoes campo/metodo pareadas.
+
+| Tamanho | Trajetoria sintetica |
+|---:|---|
+| 18 px | tight compound, com inflexoes compostas |
+| 24 px | figura-oito com cruzamento |
+| 36 px | zigue-zague arredondado com oscilacao secundaria |
+| 48 px | espiral de raio decrescente |
+| 72 px | Lissajous multi-loop com cruzamentos |
+
+Os perfis de pressao foram: steady low (0.30), compound pulse (0.28-0.95), ramp-up/plateau/release (0.28-0.95) e triple pulse (0.28-0.95). As razoes spacing_ratio do preset foram 0.04, 0.08 e 0.14. Esses valores alteram a geracao real de poses no BrushEngine; nao sao reamostragem posterior de um stroke ja rasterizado.
+
+Os materiais foram limitados deliberadamente ao controle redondo e a ponta rough-bristle. Isso isola a pergunta principal desta etapa: a regra deve ativar a adaptacao somente onde a evidencia anterior identificou beneficio e permanecer exatamente neutra fora desse envelope?
+
+#### Controles e fidelidade
+
+Em todas as 960 linhas:
+- o controle de altura do renderer de producao teve MAE **0**, erro maximo **0** e divergencia de suporte **0**;
+- a imagem RGB de producao teve **zero pixels alterados** e erro maximo de canal **0**;
+- a equivalencia entre o caminho adaptativo fundido e o calculo em dois passes permaneceu abaixo de 1e-6;
+- o candidato tip-gated no material redondo produziu os mesmos planos de normal e shade do central.
+
+O erro entre os campos finais de pesquisa e o renderer atual continua sendo medido separadamente. Ele nao e um erro do controle de producao, nem representa altura fisica.
+
+#### Resultado pareado por stroke
+
+Para evitar contar os dois campos finais como strokes independentes, cada resultado abaixo agrega rounded e crossfade dentro de cada stroke. Assim, cada material tem 60 unidades pareadas independentes.
+
+| Material / pipeline vs central | Melhores / piores / empates | Delta medio de RGB MAE |
+|---|---:|---:|
+| Redondo, adaptativo 2-8 geral | 42 / 18 / 0 | +0.019061 |
+| Redondo, Sobel integral | 0 / 60 / 0 | +0.342264 |
+| Redondo, tip-gated | 0 / 0 / 60 | 0.000000 |
+| Rough-bristle, adaptativo 2-8 | **60 / 0 / 0** | **-0.570368** |
+| Rough-bristle, Sobel integral | **60 / 0 / 0** | **-0.756770** |
+| Rough-bristle, tip-gated | **60 / 0 / 0** | **-0.570368** |
+
+Nos 60 strokes rough-bristle, o adaptativo tip-gated melhorou ambos os campos finais em todos os strokes: **120/120 pares de campo**. A mesma consistencia apareceu nas cinco geometrias (12/12 strokes por geometria), nos quatro perfis de pressao (15/15 por perfil) e nas tres razoes de espacamento (20/20 por razao). No material redondo, os 60 strokes permaneceram exatamente iguais ao central.
+
+A leitura agregada de RGB MAE no rough-bristle foi 2.423283 com central, 1.852915 com adaptativo e 1.666513 com Sobel. O Sobel integral, portanto, ficou mais proximo da imagem produzida pelo renderer atual nesta metrica; porem, tambem suavizou mais a variacao angular local. A media do angulo entre normais vizinhas foi 8.653615 graus com central, 5.859605 com adaptativo e 4.536298 com Sobel. A mudanca media de shade contra central foi 0.014730 no adaptativo e 0.028035 no Sobel.
+
+Isso registra um trade-off: Sobel integral altera mais fortemente o relevo e melhora mais a compatibilidade RGB do rough-bristle; o adaptativo 2-8 preserva uma parte maior da variacao local. Nenhuma dessas duas propriedades prova, por si so, que o resultado seja visualmente preferivel ou fisicamente mais fiel.
+
+#### Interpretacao, limites e decisao
+
+**A evidencia sintetica para manter o gate por ponta foi ampliada e ficou consistente nos cinco desenhos de trajetoria, quatro perfis de pressao e tres cadencias testadas.** O tip-gated nao altera o caminho redondo e ativa a adaptacao somente para rough-bristle neste harness.
+
+**Nenhum pipeline foi promovido para producao.** O comparador RGB mede compatibilidade com o renderer atual, nao verdade fisica nem preferencia artistica. As curvas de movimento e pressao sao deterministicas e sinteticas; nao representam a distribuicao de gestos, oscilacoes, latencia, jitter ou eventos perdidos de uma mesa digitalizadora real. A prova tambem nao inclui avaliacao cega, sessao completa de pintura, GPU, compositor final ou ciclo de vida do documento.
+
+O proximo gate passa a ser a captura de entradas reais de artistas sem alterar o rasterizador: preservar amostras originais de coordenada, timestamp, pressao e inclinacao; registrar dispositivo, transformacao de viewport, preset e parametros resolvidos; exportar a sequencia sem suavizacao ou reamostragem oculta; e associar cada captura a uma comparacao visual cega com identificadores de pipeline randomizados. A captura deve separar os eventos recebidos do dispositivo das poses/dabs derivadas pelo BrushEngine, para permitir auditar onde a amostragem foi alterada.
+
+Artefatos desta etapa:
+- CSV local ignorado pelo Git, oil_bristle_gradient_motion_cadence_holdout.csv: 960 linhas, 120 strokes completos, dois materiais, cinco trajetorias, quatro pressoes, tres espacamentos e quatro pipelines.
+- Analisador versionado, crates/aladyn-engine/examples/analyze_heightfield_oil_motion_cadence.py: validacao de pareamento, controles, neutralidade do gate e agregacao por stroke.
+
+Nenhum codigo de producao, preset padrao ou formato do documento foi alterado nesta etapa.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -1520,7 +1589,8 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
-- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material, blend central/Sobel, holdout tip-gated e custo dos pipelines, sempre em coverage normalizado.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material, blend central/Sobel, holdout tip-gated, matriz ampliada de movimento/pressao/cadencia e custo dos pipelines, sempre em coverage normalizado.
+- **analyze_heightfield_oil_motion_cadence.py** - agregacao reproduzivel do holdout de trajetoria, pressao e espacamento, com asserts de integridade e dos limites do tip-gate.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
