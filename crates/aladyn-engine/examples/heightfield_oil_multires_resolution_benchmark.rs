@@ -818,6 +818,11 @@ fn run() {
     validate_f16();
     let presets = BrushPresetEngine::new();
 
+    if std::env::args().any(|argument| argument == "--bundle-fullstroke-shading-candidates-only") {
+        run_bundle_fullstroke_shading_candidates(&presets)
+            .expect("full-stroke shading candidate matrix failed");
+        return;
+    }
     if std::env::args().any(|argument| argument == "--bundle-fullstroke-candidates-only") {
         run_bundle_fullstroke_candidates(&presets)
             .expect("full-stroke bundle candidate matrix failed");
@@ -3602,13 +3607,12 @@ fn run_bundle_quantization_profile(presets: &BrushPresetEngine) -> std::io::Resu
     Ok(())
 }
 
-fn research_bristle_relief(
+fn research_bristle_profile_terms(
     across_norm: f64,
     stroke_distance_px: f64,
     bundle_count: f64,
     viscosity: f64,
-    grooves: f64,
-) -> f64 {
+) -> (f64, f64) {
     let filament_coordinate = across_norm.clamp(-1.0, 1.0) * bundle_count;
     let distance = research_stable_subpixel(stroke_distance_px.max(0.0));
     let long_wave = (distance * 0.115 + filament_coordinate * 2.365).sin();
@@ -3618,7 +3622,74 @@ fn research_bristle_relief(
         long_wave * (0.12 + (1.0 - viscosity) * 0.12) + fine_wave * 0.045 + cross_wave * 0.025;
     let phase = across_norm * bundle_count * std::f64::consts::PI + phase_offset;
     let amplitude = (0.88 + long_wave * 0.045 + fine_wave * 0.025).clamp(0.78, 0.98);
+    (phase, amplitude)
+}
+
+fn research_bristle_relief(
+    across_norm: f64,
+    stroke_distance_px: f64,
+    bundle_count: f64,
+    viscosity: f64,
+    grooves: f64,
+) -> f64 {
+    let (phase, amplitude) =
+        research_bristle_profile_terms(across_norm, stroke_distance_px, bundle_count, viscosity);
     phase.sin() * grooves * (0.55 + 0.45 * viscosity) * amplitude * 0.40
+}
+
+fn research_bristle_relief_and_derivative(
+    across_norm: f64,
+    stroke_distance_px: f64,
+    bundle_count: f64,
+    viscosity: f64,
+    grooves: f64,
+) -> (f64, f64) {
+    let lane_scale = if across_norm.abs() < 1.0 {
+        bundle_count
+    } else {
+        0.0
+    };
+    let filament_coordinate = across_norm.clamp(-1.0, 1.0) * bundle_count;
+    let distance = research_stable_subpixel(stroke_distance_px.max(0.0));
+    let long_phase = distance * 0.115 + filament_coordinate * 2.365;
+    let fine_phase = distance * 0.043 + filament_coordinate * 1.0585 + 0.7;
+    let cross_phase = distance * 0.019 + filament_coordinate * 3.9565;
+    let long_wave = long_phase.sin();
+    let fine_wave = fine_phase.sin();
+    let cross_wave = cross_phase.sin();
+    let long_derivative = long_phase.cos() * lane_scale * 2.365;
+    let fine_derivative = fine_phase.cos() * lane_scale * 1.0585;
+    let cross_derivative = cross_phase.cos() * lane_scale * 3.9565;
+    let offset_gain = 0.12 + (1.0 - viscosity) * 0.12;
+    let phase_offset = long_wave * offset_gain + fine_wave * 0.045 + cross_wave * 0.025;
+    let phase = across_norm * bundle_count * std::f64::consts::PI + phase_offset;
+    let phase_derivative = lane_scale * std::f64::consts::PI
+        + long_derivative * offset_gain
+        + fine_derivative * 0.045
+        + cross_derivative * 0.025;
+    let raw_amplitude = 0.88 + long_wave * 0.045 + fine_wave * 0.025;
+    let amplitude = raw_amplitude.clamp(0.78, 0.98);
+    let amplitude_derivative = if raw_amplitude > 0.78 && raw_amplitude < 0.98 {
+        long_derivative * 0.045 + fine_derivative * 0.025
+    } else {
+        0.0
+    };
+    let scale = grooves * (0.55 + 0.45 * viscosity) * 0.40;
+    let relief = phase.sin() * scale * amplitude;
+    let derivative =
+        scale * (phase.cos() * phase_derivative * amplitude + phase.sin() * amplitude_derivative);
+    (relief, derivative)
+}
+
+fn research_bristle_slope_term(
+    across_norm: f64,
+    stroke_distance_px: f64,
+    bundle_count: f64,
+    viscosity: f64,
+) -> f64 {
+    let (phase, amplitude) =
+        research_bristle_profile_terms(across_norm, stroke_distance_px, bundle_count, viscosity);
+    phase.cos() * bundle_count * std::f64::consts::PI * amplitude
 }
 
 fn research_bristle_height(across_norm: f64, relief: f64, viscosity: f64) -> f64 {
@@ -3957,26 +4028,395 @@ impl BundlePressureProfile {
 
 #[derive(Clone, Copy)]
 enum BundleCandidate {
-    Rounded,
-    Continuous,
-    Crossfade,
+    RoundedCurrent,
+    RoundedFinalField,
+    ContinuousFinalField,
+    CrossfadeFinalField,
 }
 
 impl BundleCandidate {
-    const ALL: [Self; 3] = [Self::Rounded, Self::Continuous, Self::Crossfade];
+    const ALL: [Self; 4] = [
+        Self::RoundedCurrent,
+        Self::RoundedFinalField,
+        Self::ContinuousFinalField,
+        Self::CrossfadeFinalField,
+    ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Rounded => "rounded_current",
-            Self::Continuous => "continuous_count",
-            Self::Crossfade => "crossfade",
+            Self::RoundedCurrent => "rounded_current",
+            Self::RoundedFinalField => "rounded_final_field_normal",
+            Self::ContinuousFinalField => "continuous_final_field_normal",
+            Self::CrossfadeFinalField => "crossfade_final_field_normal",
         }
     }
 }
 
+#[derive(Clone)]
+struct BundleSurfaceCandidate {
+    height: Vec<f32>,
+    shade: Vec<f32>,
+    normal_x: Vec<f32>,
+    normal_y: Vec<f32>,
+    normal_z: Vec<f32>,
+    opacity: Vec<u8>,
+}
+
+impl BundleSurfaceCandidate {
+    fn new(pixel_count: usize) -> Self {
+        Self {
+            height: vec![0.0; pixel_count],
+            shade: vec![0.0; pixel_count],
+            normal_x: vec![0.0; pixel_count],
+            normal_y: vec![0.0; pixel_count],
+            normal_z: vec![0.0; pixel_count],
+            opacity: vec![0; pixel_count],
+        }
+    }
+}
+
+fn sample_bundle_height_bilinear(height: &[f32], document_x: f64, document_y: f64) -> f64 {
+    let grid_x = (document_x - 0.5).clamp(0.0, (CANVAS - 1) as f64);
+    let grid_y = (document_y - 0.5).clamp(0.0, (CANVAS - 1) as f64);
+    let x0 = grid_x.floor() as usize;
+    let y0 = grid_y.floor() as usize;
+    let x1 = (x0 + 1).min(CANVAS - 1);
+    let y1 = (y0 + 1).min(CANVAS - 1);
+    let tx = grid_x - x0 as f64;
+    let ty = grid_y - y0 as f64;
+    let h00 = height[y0 * CANVAS + x0] as f64;
+    let h10 = height[y0 * CANVAS + x1] as f64;
+    let h01 = height[y1 * CANVAS + x0] as f64;
+    let h11 = height[y1 * CANVAS + x1] as f64;
+    let top = research_lerp(h00, h10, tx);
+    let bottom = research_lerp(h01, h11, tx);
+    research_lerp(top, bottom, ty)
+}
+
+fn bundle_heightfield_gradient_at(
+    height: &[f32],
+    document_x: f64,
+    document_y: f64,
+    step_px: f64,
+) -> (f64, f64) {
+    let inverse = 1.0 / (2.0 * step_px);
+    let left = sample_bundle_height_bilinear(height, document_x - step_px, document_y);
+    let right = sample_bundle_height_bilinear(height, document_x + step_px, document_y);
+    let top = sample_bundle_height_bilinear(height, document_x, document_y - step_px);
+    let bottom = sample_bundle_height_bilinear(height, document_x, document_y + step_px);
+    ((right - left) * inverse, (bottom - top) * inverse)
+}
+
+fn bundle_shade_from_normal(nx: f64, ny: f64, nz: f64, specular: f64) -> f32 {
+    let light = (-0.577_f64, -0.577_f64, 0.577_f64);
+    let half_raw = (-0.577_f64, -0.577_f64, 1.577_f64);
+    let half_length =
+        (half_raw.0 * half_raw.0 + half_raw.1 * half_raw.1 + half_raw.2 * half_raw.2).sqrt();
+    let half = (
+        half_raw.0 / half_length,
+        half_raw.1 / half_length,
+        half_raw.2 / half_length,
+    );
+    let n_dot_l = (nx * light.0 + ny * light.1 + nz * light.2).max(0.0);
+    let diffuse = 0.55 + 0.45 * n_dot_l;
+    let n_dot_h = (nx * half.0 + ny * half.1 + nz * half.2).max(0.0);
+    let specular_term = n_dot_h.powi(16) * specular * 0.65;
+    (diffuse + specular_term) as f32
+}
+
+fn recompute_bundle_surface_from_final_height(
+    surface: &mut BundleSurfaceCandidate,
+    step_px: f64,
+    specular: f64,
+) {
+    assert!(step_px.is_finite() && step_px > 0.0);
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let index = y * CANVAS + x;
+            if surface.height[index] <= 0.002 {
+                surface.normal_x[index] = 0.0;
+                surface.normal_y[index] = 0.0;
+                surface.normal_z[index] = 1.0;
+                surface.shade[index] = 0.0;
+                continue;
+            }
+            let (slope_x, slope_y) = bundle_heightfield_gradient_at(
+                &surface.height,
+                x as f64 + 0.5,
+                y as f64 + 0.5,
+                step_px,
+            );
+            let inverse_length = 1.0 / (slope_x * slope_x + slope_y * slope_y + 1.0).sqrt();
+            let nx = slope_x * inverse_length;
+            let ny = slope_y * inverse_length;
+            let nz = inverse_length;
+            surface.normal_x[index] = nx as f32;
+            surface.normal_y[index] = ny as f32;
+            surface.normal_z[index] = nz as f32;
+            surface.shade[index] = bundle_shade_from_normal(nx, ny, nz, specular);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BundleNormalScaleMetrics {
+    samples: usize,
+    angle_sum_deg: f64,
+    max_angle_deg: f64,
+}
+
+fn compare_bundle_normal_scales(
+    height: &[f32],
+    first_step_px: f64,
+    second_step_px: f64,
+) -> BundleNormalScaleMetrics {
+    let mut result = BundleNormalScaleMetrics::default();
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let index = y * CANVAS + x;
+            if height[index] <= 0.002 {
+                continue;
+            }
+            let document_x = x as f64 + 0.5;
+            let document_y = y as f64 + 0.5;
+            let first =
+                bundle_heightfield_gradient_at(height, document_x, document_y, first_step_px);
+            let second =
+                bundle_heightfield_gradient_at(height, document_x, document_y, second_step_px);
+            let first_length = (first.0 * first.0 + first.1 * first.1 + 1.0).sqrt();
+            let second_length = (second.0 * second.0 + second.1 * second.1 + 1.0).sqrt();
+            let dot = ((first.0 * second.0 + first.1 * second.1 + 1.0)
+                / (first_length * second_length))
+                .clamp(-1.0, 1.0);
+            let angle = dot.acos().to_degrees();
+            result.samples += 1;
+            result.angle_sum_deg += angle;
+            result.max_angle_deg = result.max_angle_deg.max(angle);
+        }
+    }
+    result
+}
+
+fn render_bundle_surface_image(
+    surface: &BundleSurfaceCandidate,
+    base_grid: &SparseTileGrid,
+) -> Vec<[u8; 4]> {
+    let mut pixels = Vec::with_capacity(CANVAS * CANVAS);
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let index = y * CANVAS + x;
+            let base = base_grid.read_pixel(x as f64, y as f64);
+            let base_alpha = base.a as f64 / 255.0;
+            let fused_alpha = surface.opacity[index] as f64 / 255.0;
+            let shade = surface.shade[index] as f64;
+            let lit_r = ((212.0 / 255.0) * shade * 255.0).round().clamp(0.0, 255.0) as u8;
+            let lit_g = ((112.0 / 255.0) * shade * 255.0).round().clamp(0.0, 255.0) as u8;
+            let lit_b = ((42.0 / 255.0) * shade * 255.0).round().clamp(0.0, 255.0) as u8;
+            let pixel = if base_alpha <= 0.001 {
+                [
+                    lit_r,
+                    lit_g,
+                    lit_b,
+                    (fused_alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            } else {
+                [
+                    (base.r as f64 + (lit_r as f64 - base.r as f64) * fused_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                    (base.g as f64 + (lit_g as f64 - base.g as f64) * fused_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                    (base.b as f64 + (lit_b as f64 - base.b as f64) * fused_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                    ((base_alpha + fused_alpha * (1.0 - base_alpha)) * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                ]
+            };
+            pixels.push(pixel);
+        }
+    }
+    pixels
+}
+
+struct BundleRenderMetrics {
+    changed_pixels: usize,
+    mae_rgb: f64,
+    rmse_rgb: f64,
+    max_channel_error: u8,
+    changed_pixels_vs_rounded_final_field: usize,
+    mae_rgb_vs_rounded_final_field: f64,
+    max_rgb_vs_rounded_final_field: u8,
+    shade_mae: f64,
+    shade_max_error: f64,
+    normal_mean_angle_deg: f64,
+    normal_max_angle_deg: f64,
+}
+
+fn bundle_render_metrics(
+    reference_image: &[[u8; 4]],
+    reference_coverage: &[f32],
+    candidate_image: &[[u8; 4]],
+    analytic_reference_image: &[[u8; 4]],
+    candidate: &BundleSurfaceCandidate,
+    normal_reference: &BundleSurfaceCandidate,
+) -> BundleRenderMetrics {
+    let mut changed_pixels = 0usize;
+    let mut rgb_abs_sum = 0.0f64;
+    let mut rgb_square_sum = 0.0f64;
+    let mut max_channel_error = 0u8;
+    let mut rgb_samples = 0usize;
+
+    let mut analytic_changed_pixels = 0usize;
+    let mut analytic_rgb_abs_sum = 0.0f64;
+    let mut analytic_max_channel_error = 0u8;
+    let mut analytic_rgb_samples = 0usize;
+
+    let mut shade_abs_sum = 0.0f64;
+    let mut shade_max_error = 0.0f64;
+    let mut shade_samples = 0usize;
+    let mut normal_angle_sum = 0.0f64;
+    let mut normal_max_angle = 0.0f64;
+    let mut normal_samples = 0usize;
+
+    for index in 0..reference_image.len() {
+        let reference = reference_image[index];
+        let rendered = candidate_image[index];
+        let analytic_reference = analytic_reference_image[index];
+        let color_delta = [
+            reference[0].abs_diff(rendered[0]),
+            reference[1].abs_diff(rendered[1]),
+            reference[2].abs_diff(rendered[2]),
+        ];
+        let analytic_delta = [
+            analytic_reference[0].abs_diff(rendered[0]),
+            analytic_reference[1].abs_diff(rendered[1]),
+            analytic_reference[2].abs_diff(rendered[2]),
+        ];
+        if color_delta.iter().any(|value| *value != 0) || reference[3] != rendered[3] {
+            changed_pixels += 1;
+        }
+        if analytic_delta.iter().any(|value| *value != 0) || analytic_reference[3] != rendered[3] {
+            analytic_changed_pixels += 1;
+        }
+
+        let active = reference_coverage[index] > 0.002 || candidate.height[index] > 0.002;
+        if active {
+            for delta in color_delta {
+                let value = delta as f64;
+                rgb_abs_sum += value;
+                rgb_square_sum += value * value;
+                max_channel_error = max_channel_error.max(delta);
+                rgb_samples += 1;
+            }
+        }
+
+        if normal_reference.height[index] > 0.002 || candidate.height[index] > 0.002 {
+            for delta in analytic_delta {
+                analytic_rgb_abs_sum += delta as f64;
+                analytic_max_channel_error = analytic_max_channel_error.max(delta);
+                analytic_rgb_samples += 1;
+            }
+        }
+
+        if normal_reference.height[index] > 0.002 && candidate.height[index] > 0.002 {
+            let shade_delta = (normal_reference.shade[index] - candidate.shade[index]).abs() as f64;
+            shade_abs_sum += shade_delta;
+            shade_max_error = shade_max_error.max(shade_delta);
+            shade_samples += 1;
+
+            let dot = (normal_reference.normal_x[index] as f64 * candidate.normal_x[index] as f64
+                + normal_reference.normal_y[index] as f64 * candidate.normal_y[index] as f64
+                + normal_reference.normal_z[index] as f64 * candidate.normal_z[index] as f64)
+                .clamp(-1.0, 1.0);
+            let angle = dot.acos().to_degrees();
+            normal_angle_sum += angle;
+            normal_max_angle = normal_max_angle.max(angle);
+            normal_samples += 1;
+        }
+    }
+
+    BundleRenderMetrics {
+        changed_pixels,
+        mae_rgb: rgb_abs_sum / rgb_samples.max(1) as f64,
+        rmse_rgb: (rgb_square_sum / rgb_samples.max(1) as f64).sqrt(),
+        max_channel_error,
+        changed_pixels_vs_rounded_final_field: analytic_changed_pixels,
+        mae_rgb_vs_rounded_final_field: analytic_rgb_abs_sum / analytic_rgb_samples.max(1) as f64,
+        max_rgb_vs_rounded_final_field: analytic_max_channel_error,
+        shade_mae: shade_abs_sum / shade_samples.max(1) as f64,
+        shade_max_error,
+        normal_mean_angle_deg: normal_angle_sum / normal_samples.max(1) as f64,
+        normal_max_angle_deg: normal_max_angle,
+    }
+}
+
+fn write_bundle_bmp(
+    path: &PathBuf,
+    width: usize,
+    height: usize,
+    pixels: &[[u8; 4]],
+) -> std::io::Result<()> {
+    assert_eq!(pixels.len(), width * height);
+    let row_bytes = width * 3;
+    let row_stride = (row_bytes + 3) & !3;
+    let image_bytes = row_stride * height;
+    let file_bytes = 54 + image_bytes;
+    let mut writer = BufWriter::new(File::create(path)?);
+    writer.write_all(b"BM")?;
+    writer.write_all(&(file_bytes as u32).to_le_bytes())?;
+    writer.write_all(&[0u8; 4])?;
+    writer.write_all(&54u32.to_le_bytes())?;
+    writer.write_all(&40u32.to_le_bytes())?;
+    writer.write_all(&(width as i32).to_le_bytes())?;
+    writer.write_all(&(height as i32).to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?;
+    writer.write_all(&24u16.to_le_bytes())?;
+    writer.write_all(&0u32.to_le_bytes())?;
+    writer.write_all(&(image_bytes as u32).to_le_bytes())?;
+    writer.write_all(&2835i32.to_le_bytes())?;
+    writer.write_all(&2835i32.to_le_bytes())?;
+    writer.write_all(&0u32.to_le_bytes())?;
+    writer.write_all(&0u32.to_le_bytes())?;
+    let padding = [0u8; 3];
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let pixel = pixels[y * width + x];
+            writer.write_all(&[pixel[2], pixel[1], pixel[0]])?;
+        }
+        let pad = row_stride - row_bytes;
+        if pad > 0 {
+            writer.write_all(&padding[..pad])?;
+        }
+    }
+    writer.flush()
+}
+
+fn build_bundle_visual_atlas(
+    production: &[[u8; 4]],
+    candidates: &[Vec<[u8; 4]>; 4],
+) -> Vec<[u8; 4]> {
+    let width = CANVAS * 2;
+    let mut atlas = vec![[24, 24, 24, 255]; width * width];
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let source_index = y * CANVAS + x;
+            atlas[y * width + x] = production[source_index];
+            atlas[y * width + x + CANVAS] = candidates[0][source_index];
+            atlas[(y + CANVAS) * width + x] = candidates[2][source_index];
+            atlas[(y + CANVAS) * width + x + CANVAS] = candidates[3][source_index];
+        }
+    }
+    atlas
+}
+
 struct BundleFullStrokeCase {
     baseline: Vec<f32>,
-    candidates: [Vec<f32>; 3],
+    baseline_image: Vec<[u8; 4]>,
+    candidate_images: [Vec<[u8; 4]>; 4],
+    candidates: [BundleSurfaceCandidate; 4],
     pose_count: usize,
     path_length: f64,
     min_pressure: f64,
@@ -4097,10 +4537,24 @@ fn render_bundle_fullstroke_case(
     let baseline = (0..CANVAS * CANVAS)
         .map(|index| coverage_at(&ledger, index % CANVAS, index / CANVAS))
         .collect::<Vec<_>>();
+    let baseline_image = (0..CANVAS * CANVAS)
+        .map(|index| {
+            let x = index % CANVAS;
+            let y = index / CANVAS;
+            let rendered = grid.read_pixel(x as f64, y as f64);
+            let pixel = if rendered.a == 0 {
+                base_grid.read_pixel(x as f64, y as f64)
+            } else {
+                rendered
+            };
+            [pixel.r, pixel.g, pixel.b, pixel.a]
+        })
+        .collect::<Vec<_>>();
 
-    let mut candidates: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0.0; CANVAS * CANVAS]);
+    let mut candidates: [BundleSurfaceCandidate; 4] =
+        std::array::from_fn(|_| BundleSurfaceCandidate::new(CANVAS * CANVAS));
     let first = poses.first().expect("first pose");
-    research_render_bundle_height_segment(
+    research_render_bundle_surface_segment(
         &first.0,
         &first.0,
         first.1,
@@ -4109,7 +4563,7 @@ fn render_bundle_fullstroke_case(
         &mut candidates,
     );
     for pair in poses.windows(2) {
-        research_render_bundle_height_segment(
+        research_render_bundle_surface_segment(
             &pair[0].0,
             &pair[1].0,
             pair[0].1,
@@ -4119,7 +4573,7 @@ fn render_bundle_fullstroke_case(
         );
     }
     let last = poses.last().expect("last pose");
-    research_render_bundle_height_segment(
+    research_render_bundle_surface_segment(
         &last.0,
         &last.0,
         last.1,
@@ -4128,8 +4582,22 @@ fn render_bundle_fullstroke_case(
         &mut candidates,
     );
 
+    let specular = preset
+        .oil_params
+        .as_ref()
+        .map(|parameters| parameters.specular_brilliance)
+        .unwrap_or(0.45)
+        .clamp(0.0, 1.0);
+    for candidate in candidates.iter_mut().skip(1) {
+        recompute_bundle_surface_from_final_height(candidate, 1.0, specular);
+    }
+    let candidate_images =
+        std::array::from_fn(|index| render_bundle_surface_image(&candidates[index], &base_grid));
+
     BundleFullStrokeCase {
         baseline,
+        baseline_image,
+        candidate_images,
         candidates,
         pose_count: poses.len(),
         path_length,
@@ -4140,13 +4608,162 @@ fn render_bundle_fullstroke_case(
     }
 }
 
-fn research_render_bundle_height_segment(
+fn research_bundle_segment_heights_at_sample(
+    sample: (f64, f64),
     from: &DabInstance,
     to: &DabInstance,
     from_distance: f64,
     to_distance: f64,
     preset: &aladyn_engine::brush::preset::BrushPreset,
-    candidates: &mut [Vec<f32>; 3],
+    viscosity: f64,
+    grooves: f64,
+    impasto: f64,
+) -> [f64; 3] {
+    let sx = to.x - from.x;
+    let sy = to.y - from.y;
+    let length_sq = sx * sx + sy * sy;
+    let length = length_sq.sqrt();
+    if length_sq <= 1e-9 {
+        return [0.0; 3];
+    }
+
+    let p0 = (from.x, from.y);
+    let p1 = (to.x, to.y);
+    let use_hermite = preset.follow_trajectory;
+    let (m0, m1) = if use_hermite {
+        let base = preset.angle_deg.to_radians();
+        let a0 = from.angle_rad - base;
+        let a1 = to.angle_rad - base;
+        (
+            (a0.cos() * length, a0.sin() * length),
+            (a1.cos() * length, a1.sin() * length),
+        )
+    } else {
+        ((sx, sy), (sx, sy))
+    };
+    let use_projection = use_hermite
+        && ((m0.0 * sy - m0.1 * sx)
+            .abs()
+            .max((m1.0 * sy - m1.1 * sx).abs())
+            > length_sq * 1e-5);
+    let relative_x = sample.0 - p0.0;
+    let relative_y = sample.1 - p0.1;
+    let raw_t = (relative_x * sx + relative_y * sy) / length_sq;
+    if !use_projection && !(0.0..=1.0).contains(&raw_t) {
+        return [0.0; 3];
+    }
+    let initial_t = raw_t.clamp(0.0, 1.0);
+    let t = if use_projection {
+        research_hermite_newton(sample, p0, p1, m0, m1, initial_t, 4)
+    } else {
+        initial_t
+    };
+    if use_projection {
+        let before_start = ((sample.0 - p0.0) * m0.0 + (sample.1 - p0.1) * m0.1) < -1e-7;
+        let after_end = ((sample.0 - p1.0) * m1.0 + (sample.1 - p1.1) * m1.1) > 1e-7;
+        if (t <= 1e-6 && before_start) || (t >= 1.0 - 1e-6 && after_end) {
+            return [0.0; 3];
+        }
+    } else if raw_t < 0.0 || raw_t > 1.0 {
+        return [0.0; 3];
+    }
+
+    let center = if use_hermite {
+        research_hermite_position(p0, p1, m0, m1, t)
+    } else {
+        (
+            research_lerp(from.x, to.x, t),
+            research_lerp(from.y, to.y, t),
+        )
+    };
+    let cx = research_stable_subpixel(center.0);
+    let cy = research_stable_subpixel(center.1);
+    let radius = research_lerp(from.radius, to.radius, t).max(0.5);
+    let roundness = research_lerp(from.roundness, to.roundness, t).clamp(0.15, 1.0);
+
+    let ax0 = from.angle_rad.cos();
+    let ay0 = from.angle_rad.sin();
+    let ax1 = to.angle_rad.cos();
+    let ay1 = to.angle_rad.sin();
+    let mut bax = research_stable_subpixel(research_lerp(ax0, ax1, t));
+    let mut bay = research_stable_subpixel(research_lerp(ay0, ay1, t));
+    let axis_length = bax.hypot(bay);
+    if axis_length > 1e-9 {
+        bax /= axis_length;
+        bay /= axis_length;
+    } else {
+        bax = ax0;
+        bay = ay0;
+    }
+
+    let path = if use_hermite {
+        research_hermite_derivatives(p0, p1, m0, m1, t).0
+    } else {
+        (sx, sy)
+    };
+    let path_length = path.0.hypot(path.1);
+    let inverse_length = if path_length > 1e-9 {
+        1.0 / path_length
+    } else {
+        1.0
+    };
+    let pc = research_stable_subpixel(path.0 * inverse_length);
+    let ps = research_stable_subpixel(path.1 * inverse_length);
+    let offset_cos = pc * bax + ps * bay;
+    let offset_sin = pc * bay - ps * bax;
+    let cross_radius = (radius
+        * (offset_sin * offset_sin + roundness * roundness * offset_cos * offset_cos).sqrt())
+    .max(0.5);
+    let dx = sample.0 - cx;
+    let dy = sample.1 - cy;
+    let across_norm = research_stable_subpixel((-dx * ps + dy * pc) / cross_radius);
+    let norm_d2 = across_norm * across_norm;
+    if norm_d2 >= 1.0 {
+        return [0.0; 3];
+    }
+    let norm_dist = norm_d2.sqrt();
+    let falloff = if norm_dist <= 0.85 {
+        1.0
+    } else if norm_dist >= 1.0 {
+        0.0
+    } else {
+        let edge = (norm_dist - 0.85) / 0.15;
+        1.0 - edge * edge * (3.0 - 2.0 * edge)
+    };
+    if falloff <= 0.0 {
+        return [0.0; 3];
+    }
+
+    let distance = research_lerp(from_distance, to_distance, t).max(0.0);
+    let ratio = (radius / 3.0).clamp(3.0, 14.0);
+    let rounded = (ratio.round() as i32).clamp(3, 14) as f64;
+    let lower = ratio.floor().clamp(3.0, 13.0);
+    let upper = (lower + 1.0).min(14.0);
+    let blend = (ratio - lower).clamp(0.0, 1.0);
+    let base_dome = 1.0 - norm_d2;
+    let height_from_relief =
+        |relief: f64| (base_dome + relief).max(0.0) * impasto * falloff * (0.80 + 0.20 * viscosity);
+    let rounded_relief =
+        research_bristle_relief(across_norm, distance, rounded, viscosity, grooves);
+    let continuous_relief =
+        research_bristle_relief(across_norm, distance, ratio, viscosity, grooves);
+    let lower_relief = research_bristle_relief(across_norm, distance, lower, viscosity, grooves);
+    let upper_relief = research_bristle_relief(across_norm, distance, upper, viscosity, grooves);
+    let crossfade_relief = research_lerp(lower_relief, upper_relief, blend);
+    [
+        height_from_relief(rounded_relief),
+        height_from_relief(continuous_relief),
+        height_from_relief(crossfade_relief),
+    ]
+}
+
+fn research_render_bundle_surface_segment(
+    from: &DabInstance,
+    to: &DabInstance,
+    from_distance: f64,
+    to_distance: f64,
+    preset: &aladyn_engine::brush::preset::BrushPreset,
+    candidates: &mut [BundleSurfaceCandidate; 4],
 ) {
     let x0 = from.x;
     let y0 = from.y;
@@ -4218,10 +4835,25 @@ fn research_render_bundle_height_segment(
         .clamp(0.0, 1.0);
     let depletion = parameters.map(|v| v.paint_depletion).unwrap_or(0.0);
     let relief_retention = 0.80 + 0.20 * viscosity;
+    let groove_retention = 0.55 + 0.45 * viscosity;
     assert!(
         depletion <= 0.0,
         "candidate proof requires infinite paint load"
     );
+
+    let light = (-0.577_f64, -0.577_f64, 0.577_f64);
+    let half_raw = (-0.577_f64, -0.577_f64, 1.577_f64);
+    let half_length =
+        (half_raw.0 * half_raw.0 + half_raw.1 * half_raw.1 + half_raw.2 * half_raw.2).sqrt();
+    let half = (
+        half_raw.0 / half_length,
+        half_raw.1 / half_length,
+        half_raw.2 / half_length,
+    );
+    let specular = parameters
+        .map(|v| v.specular_brilliance)
+        .unwrap_or(0.45)
+        .clamp(0.0, 1.0);
 
     for py in min_y..=max_y {
         for px in min_x..=max_x {
@@ -4336,39 +4968,145 @@ fn research_render_bundle_height_segment(
             let lower = ratio.floor().clamp(3.0, 13.0);
             let upper = (lower + 1.0).min(14.0);
             let blend = (ratio - lower).clamp(0.0, 1.0);
+            let base_dome = 1.0 - norm_d2;
             let height_from_relief = |relief: f64| {
-                ((1.0 - norm_d2 + relief).max(0.0) * impasto * falloff * relief_retention) as f32
-                    as f64
+                ((base_dome + relief).max(0.0) * impasto * falloff * relief_retention) as f32 as f64
             };
-            let rounded_h = height_from_relief(research_bristle_relief(
+
+            let (rounded_relief, rounded_derivative) = research_bristle_relief_and_derivative(
                 across_norm,
                 distance,
                 rounded,
                 viscosity,
                 grooves,
-            ));
-            let continuous_h = height_from_relief(research_bristle_relief(
+            );
+            let (continuous_relief, continuous_derivative) = research_bristle_relief_and_derivative(
                 across_norm,
                 distance,
                 ratio,
                 viscosity,
                 grooves,
-            ));
-            let lo_relief =
-                research_bristle_relief(across_norm, distance, lower, viscosity, grooves);
-            let hi_relief =
-                research_bristle_relief(across_norm, distance, upper, viscosity, grooves);
-            let crossfade_h = height_from_relief(research_lerp(lo_relief, hi_relief, blend));
+            );
+            let (lower_relief, lower_derivative) = research_bristle_relief_and_derivative(
+                across_norm,
+                distance,
+                lower,
+                viscosity,
+                grooves,
+            );
+            let (upper_relief, upper_derivative) = research_bristle_relief_and_derivative(
+                across_norm,
+                distance,
+                upper,
+                viscosity,
+                grooves,
+            );
+            let crossfade_relief = research_lerp(lower_relief, upper_relief, blend);
+            let crossfade_derivative = research_lerp(lower_derivative, upper_derivative, blend);
+            let rounded_h = height_from_relief(rounded_relief);
+            let continuous_h = height_from_relief(continuous_relief);
+            let crossfade_h = height_from_relief(crossfade_relief);
 
-            let index = py as usize * CANVAS + px as usize;
-            for (candidate_index, height) in [rounded_h, continuous_h, crossfade_h]
-                .into_iter()
-                .enumerate()
-            {
-                if height > 0.002 {
-                    candidates[candidate_index][index] =
-                        candidates[candidate_index][index].max(height as f32);
+            let rounded_slope =
+                research_bristle_slope_term(across_norm, distance, rounded, viscosity);
+            let candidate_heights = [rounded_h, rounded_h, continuous_h, crossfade_h];
+            let candidate_reliefs = [
+                rounded_relief,
+                rounded_relief,
+                continuous_relief,
+                crossfade_relief,
+            ];
+            let candidate_relief_derivatives = [
+                rounded_derivative,
+                rounded_derivative,
+                continuous_derivative,
+                crossfade_derivative,
+            ];
+
+            let opacity = research_lerp(from.opacity, to.opacity, t).clamp(0.0, 1.0);
+            let stroke_alpha = (opacity * falloff).clamp(0.0, 1.0);
+            let falloff_derivative_norm = if norm_dist > 0.85 && norm_dist < 1.0 {
+                let edge = (norm_dist - 0.85) / 0.15;
+                -6.0 * edge * (1.0 - edge) / 0.15
+            } else {
+                0.0
+            };
+            let inverse_norm_dist = if norm_dist > 1e-9 {
+                1.0 / norm_dist
+            } else {
+                0.0
+            };
+            let falloff_derivative_across =
+                falloff_derivative_norm * across_norm * inverse_norm_dist;
+            let falloff_derivative_along = if cap {
+                falloff_derivative_norm * along_norm * inverse_norm_dist
+            } else {
+                0.0
+            };
+            let pixel_index = py as usize * CANVAS + px as usize;
+
+            for candidate_index in 0..4 {
+                let height = candidate_heights[candidate_index];
+                if height <= 0.002 {
+                    continue;
                 }
+                let (slope_across, slope_along) = if candidate_index == 0 {
+                    let groove_slope =
+                        rounded_slope * grooves * groove_retention * 0.25 * falloff / cross_radius;
+                    (
+                        -2.0 * across_norm * impasto / cross_radius + groove_slope,
+                        if cap {
+                            -2.0 * along_norm * impasto / along_radius
+                        } else {
+                            0.0
+                        },
+                    )
+                } else {
+                    let raw_surface = 1.0 - norm_d2 + candidate_reliefs[candidate_index];
+                    let derivative_scale = impasto * relief_retention;
+                    let surface_positive = raw_surface > 0.0;
+                    let across_derivative = if surface_positive {
+                        derivative_scale
+                            * ((-2.0 * across_norm + candidate_relief_derivatives[candidate_index])
+                                * falloff
+                                + raw_surface * falloff_derivative_across)
+                            / cross_radius
+                    } else {
+                        0.0
+                    };
+                    let along_derivative = if cap && surface_positive {
+                        derivative_scale
+                            * (-2.0 * along_norm * falloff + raw_surface * falloff_derivative_along)
+                            / along_radius
+                    } else {
+                        0.0
+                    };
+                    (across_derivative, along_derivative)
+                };
+                let norm_world_x = slope_along * pc - slope_across * ps;
+                let norm_world_y = slope_along * ps + slope_across * pc;
+                let inverse_normal_length =
+                    1.0 / (norm_world_x * norm_world_x + norm_world_y * norm_world_y + 1.0).sqrt();
+                let nx = norm_world_x * inverse_normal_length;
+                let ny = norm_world_y * inverse_normal_length;
+                let nz = inverse_normal_length;
+                let n_dot_l = (nx * light.0 + ny * light.1 + nz * light.2).max(0.0);
+                let diffuse = 0.55 + 0.45 * n_dot_l;
+                let n_dot_h = (nx * half.0 + ny * half.1 + nz * half.2).max(0.0);
+                let specular_term = n_dot_h.powi(16) * specular * 0.65;
+                let shade = (diffuse + specular_term) as f32;
+
+                let surface = &mut candidates[candidate_index];
+                if height > surface.height[pixel_index] as f64 {
+                    surface.height[pixel_index] = height as f32;
+                    surface.shade[pixel_index] = shade;
+                    surface.normal_x[pixel_index] = nx as f32;
+                    surface.normal_y[pixel_index] = ny as f32;
+                    surface.normal_z[pixel_index] = nz as f32;
+                }
+                let fused_alpha = (surface.opacity[pixel_index] as f64 / 255.0).max(stroke_alpha);
+                surface.opacity[pixel_index] =
+                    (fused_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -4474,6 +5212,660 @@ fn bundle_map_metrics(reference: &[f32], candidate: &[f32]) -> BundleMapMetrics 
     }
 }
 
+fn run_bristle_derivative_audit() {
+    let mut comparisons = 0usize;
+    let mut absolute_sum = 0.0f64;
+    let mut max_error = 0.0f64;
+    let epsilon = 1e-5;
+    for bundle_count in [3.0, 3.5, 4.0, 5.5, 6.0, 7.5, 9.0, 11.5, 14.0] {
+        for across_norm in [-0.95, -0.75, -0.50, -0.25, 0.0, 0.25, 0.50, 0.75, 0.95] {
+            for distance in [0.0, 64.0, 256.0, 512.0] {
+                for viscosity in [0.35, 0.75, 1.0] {
+                    let (_, analytic) = research_bristle_relief_and_derivative(
+                        across_norm,
+                        distance,
+                        bundle_count,
+                        viscosity,
+                        0.55,
+                    );
+                    let upper = research_bristle_relief(
+                        across_norm + epsilon,
+                        distance,
+                        bundle_count,
+                        viscosity,
+                        0.55,
+                    );
+                    let lower = research_bristle_relief(
+                        across_norm - epsilon,
+                        distance,
+                        bundle_count,
+                        viscosity,
+                        0.55,
+                    );
+                    let numerical = (upper - lower) / (2.0 * epsilon);
+                    let error = (analytic - numerical).abs();
+                    absolute_sum += error;
+                    max_error = max_error.max(error);
+                    comparisons += 1;
+                }
+            }
+        }
+    }
+    let mean_error = absolute_sum / comparisons as f64;
+    println!(
+        "  bristle analytic derivative audit: {comparisons} central-difference comparisons; MAE={mean_error:.10}; MAX={max_error:.10}"
+    );
+    assert!(
+        max_error < 1e-5,
+        "analytic bristle derivative failed central-difference audit: max={max_error}"
+    );
+}
+
+fn research_bundle_height_gradient(
+    across_norm: f64,
+    along_norm: f64,
+    endpoint_cap: bool,
+    stroke_distance_px: f64,
+    bundle_count: f64,
+    viscosity: f64,
+    grooves: f64,
+    impasto: f64,
+) -> (f64, f64, f64, f64) {
+    let norm_d2 = if endpoint_cap {
+        across_norm * across_norm + along_norm * along_norm
+    } else {
+        across_norm * across_norm
+    };
+    let norm_dist = norm_d2.sqrt();
+    let (falloff, falloff_derivative_norm) = if norm_dist <= 0.85 {
+        (1.0, 0.0)
+    } else if norm_dist >= 1.0 {
+        (0.0, 0.0)
+    } else {
+        let edge = (norm_dist - 0.85) / 0.15;
+        (
+            1.0 - edge * edge * (3.0 - 2.0 * edge),
+            -6.0 * edge * (1.0 - edge) / 0.15,
+        )
+    };
+    let (relief, relief_derivative) = research_bristle_relief_and_derivative(
+        across_norm,
+        stroke_distance_px,
+        bundle_count,
+        viscosity,
+        grooves,
+    );
+    let raw_surface = 1.0 - norm_d2 + relief;
+    if raw_surface <= 0.0 || falloff <= 0.0 {
+        return (0.0, 0.0, 0.0, raw_surface);
+    }
+
+    let scale = impasto * (0.80 + 0.20 * viscosity);
+    let inverse_norm_dist = if norm_dist > 1e-9 {
+        1.0 / norm_dist
+    } else {
+        0.0
+    };
+    let falloff_dx = falloff_derivative_norm * across_norm * inverse_norm_dist;
+    let falloff_dy = if endpoint_cap {
+        falloff_derivative_norm * along_norm * inverse_norm_dist
+    } else {
+        0.0
+    };
+    let surface_dx =
+        scale * ((-2.0 * across_norm + relief_derivative) * falloff + raw_surface * falloff_dx);
+    let surface_dy = if endpoint_cap {
+        scale * (-2.0 * along_norm * falloff + raw_surface * falloff_dy)
+    } else {
+        0.0
+    };
+    (
+        raw_surface * scale * falloff,
+        surface_dx,
+        surface_dy,
+        raw_surface,
+    )
+}
+
+fn run_bundle_height_gradient_audit() {
+    let mut comparisons = 0usize;
+    let mut absolute_sum = 0.0f64;
+    let mut max_error = 0.0f64;
+    let epsilon = 1e-5;
+    for endpoint_cap in [false, true] {
+        for bundle_count in [3.5, 5.5, 6.25, 9.0, 13.5] {
+            for across_norm in [-0.90, -0.75, -0.60, -0.30, 0.30, 0.60, 0.75, 0.90] {
+                for along_norm in [-0.50, -0.25, 0.25, 0.50] {
+                    for distance in [16.0, 120.0, 300.0] {
+                        for viscosity in [0.35, 0.75] {
+                            let args =
+                                (endpoint_cap, distance, bundle_count, viscosity, 0.55, 0.65);
+                            let (height, analytic_dx, analytic_dy, raw) =
+                                research_bundle_height_gradient(
+                                    across_norm,
+                                    along_norm,
+                                    args.0,
+                                    args.1,
+                                    args.2,
+                                    args.3,
+                                    args.4,
+                                    args.5,
+                                );
+                            if raw <= 0.05 || height <= 0.0 {
+                                continue;
+                            }
+                            let norm_dist = if endpoint_cap {
+                                (across_norm * across_norm + along_norm * along_norm).sqrt()
+                            } else {
+                                across_norm.abs()
+                            };
+                            if (norm_dist - 0.85).abs() < epsilon * 4.0
+                                || (norm_dist - 1.0).abs() < epsilon * 4.0
+                            {
+                                continue;
+                            }
+
+                            let x_plus = research_bundle_height_gradient(
+                                across_norm + epsilon,
+                                along_norm,
+                                args.0,
+                                args.1,
+                                args.2,
+                                args.3,
+                                args.4,
+                                args.5,
+                            )
+                            .0;
+                            let x_minus = research_bundle_height_gradient(
+                                across_norm - epsilon,
+                                along_norm,
+                                args.0,
+                                args.1,
+                                args.2,
+                                args.3,
+                                args.4,
+                                args.5,
+                            )
+                            .0;
+                            let numerical_dx = (x_plus - x_minus) / (2.0 * epsilon);
+                            let error_x = (analytic_dx - numerical_dx).abs();
+                            absolute_sum += error_x;
+                            max_error = max_error.max(error_x);
+                            comparisons += 1;
+
+                            if endpoint_cap {
+                                let y_plus = research_bundle_height_gradient(
+                                    across_norm,
+                                    along_norm + epsilon,
+                                    args.0,
+                                    args.1,
+                                    args.2,
+                                    args.3,
+                                    args.4,
+                                    args.5,
+                                )
+                                .0;
+                                let y_minus = research_bundle_height_gradient(
+                                    across_norm,
+                                    along_norm - epsilon,
+                                    args.0,
+                                    args.1,
+                                    args.2,
+                                    args.3,
+                                    args.4,
+                                    args.5,
+                                )
+                                .0;
+                                let numerical_dy = (y_plus - y_minus) / (2.0 * epsilon);
+                                let error_y = (analytic_dy - numerical_dy).abs();
+                                absolute_sum += error_y;
+                                max_error = max_error.max(error_y);
+                                comparisons += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mean_error = absolute_sum / comparisons.max(1) as f64;
+    println!(
+        "  complete normalized-height gradient audit: {comparisons} central-difference comparisons; MAE={mean_error:.10}; MAX={max_error:.10}"
+    );
+    assert!(
+        max_error < 1e-5,
+        "complete height gradient failed central-difference audit: max={max_error}"
+    );
+}
+
+fn run_swept_axial_gradient_stability_audit(presets: &BrushPresetEngine) {
+    let mut comparisons = 0usize;
+    let mut adjacent_abs_sum = [[0.0f64; 3]; 5];
+    let mut adjacent_max = [[0.0f64; 3]; 5];
+    let epsilons = [0.16_f64, 0.08_f64, 0.04_f64, 0.02_f64, 0.01_f64, 0.005_f64];
+    let curves = [
+        StressCurve::TightCompoundInflections,
+        StressCurve::FigureEightCrossing,
+    ];
+    let profiles = [
+        BundlePressureProfile::CompoundPulse,
+        BundlePressureProfile::SteadyHigh,
+    ];
+
+    for brush_size in [24.0, 36.0, 48.0, 72.0] {
+        for curve in curves {
+            for pressure_profile in profiles {
+                let mut preset = presets.get_preset("flat-oil-impasto");
+                preset.size_px = brush_size;
+                preset.spacing_ratio = 0.08;
+                preset.texture_id = "none".to_string();
+                preset.texture_strength = 0.0;
+                preset.wet_mix = 0.0;
+                let (viscosity, grooves, impasto) = {
+                    let oil = preset.oil_params.as_mut().expect("oil preset parameters");
+                    oil.paint_depletion = 0.0;
+                    oil.viscosity = 0.75;
+                    (oil.viscosity, oil.bristle_grooves, oil.impasto_depth)
+                };
+
+                let table = stress_path_table(curve);
+                let total_length = table.last().expect("axial audit path length").1;
+                let minimum_size = preset.size_px * (0.30 + 0.70 * pressure_profile.minimum());
+                let spacing = OilSweptStrokeRenderer::recommended_pose_spacing_px(
+                    minimum_size,
+                    preset.spacing_ratio,
+                );
+                let intervals = (total_length / spacing).ceil().max(1.0) as usize;
+                let mut poses = Vec::with_capacity(intervals + 1);
+
+                for index in 0..=intervals {
+                    let distance = if index == intervals {
+                        total_length
+                    } else {
+                        (index as f64 * spacing).min(total_length)
+                    };
+                    let t = curved_parameter_at_distance(&table, distance);
+                    let (x, y) = stress_path_point(t, 0.0, 0.0, curve);
+                    let sample = PointerSample {
+                        x,
+                        y,
+                        pressure: pressure_profile.pressure(t),
+                        tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+                        tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+                        timestamp_ms: distance,
+                    };
+                    let dabs = BrushEngine::build_dabs_for_sample(
+                        &sample,
+                        stress_path_tangent(t, curve),
+                        &preset,
+                        ColorRGBA::new(212, 112, 42, 255),
+                        CANVAS as f64,
+                        CANVAS as f64,
+                        SymmetryMode::None,
+                        None,
+                    );
+                    assert_eq!(dabs.len(), 1);
+                    poses.push(dabs.into_iter().next().expect("one audit dab"));
+                }
+
+                let segment_indices = [
+                    (intervals / 5).clamp(1, intervals - 1),
+                    (intervals / 2).clamp(1, intervals - 1),
+                    ((intervals * 4) / 5).clamp(1, intervals - 1),
+                ];
+                for segment_index in segment_indices {
+                    let from = &poses[segment_index - 1];
+                    let to = &poses[segment_index];
+                    let sx = to.x - from.x;
+                    let sy = to.y - from.y;
+                    let segment_length = sx.hypot(sy);
+                    if segment_length <= 1e-6 {
+                        continue;
+                    }
+                    let p0 = (from.x, from.y);
+                    let p1 = (to.x, to.y);
+                    let (m0, m1) = if preset.follow_trajectory {
+                        let base = preset.angle_deg.to_radians();
+                        let a0 = from.angle_rad - base;
+                        let a1 = to.angle_rad - base;
+                        (
+                            (a0.cos() * segment_length, a0.sin() * segment_length),
+                            (a1.cos() * segment_length, a1.sin() * segment_length),
+                        )
+                    } else {
+                        ((sx, sy), (sx, sy))
+                    };
+                    let t = 0.5;
+                    let center = if preset.follow_trajectory {
+                        research_hermite_position(p0, p1, m0, m1, t)
+                    } else {
+                        (
+                            research_lerp(from.x, to.x, t),
+                            research_lerp(from.y, to.y, t),
+                        )
+                    };
+                    let path = if preset.follow_trajectory {
+                        research_hermite_derivatives(p0, p1, m0, m1, t).0
+                    } else {
+                        (sx, sy)
+                    };
+                    let inverse_path = 1.0 / path.0.hypot(path.1).max(1e-9);
+                    let pc = research_stable_subpixel(path.0 * inverse_path);
+                    let ps = research_stable_subpixel(path.1 * inverse_path);
+                    let radius = research_lerp(from.radius, to.radius, t).max(0.5);
+                    let roundness = research_lerp(from.roundness, to.roundness, t).clamp(0.15, 1.0);
+                    let mut bax = research_stable_subpixel(research_lerp(
+                        from.angle_rad.cos(),
+                        to.angle_rad.cos(),
+                        t,
+                    ));
+                    let mut bay = research_stable_subpixel(research_lerp(
+                        from.angle_rad.sin(),
+                        to.angle_rad.sin(),
+                        t,
+                    ));
+                    let axis_length = bax.hypot(bay);
+                    bax /= axis_length.max(1e-9);
+                    bay /= axis_length.max(1e-9);
+                    let offset_cos = pc * bax + ps * bay;
+                    let offset_sin = pc * bay - ps * bax;
+                    let cross_radius = (radius
+                        * (offset_sin * offset_sin
+                            + roundness * roundness * offset_cos * offset_cos)
+                            .sqrt())
+                    .max(0.5);
+                    let from_distance = (segment_index - 1) as f64 * spacing;
+                    let to_distance = (segment_index as f64 * spacing).min(total_length);
+
+                    for across_norm in [-0.80, -0.50, -0.20, 0.20, 0.50, 0.80] {
+                        let across_px = across_norm * cross_radius;
+                        let sample = (center.0 - ps * across_px, center.1 + pc * across_px);
+                        let mut gradients = [[0.0f64; 3]; 6];
+                        for (epsilon_index, epsilon) in epsilons.into_iter().enumerate() {
+                            let before = (sample.0 - pc * epsilon, sample.1 - ps * epsilon);
+                            let after = (sample.0 + pc * epsilon, sample.1 + ps * epsilon);
+                            let before_heights = research_bundle_segment_heights_at_sample(
+                                before,
+                                from,
+                                to,
+                                from_distance,
+                                to_distance,
+                                &preset,
+                                viscosity,
+                                grooves,
+                                impasto,
+                            );
+                            let after_heights = research_bundle_segment_heights_at_sample(
+                                after,
+                                from,
+                                to,
+                                from_distance,
+                                to_distance,
+                                &preset,
+                                viscosity,
+                                grooves,
+                                impasto,
+                            );
+                            for candidate_index in 0..3 {
+                                gradients[epsilon_index][candidate_index] = (after_heights
+                                    [candidate_index]
+                                    - before_heights[candidate_index])
+                                    / (2.0 * epsilon);
+                            }
+                        }
+                        for pair_index in 0..5 {
+                            for candidate_index in 0..3 {
+                                let delta = (gradients[pair_index][candidate_index]
+                                    - gradients[pair_index + 1][candidate_index])
+                                    .abs();
+                                adjacent_abs_sum[pair_index][candidate_index] += delta;
+                                adjacent_max[pair_index][candidate_index] =
+                                    adjacent_max[pair_index][candidate_index].max(delta);
+                            }
+                        }
+                        comparisons += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    println!(
+        "  swept axial finite-difference stability: {comparisons} stroke-position/lane samples; adjacent step comparisons in document px"
+    );
+    for (candidate_index, name) in ["rounded", "continuous", "crossfade"]
+        .into_iter()
+        .enumerate()
+    {
+        print!("    {name:10}");
+        for pair_index in 0..5 {
+            print!(
+                " {:.3}->{:.3}:MAE={:.8}/MAX={:.8}",
+                epsilons[pair_index],
+                epsilons[pair_index + 1],
+                adjacent_abs_sum[pair_index][candidate_index] / comparisons.max(1) as f64,
+                adjacent_max[pair_index][candidate_index]
+            );
+        }
+        println!();
+    }
+}
+
+fn run_bundle_fullstroke_shading_candidates(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    run_swept_axial_gradient_stability_audit(presets);
+    run_bristle_derivative_audit();
+    run_bundle_height_gradient_audit();
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_bundle_fullstroke_shading_candidates.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "curve,pressure_profile,brush_size_px,poses,path_length_px,min_pressure,max_pressure,min_radius_px,max_radius_px,candidate,coverage_mae,coverage_rmse,coverage_max,coverage_support_mismatch,render_changed_pixels,render_mae_rgb,render_rmse_rgb,render_max_channel_error,render_changed_pixels_vs_rounded_final_field,render_mae_rgb_vs_rounded_final_field,render_max_rgb_vs_rounded_final_field,shade_mae_vs_rounded_final_field,shade_max_vs_rounded_final_field,normal_mean_angle_deg,normal_max_angle_deg"
+    )?;
+
+    println!("FULL-STROKE HEIGHT + NORMAL + FINAL RGB CANDIDATE MATRIX");
+    println!("  actual swept renderer is the image reference; all variants use identical real dab sequences");
+    println!("  rounded_current preserves production normals; analytic variants derive normals from the complete final max-unioned height map at 1 document pixel");
+    let curves = [
+        (StressCurve::TightCompoundInflections, "tight_compound"),
+        (StressCurve::FigureEightCrossing, "figure_eight"),
+    ];
+    let pressure_profiles = [
+        BundlePressureProfile::SteadyLow,
+        BundlePressureProfile::CompoundPulse,
+        BundlePressureProfile::SteadyHigh,
+    ];
+    let mut target_production: Option<Vec<[u8; 4]>> = None;
+    let mut target_images: Option<[Vec<[u8; 4]>; 4]> = None;
+    let mut fidelity_cases = 0usize;
+    let mut normal_scale_angle_sum = [[0.0f64; 3]; 3];
+    let mut normal_scale_angle_max = [[0.0f64; 3]; 3];
+    let mut normal_scale_samples = [[0usize; 3]; 3];
+    let normal_scale_pairs = [(0.5, 1.0), (1.0, 2.0), (2.0, 4.0)];
+    let mut case_count = 0usize;
+    let started = Instant::now();
+
+    for brush_size in [12.0, 24.0, 36.0, 48.0, 72.0] {
+        for (curve, curve_label) in curves {
+            for pressure_profile in pressure_profiles {
+                let case_started = Instant::now();
+                let case =
+                    render_bundle_fullstroke_case(presets, brush_size, curve, pressure_profile);
+                for candidate_index in 1..4 {
+                    for (pair_index, (first_step, second_step)) in
+                        normal_scale_pairs.into_iter().enumerate()
+                    {
+                        let scale_metrics = compare_bundle_normal_scales(
+                            &case.candidates[candidate_index].height,
+                            first_step,
+                            second_step,
+                        );
+                        let variant_index = candidate_index - 1;
+                        normal_scale_angle_sum[variant_index][pair_index] +=
+                            scale_metrics.angle_sum_deg;
+                        normal_scale_angle_max[variant_index][pair_index] = normal_scale_angle_max
+                            [variant_index][pair_index]
+                            .max(scale_metrics.max_angle_deg);
+                        normal_scale_samples[variant_index][pair_index] += scale_metrics.samples;
+                    }
+                }
+                let normal_reference = &case.candidates[1];
+                let mut case_rows = Vec::with_capacity(4);
+
+                for (index, label) in BundleCandidate::ALL.into_iter().enumerate() {
+                    let coverage_metrics =
+                        bundle_map_metrics(&case.baseline, &case.candidates[index].height);
+                    let render_metrics = bundle_render_metrics(
+                        &case.baseline_image,
+                        &case.baseline,
+                        &case.candidate_images[index],
+                        &case.candidate_images[1],
+                        &case.candidates[index],
+                        normal_reference,
+                    );
+
+                    if matches!(label, BundleCandidate::RoundedCurrent) {
+                        assert!(
+                            coverage_metrics.mae <= 1e-9
+                                && coverage_metrics.max_abs <= 1e-9
+                                && coverage_metrics.support_mismatch == 0,
+                            "current coverage reproduction failed: size={brush_size}, curve={curve_label}, pressure={}, mae={}, max={}, support={}",
+                            pressure_profile.label(),
+                            coverage_metrics.mae,
+                            coverage_metrics.max_abs,
+                            coverage_metrics.support_mismatch
+                        );
+                        assert!(
+                            render_metrics.changed_pixels == 0
+                                && render_metrics.max_channel_error == 0,
+                            "current final RGB reproduction failed: size={brush_size}, curve={curve_label}, pressure={}, changed={}, max_channel_error={}",
+                            pressure_profile.label(),
+                            render_metrics.changed_pixels,
+                            render_metrics.max_channel_error
+                        );
+
+                        fidelity_cases += 1;
+                    }
+
+                    writeln!(
+                        writer,
+                        "{curve_label},{},{brush_size:.2},{},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.9},{:.9},{:.9},{},{},{:.6},{:.6},{},{},{:.6},{},{:.9},{:.9},{:.6},{:.6}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        case.path_length,
+                        case.min_pressure,
+                        case.max_pressure,
+                        case.min_radius,
+                        case.max_radius,
+                        label.label(),
+                        coverage_metrics.mae,
+                        coverage_metrics.rmse,
+                        coverage_metrics.max_abs,
+                        coverage_metrics.support_mismatch,
+                        render_metrics.changed_pixels,
+                        render_metrics.mae_rgb,
+                        render_metrics.rmse_rgb,
+                        render_metrics.max_channel_error,
+                        render_metrics.changed_pixels_vs_rounded_final_field,
+                        render_metrics.mae_rgb_vs_rounded_final_field,
+                        render_metrics.max_rgb_vs_rounded_final_field,
+                        render_metrics.shade_mae,
+                        render_metrics.shade_max_error,
+                        render_metrics.normal_mean_angle_deg,
+                        render_metrics.normal_max_angle_deg
+                    )?;
+
+                    println!(
+                        "  {curve_label:16} pressure={:24} brush={brush_size:>5.0}px poses={:>4} {:26} coverageMAE={:.6} RGB_MAE={:.3} RGB_MAX={} normalMean={:.3}deg normalMax={:.3}deg rgbVsRoundAnalytic={:.3} rgbDeltaPixels={} changed={}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        label.label(),
+                        coverage_metrics.mae,
+                        render_metrics.mae_rgb,
+                        render_metrics.max_channel_error,
+                        render_metrics.normal_mean_angle_deg,
+                        render_metrics.normal_max_angle_deg,
+                        render_metrics.mae_rgb_vs_rounded_final_field,
+                        render_metrics.changed_pixels_vs_rounded_final_field,
+                        render_metrics.changed_pixels
+                    );
+                    case_rows.push(render_metrics);
+                }
+
+                if brush_size == 36.0
+                    && curve_label == "tight_compound"
+                    && matches!(pressure_profile, BundlePressureProfile::CompoundPulse)
+                {
+                    target_production = Some(case.baseline_image.clone());
+                    target_images = Some(std::array::from_fn(|i| case.candidate_images[i].clone()));
+                }
+                case_count += 1;
+                println!(
+                    "    production RGB fidelity: exact; rounded analytic vs production RGB MAE={:.4}; crossfade analytic vs production RGB MAE={:.4}; case {:.1}ms",
+                    case_rows[1].mae_rgb,
+                    case_rows[3].mae_rgb,
+                    case_started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
+    writer.flush()?;
+
+    if let (Some(production), Some(images)) = (target_production, target_images) {
+        let file_stem = "oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal";
+        let names = [
+            "rounded_current",
+            "rounded_final_field_normal",
+            "continuous_final_field_normal",
+            "crossfade_final_field_normal",
+        ];
+        for (index, name) in names.into_iter().enumerate() {
+            let path = output_dir.join(format!("{file_stem}_{name}.bmp"));
+            write_bundle_bmp(&path, CANVAS, CANVAS, &images[index])?;
+        }
+        let atlas = build_bundle_visual_atlas(&production, &images);
+        let atlas_path = output_dir.join(format!("{file_stem}_visual_atlas.bmp"));
+        write_bundle_bmp(&atlas_path, CANVAS * 2, CANVAS * 2, &atlas)?;
+        println!("  visual atlas: {}", atlas_path.display());
+        println!("  individual BMPs: {file_stem}_*.bmp");
+    }
+
+    println!(
+        "  completed cases={case_count}; rows={}; current renderer fidelity gates={fidelity_cases}/30; elapsed={:.2}s",
+        case_count * 4,
+        started.elapsed().as_secs_f64()
+    );
+    println!("  metrics CSV: {}", output_path.display());
+    println!("  final-height normal scale sensitivity (mean/max angle across painted support):");
+    for (variant_index, variant_name) in [
+        "rounded_final_field",
+        "continuous_final_field",
+        "crossfade_final_field",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        print!("    {variant_name:22}");
+        for (pair_index, (first_step, second_step)) in normal_scale_pairs.iter().enumerate() {
+            let count = normal_scale_samples[variant_index][pair_index].max(1) as f64;
+            print!(
+                " {:.1}->{:.1}px mean={:.4}deg max={:.4}deg",
+                first_step,
+                second_step,
+                normal_scale_angle_sum[variant_index][pair_index] / count,
+                normal_scale_angle_max[variant_index][pair_index]
+            );
+        }
+        println!();
+    }
+    println!("  analytic normals are derived from the final max-unioned document height map; local segment FD stability is reported separately");
+    println!("  all values remain normalized coverage, normal vectors and rendered RGB; no physical height units are implied");
+    Ok(())
+}
+
 fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Result<()> {
     let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
@@ -4499,7 +5891,7 @@ fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Res
         BundlePressureProfile::CompoundPulse,
         BundlePressureProfile::SteadyHigh,
     ];
-    let mut target_map: Option<[Vec<f32>; 3]> = None;
+    let mut target_map: Option<[Vec<f32>; 4]> = None;
     let mut target_baseline = Vec::new();
     let mut case_count = 0usize;
     let started = Instant::now();
@@ -4510,10 +5902,11 @@ fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Res
                 let case_started = Instant::now();
                 let case =
                     render_bundle_fullstroke_case(presets, brush_size, curve, pressure_profile);
-                let mut case_metrics = Vec::with_capacity(3);
+                let mut case_metrics = Vec::with_capacity(4);
                 for (index, label) in BundleCandidate::ALL.into_iter().enumerate() {
-                    let metrics = bundle_map_metrics(&case.baseline, &case.candidates[index]);
-                    if matches!(label, BundleCandidate::Rounded) {
+                    let metrics =
+                        bundle_map_metrics(&case.baseline, &case.candidates[index].height);
+                    if matches!(label, BundleCandidate::RoundedCurrent) {
                         assert!(
                             metrics.max_abs <= 0.001,
                             "rounded research renderer diverged: size={brush_size}, curve={curve_label}, pressure={}, max={}",
@@ -4575,7 +5968,7 @@ fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Res
                     && matches!(pressure_profile, BundlePressureProfile::CompoundPulse)
                 {
                     target_baseline = case.baseline.clone();
-                    target_map = Some(std::array::from_fn(|i| case.candidates[i].clone()));
+                    target_map = Some(std::array::from_fn(|i| case.candidates[i].height.clone()));
                 }
                 case_count += 1;
                 let fidelity = &case_metrics[0];
@@ -4594,15 +5987,15 @@ fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Res
         let mut map_writer = BufWriter::new(File::create(&map_path)?);
         writeln!(
             map_writer,
-            "x,y,production_ledger,rounded_research,continuous_count,crossfade"
+            "x,y,production_ledger,rounded_current,rounded_final_field_normal,continuous_final_field_normal,crossfade_final_field_normal"
         )?;
         for y in 128..384 {
             for x in 128..384 {
                 let i = y * CANVAS + x;
                 writeln!(
                     map_writer,
-                    "{x},{y},{:.8},{:.8},{:.8},{:.8}",
-                    target_baseline[i], maps[0][i], maps[1][i], maps[2][i]
+                    "{x},{y},{:.8},{:.8},{:.8},{:.8},{:.8}",
+                    target_baseline[i], maps[0][i], maps[1][i], maps[2][i], maps[3][i]
                 )?;
             }
         }
@@ -4610,7 +6003,7 @@ fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Res
     }
     println!(
         "  completed cases={case_count}; candidate rows={}; elapsed={:.2}s",
-        case_count * 3,
+        case_count * 4,
         started.elapsed().as_secs_f64()
     );
     println!("  metrics CSV: {}", output_path.display());

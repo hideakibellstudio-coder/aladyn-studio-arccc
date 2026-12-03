@@ -550,11 +550,11 @@ A concentracao dos maximos em praticamente a mesma coordenada nas escalas 32x e 
 - Os maximos de gradiente sao medidas do gradiente de coverage normalizado por pixel documental. Nao sao inclinacao, altura, micrometros ou volume de tinta.
 - Uma ROI, mesmo escolhida por um outlier observado, nao prova convergencia global nem valida um nivel espacial para o documento inteiro.
 
-**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. A Secao 3.13 identificou uma descontinuidade estrutural no perfil de cerdas causada pela quantizacao de `radius / 3`. A Secao 3.14 comparou as alternativas em 30 strokes completos e encontrou o crossfade como candidato numericamente mais promissor no campo de coverage. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura nem se promove qualquer kernel. A proxima etapa e validar inclinacao, normais, iluminacao e imagem final antes de repetir os ensaios espaciais.
+**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. A Secao 3.13 identificou uma descontinuidade estrutural no perfil de cerdas causada pela quantizacao da contagem de feixes. A Secao 3.14 comparou as alternativas em 30 strokes completos; a Secao 3.15 levou os candidatos ate a normal do campo final max-unido e a imagem RGB. O crossfade melhora coverage e indicadores de normal, mas nao vence universalmente em RGB. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura, nem se promove qualquer regra de feixes ou normal. A escala de derivacao da normal precisa ser explicita e testada em conjunto com a resolucao documental.
 
 ### 3.13 Causa da descontinuidade: quantizacao do numero de feixes de cerdas
 
-A inspeção dos perfis exportados na Secao 3.12 encontrou uma transicao abrupta de coverage junto ao maior outlier de gradiente. Esta rodada seguiu o caminho de calculo ate o kernel do renderer e identificou a origem: o numero de feixes e quantizado por pixel a partir do raio interpolado.
+A inspecao dos perfis exportados na Secao 3.12 encontrou uma transicao abrupta de coverage junto ao maior outlier de gradiente. Esta rodada seguiu o caminho de calculo ate o kernel do renderer e identificou a origem: o numero de feixes e quantizado por pixel a partir do raio interpolado.
 
 #### Evidencia espacial e ciclo de vida do segmento
 
@@ -649,10 +649,10 @@ O CSV `oil_stroke_bundle_count_audit.csv` registra cada pose, raio, pressao, con
 - **Causa identificada:** o arredondamento de `radius / 3` e a multiplicacao dessa contagem inteira na fase das cerdas introduzem mudanca discreta no campo de coverage.
 - **Projecao Hermite descartada para o segmento analisado:** a busca densa e Newton concordaram dentro de 0.0000606 no parametro, sem erro de distancia observavel.
 - **Nenhum patch de producao foi aplicado.** As quatro estrategias ainda sao comparadores de pesquisa.
-- A comparacao de tracos completos em multiplos tamanhos, geometrias e pressoes foi executada e esta registrada na Secao 3.14. A proxima prova deve validar inclinacao, normais, iluminacao difusa/especular e imagem final, mantendo as variantes em pesquisa.
-- A contagem fisica de cerdas e discreta; uma contagem continua nao deve ser adotada por conveniencia numerica sem justificar o significado material. A transicao cruzada mistura dois padroes de filamentos. Embora seja a melhor candidata numerica ate agora, ainda requer uma normal coerente e avaliacao visual controlada.
+- A comparacao de tracos completos esta registrada na Secao 3.14. A normal derivada do campo final max-unido e a imagem RGB estao avaliadas na Secao 3.15. O proximo benchmark deve comparar estimadores de gradiente na mesma escala documental e medir a sensibilidade a resolucao, sem promover qualquer variante.
+- A contagem fisica de cerdas e discreta; uma contagem continua nao deve ser adotada por conveniencia numerica sem justificar o significado material. A transicao cruzada mistura dois padroes de filamentos. O crossfade continua promissor para coverage, mas a Secao 3.15 mostra que a melhora de coverage e normal nao garante melhor RGB em todos os strokes. Nenhuma variante esta aprovada.
 
-**Conclusao provisoria:** o outlier de gradiente nao exige por si so aumentar a resolucao espacial. A evidencia localizou uma descontinuidade estrutural no kernel de cerdas; a Secao 3.14 demonstrou que o crossfade reduz os gradientes do coverage em strokes completos, mas ainda nao validou a superficie iluminada. Antes de decidir resolucao, formato de armazenamento ou arquitetura Heightfield, devemos validar a coerencia entre altura, normal e brilho. Os resultados continuam sendo do `StrokeInkLedger.coverage` normalizado, nao altura fisica, volume em micrometros ou calibracao de tinta real.
+**Conclusao provisoria:** o outlier de gradiente nao exige por si so aumentar a resolucao espacial. A evidencia localizou uma descontinuidade estrutural no kernel de cerdas; a Secao 3.14 comparou os candidatos em strokes completos e a Secao 3.15 avaliou normais derivadas do campo max-unido e imagens RGB. A normal depende da escala documental e o crossfade nao vence em todas as metricas visuais. Antes de decidir resolucao, formato de armazenamento ou arquitetura Heightfield, devemos comparar estimadores de gradiente e sua sensibilidade a resolucao. Os resultados continuam sendo do StrokeInkLedger.coverage normalizado, nao altura fisica, volume em micrometros ou calibracao de tinta real.
 
 ### 3.14 Comparacao das variantes em strokes completos
 
@@ -706,11 +706,11 @@ Nos 22 casos afetados, o crossfade mudou o estado de suporte (coverage maior que
 
 #### Decisao e limite da evidencia
 
-O crossfade e o candidato numericamente mais promissor ate aqui. Nos strokes onde existe troca de feixes, ele reduz o desvio contra o metodo atual em relacao a contagem continua e reduz a distribuicao de gradientes do campo de coverage. A contagem continua nao deve ser promovida enquanto o crossfade apresentar esse desempenho superior e enquanto o significado material de uma contagem fracionaria nao estiver definido.
+O crossfade e o candidato numericamente mais promissor para reduzir as descontinuidades do campo de coverage. A Secao 3.15 mostra, porem, que esse ganho nao se traduz em vitoria universal de RGB e que a normal derivada do campo final depende da escala documental. A contagem continua e o crossfade permanecem como variantes de pesquisa.
 
-**Nenhuma variante foi promovida para producao.** O estudo nao prova que a aparencia final seja melhor. O kernel de producao tambem deriva `bristle_frequency`, `bristle_phase` e `groove_slope` da contagem inteira para a normal e a iluminacao. O harness de coverage nao substituiu nem diferenciou esses termos; uma integracao direta do crossfade no relevo, mantendo a inclinacao atual, poderia produzir inconsistencias entre altura, normal e brilho.
+**Nenhuma variante foi promovida para producao.** A Secao 3.15 mostra que o crossfade melhora coverage, shade e indicadores angulares nos 22 casos afetados, mas o RGB pareado favorece o crossfade em 18/22 e a media RGB contra a imagem atual e pior que a do continuo. A normal do campo max-unido tambem altera a iluminacao e depende da escala de amostragem; perfil de feixes, escala de normal e modelo de shading continuam sendo decisoes separadas.
 
-A proxima prova deve derivar de forma coerente a inclinacao transversal da superficie candidata e recalcular a iluminacao difusa/especular, comparando imagens finais completas. Tambem deve incluir variacao de viscosidade, grooves, impasto, tip, textura e depletion, alem de inspecao visual controlada. Somente depois disso se pode decidir se o crossfade expressa melhor o comportamento de cerdas em contato ou se e necessario um modelo material diferente.
+A comparacao da normal do campo max-unido e da imagem RGB esta registrada na Secao 3.15. A proxima etapa deve comparar estimadores de gradiente (diferenca central, Sobel e derivadas suavizadas) na mesma escala documental e medir sua sensibilidade a resolucao. Depois, ampliar a matriz para viscosidade, grooves, impasto, tip, textura e depletion, sem promover o crossfade nem a normal do campo final para producao.
 
 Arquivos de diagnostico locais (ignorados pelo Git):
 
@@ -718,6 +718,102 @@ Arquivos de diagnostico locais (ignorados pelo Git):
 - `oil_bristle_bundle_fullstroke_36px_compound_map.csv`: mapa 256x256 do ledger real e das tres variantes no caso composto de 36 px.
 
 O exemplo e o protocolo sao os unicos arquivos de codigo/documentacao alterados nesta rodada. Nenhum arquivo de producao foi modificado. Todos os resultados sao normalizados e nao podem ser interpretados como micrometros, altura fisica ou volume de tinta
+### 3.15 Normais derivadas do campo de altura final e imagem RGB
+
+A Secao 3.14 demonstrou a diferenca entre contagem arredondada, continua e crossfade no campo normalizado de coverage. Esta etapa leva os quatro controles ate a imagem iluminada, com uma mudanca metodologica importante: as normais experimentais passam a ser calculadas **depois do stroke completo**, sobre o campo de altura/coverage final, ja combinado pelo maximo entre todos os segmentos. Isso evita estimar a normal de um segmento isolado quando outro segmento pode dominar a mesma regiao no ledger.
+
+Comando:
+
+~~~powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-fullstroke-shading-candidates-only
+~~~
+
+#### Quatro variantes e referencias
+
+Os mesmos 30 strokes da Secao 3.14 foram renderizados pelo `OilSweptStrokeRenderer` real. A imagem RGBA e o ledger real sao as referencias. O harness em pesquisa calcula:
+
+- `rounded_current`: altura/coverage e aproximacao de normal/shade atuais do motor.
+- `rounded_final_field_normal`: mesmo campo arredondado, mas normal obtida do gradiente do campo final max-unido.
+- `continuous_final_field_normal`: contagem continua e normal obtida do campo final max-unido.
+- `crossfade_final_field_normal`: relevo interpolado entre feixes inteiros vizinhos e normal obtida do campo final max-unido.
+
+As tres variantes de campo final usam a mesma regra de derivacao de normal, a mesma iluminacao difusa/especular e a mesma composicao RGB. A variavel e o campo de altura/coverage que alimenta a derivacao. O campo final incorpora o maximo entre segmentos e, portanto, tambem os cruzamentos e sobreposicoes do stroke.
+
+A normal e estimada por diferencas centrais no mapa documental, usando amostragem bilinear do campo final. O passo adotado nesta rodada e **1 px documental**, a escala nativa da grade. A implementacao usa `dH/dx` e `dH/dy` para construir o vetor normal e recalcula o shade a partir desse vetor. O alpha continua vindo da acumulacao do stroke. Textura, wet mix e depletion foram desativados para isolar relevo, normal e iluminacao.
+
+#### Sensibilidade da normal a escala
+
+A comparacao entre passos de diferenca central produziu:
+
+| Passos comparados | Desvio angular medio | Desvio angular maximo |
+|---|---:|---:|
+| 0.5 px vs 1 px | 0.0000 graus | 0.0000 graus |
+| 1 px vs 2 px | 2.7254 graus | 13.4020 graus |
+| 2 px vs 4 px | 2.5850 graus | 12.4339 graus |
+
+O resultado 0.5 px vs 1 px e uma equivalencia matematica da interpolacao bilinear usada: os dois passos produzem a mesma diferenca central neste raster. Nao representa convergencia independente em duas escalas. Ao aumentar o passo para 2 px, a normal muda em media 2.73 graus; para 4 px, muda mais 2.59 graus em media frente a escala de 2 px.
+
+Portanto, a normal derivada de um Heightfield digital depende da escala de leitura. O passo de 1 px e uma convencao de amostragem documental usada no benchmark, nao uma escala fisica universal nem um parametro calibrado para tinta real. Qualquer arquitetura de normal/shading deve tornar essa escala explicita e testar seu comportamento em diferentes resolucoes.
+
+#### Abordagem longitudinal por segmento descartada
+
+Uma primeira tentativa estimou a derivada longitudinal por diferencas centrais, reavaliando o mesmo segmento swept em pontos deslocados ao longo da tangente. Foram usados 288 pares stroke/posicao/faixa transversal, com dabs reais do `BrushEngine`, dois caminhos, pressoes composta e alta e tamanhos de 24 a 72 px.
+
+O passo foi varrido em 0.16, 0.08, 0.04, 0.02, 0.01 e 0.005 px. As diferencas entre derivadas sucessivas nao apresentaram convergencia monotona: em varios casos o erro cresceu ao reduzir o passo, especialmente em 0.01 -> 0.005 px. A quantizacao subpixel e a propria geometria local do swept tornam essa diferenca numerica sensivel ao passo. **Essa derivada por segmento foi descartada e nao alimenta as normais das imagens desta secao.** Os valores permanecem impressos no benchmark como diagnostico reproduzivel da hipotese rejeitada.
+
+As auditorias independentes da fase/perfil de cerdas (972 diferencas centrais) e da funcao suave de altura (2.556 diferencas centrais) continuam passando com erro maximo inferior a 0.0000005. Elas verificam as formulas auxiliares, mas nao substituem a estimativa de normal do campo final adotada acima.
+
+#### Fidelidade do metodo de producao
+
+O controle `rounded_current` passou em **30/30 strokes**:
+- coverage: MAE zero, MAX zero e zero pixels com divergencia de suporte;
+- RGB final: zero pixels diferentes e erro maximo de canal zero.
+
+Assim, a referencia experimental reproduz exatamente a saida RGB atual do motor quando conserva a aproximacao de normal de producao. A variante `rounded_final_field_normal` isola a mudanca de derivar a normal do campo max-unido, sem mudar a formula de contagem de feixes.
+
+#### Resultados com normais do campo final
+
+Nos **22 casos** em que o campo mudou em relacao ao metodo arredondado:
+
+| Indicador, crossfade contra continuo | Casos em que crossfade melhora | Media do continuo | Media do crossfade |
+|---|---:|---:|---:|
+| MAE do coverage contra o metodo atual | 22/22 | 0.01803 | 0.01550 |
+| MAE de shade contra rounded final-field normal | 22/22 | 0.008095 | 0.006945 |
+| Desvio angular medio da normal | 22/22 | 1.1155 graus | 0.9561 graus |
+| Desvio angular maximo medio da normal | 22/22 | 5.395 graus | 4.013 graus |
+| MAE RGB pareado contra rounded final-field normal | 18/22 | 0.9491 | 0.8865 |
+
+O crossfade reduziu o MAE RGB pareado medio em **6.6%** nos 22 casos afetados, mas perdeu para o continuo em quatro combinacoes:
+- curva composta, 36 px, pressao alta: 0.9135 (continuo) vs 1.0404 (crossfade);
+- figura-oito, 36 px, pressao alta: 1.0342 vs 1.2165;
+- curva composta, 72 px, pressao baixa: 0.5108 vs 0.6758;
+- figura-oito, 72 px, pressao baixa: 0.5791 vs 0.7264.
+
+Quando comparadas diretamente com a imagem atual do motor em todos os 30 strokes, as medias do MAE RGB foram:
+- `rounded_final_field_normal`: **1.9993**;
+- `continuous_final_field_normal`: **2.4425**;
+- `crossfade_final_field_normal`: **2.5257**.
+
+Isso significa que o crossfade tem melhor resultado pareado que o continuo em 18 dos 22 casos afetados, mas sua media RGB contra o renderer atual e ligeiramente pior que a do continuo. A imagem atual nao e uma referencia fisica de verdade; e, contudo, o comportamento de compatibilidade que precisamos medir. Os dois comparadores respondem perguntas diferentes e nao devem ser confundidos.
+
+#### Inspecao visual e decisao
+
+Foram gerados e inspecionados o atlas 2x2 e o zoom 4x do stroke de 36 px, curva composta e pressao variavel:
+- `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_visual_atlas.bmp`;
+- `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_zoom_compare.png`.
+
+As mudancas dos sulcos e da iluminacao sao localizadas e visiveis em ampliacao; em escala do stroke, as quatro imagens permanecem proximas. A inspecao nao demonstra uma melhoria visual universal do crossfade. O resultado tambem confirma que substituir a aproximacao de normal atual pela derivacao do campo final muda bastante a distribuicao de brilho, mesmo quando a altura arredondada permanece igual.
+
+**Decisao: nenhuma variante foi promovida para producao.** O crossfade continua promissor para reduzir descontinuidades de coverage e para reduzir o desvio de shade/normal nos 22 casos afetados. Porem, o RGB final nao vence em todos os casos e sua media contra a saida atual e pior que a do continuo. A normal de campo final e conceitualmente mais alinhada a uma superficie documental max-unida, mas sua escala de derivacao precisa ser tratada como parte explicita do modelo.
+
+Proxima prova: comparar filtros/estimadores de gradiente do campo final na mesma escala documental (diferenca central, Sobel e derivadas suavizadas), medir sua sensibilidade a resolucao e densidade de amostragem e inspecionar os mesmos strokes em imagens finais. Depois ampliar a matriz para viscosidade, grooves, impasto, tip, textura e depletion. Nenhum desses resultados corresponde a altura fisica, micrometros, volume de tinta ou calibracao de oleo real.
+
+Arquivos locais ignorados pelo Git:
+- `oil_bristle_bundle_fullstroke_shading_candidates.csv`: 120 linhas, quatro variantes por stroke;
+- `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_visual_atlas.bmp`: atlas 2x2;
+- `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_zoom_compare.png`: recorte ampliado 4x.
+
+
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
 ### 4.1 Padroes de referencia obrigatorios
