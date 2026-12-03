@@ -1306,6 +1306,102 @@ Artefatos desta etapa:
 
 Nenhum codigo de producao, preset padrao ou formato do documento foi alterado nesta etapa.
 
+### 3.23 Auditoria da entrada real da caneta e contrato de captura/replay
+
+Esta auditoria foi somente leitura. O caminho de entrada existente foi rastreado da camada WebView2 ate o motor Rust. A conclusao e que o projeto ja possui uma boa **telemetria de entrega**, mas ainda nao possui uma captura lossless e reproduzivel de strokes reais.
+
+#### Caminho efetivo de um stroke
+
+~~~text
+WebView2 PointerEvent
+  -> CanvasViewport
+  -> getCoalescedEvents() em ordem
+  -> clientX/clientY mapeados para coordenadas do documento
+  -> normalizacao de pressure e tilt
+  -> PointerSample { x, y, pressure, tiltX, tiltY, timestampMs }
+  -> StudioBridge adapter
+  -> NativeEngineSessionClient (fila FIFO, sequencia e ACK)
+  -> NativePointerSample no host Tauri
+  -> AladynPaintingEngineFacade
+  -> Engine::begin_stroke / move_stroke
+  -> pressure calibration
+  -> StrokeEngine stabilization e emit_spaced_samples
+  -> BrushEngine::build_dabs_for_sample
+  -> rasterizacao dos dabs
+~~~
+
+A fonte das amostras por contato e o Pointer Events do WebView2. O modulo Tauri tablet_win32 consulta GetPointerDevices e GetPointerDeviceProperties para inventariar dispositivos e capacidades HID, mas nao entrega uma segunda corrente de amostras. O contrato NativeTabletInfo inclui nome, classe integrada/externa, contatos maximos, faixa logica de pressao, tilt, twist e disponibilidade das propriedades. Ele nao exporta um identificador de dispositivo que possa ser associado ao PointerEvent.pointerId. Esse ID e apenas a identidade do ponteiro dentro do fluxo WebView, nao um serial HID.
+
+#### O que a captura v2 efetivamente preserva
+
+A captura atual esta implementada em src/ui/core/canvas-viewport/pen-input-diagnostics.ts e e ligada em src/ui/boundary/index.tsx ao tab Caneta do Developer Inspector.
+
+| Etapa | Comportamento verificado |
+|---|---|
+| Pointer down | Mapeia para documento, normaliza e envia um PointerSample; notifica o recorder depois do envio ao bridge |
+| Pointer move | Recupera eventos coalescidos, preserva a ordem, inclui o evento pai se ele acrescentar informacao, mapeia/normaliza e envia cada amostra |
+| Recorder v2 | Armazena apenas pressure, tiltX, tiltY e timestampMs |
+| Contagem | Preserva contagem total, eventos, coalescidas, invalidas, timestamps regressivos e estatisticas de pressao/tilt |
+| Buffer | Ring buffer de 4096 amostras; o JSON exporta a janela retida, nao toda a sequencia quando ha overflow |
+| Entrega nativa | Correlaciona requestId, sessionId, sequence, contagem de amostras, timestamps extremos, ACK/uncertain e round-trip |
+| Inventario | Exporta a lista Windows de dispositivos e capacidades consultadas |
+
+A captura v2 observa exatamente os PointerSample normalizados enviados pelo canvas, mas descarta varios campos antes de exportar. PenInputSampleBatch recebe pointerId e phase, porem o recorder nao os preserva nas amostras. O tipo armazenado PenInputDiagnosticSample nao possui x/y. Tambem nao guarda clientX/clientY, pressao anterior a normalizacao, buttons/button, twist, dimensoes do contato ou outros campos do PointerEvent.
+
+A v2 nao grava pointerup nem pointercancel; portanto, nao delimita strokes e nao permite separar liftoff normal de cancelamento. O relatorio tambem nao inclui um snapshot completo do preset resolvido, da calibracao de pressao, do viewport ou do documento base. A lista HID anexada ao export e contexto de inventario, nao uma identificacao provada da caneta que gerou cada evento.
+
+**Conclusao:** a v2 e adequada para diagnosticar distribuicao de pressao/tilt, frequencia aparente e confirmacao de entrega. Nao deve ser usada como arquivo de replay, dataset espacial ou prova de que todas as amostras antigas de uma sessao longa foram preservadas.
+
+#### Uma segunda classe de artefato: Stroke Replay Capture v1
+
+A recomendacao e manter aladyn.pen-input-diagnostics/v2 inalterado e criar um artefato separado, aladyn.stroke-replay/v1. Sao duas finalidades diferentes:
+
+- *Diagnostico*: estatisticas, buffers recentes e observabilidade de entrega.
+- *Replay*: sequencia completa, ordenada e sem descarte silencioso, suficiente para reconstruir a entrada que o motor recebeu e o contexto em que a processou.
+
+O novo artefato deve conter quatro fluxos correlacionados, sem fundi-los num unico conceito de "amostra":
+
+1. **Eventos fisicos observados pelo WebView2.** pointerdown, pointermove, pointerup e pointercancel, incluindo o motivo quando conhecido. Em movimentos, preservar a lista efetivamente retornada por getCoalescedEvents() e o evento pai quando o helper o acrescentar. Cada item deve preservar o indice/origem dentro do lote, pointerId local, pointerType, isPrimary, clientX/clientY, button/buttons, timeStamp e os campos disponiveis de pressure, tiltX/Y, twist, tangentialPressure, width/height, altitudeAngle e azimuthAngle. Campos ausentes ou nao finitos devem permanecer distinguiveis de um zero real.
+
+2. **Amostras mapeadas e enviadas ao bridge.** Para cada evento-fonte que gere uma amostra, guardar o PointerSample exato enviado: x/y do documento, pressure apos normalizacao, tilt apos fallback, timestampMs e indice do evento bruto correspondente. A coleta bruta e a conversao devem ocorrer numa unica leitura ordenada do evento/coalesced list, para evitar que duas chamadas a getCoalescedEvents produzam sequencias diferentes.
+
+3. **Comandos que afetam a simulacao do stroke.** Registrar em ordem pointer_down, cada amostra de pointer_move, tick_stroke_catchup com o currentTimeMs exato, pointer_up e pointer_cancel. Preservar os limites de cada evento de movimento e os indices de amostras associados. A captura deve distinguir o que veio do dispositivo do que foi solicitado pelo scheduler da aplicacao.
+
+4. **Entrega e ambiente de reproducao.** Associar os eventos de entrega nativa existentes (session, sequence, contagem e ACK) sem duplicar payload. Guardar o commit do aplicativo/motor, versoes de runtime relevantes, performance.timeOrigin, viewport CSS rect, zoom/pan/rotacao/flip, devicePixelRatio, dimensoes do documento, preset resolvido, calibracao de pressao, cor, simetria, selecao, alpha-lock e estado inicial do documento/camada. O inventario Windows deve ser uma fotografia datada do ambiente. A identificacao do dispositivo ativo deve ser informada como desconhecida ou anotada manualmente; nao inferir uma ligacao entre pointerId e um item do inventario.
+
+#### Por que o replay precisa de mais que os eventos fisicos
+
+O motor nao rasteriza diretamente cada PointerEvent. No begin_stroke e em cada move_stroke, ele aplica PressureCalibrationSpec, executa StrokeEngine::stabilize_sample, estima velocidade e deriva espacamento com base no preset. emit_spaced_samples pode produzir varias poses entre amostras fisicas; a quantidade pode ser limitada por limites de dabs dependentes do raio. Cada pose alimenta BrushEngine::build_dabs_for_sample e a rasterizacao.
+
+Ha ainda dois comandos de controle que alteram o resultado:
+
+- O loop RAF do CanvasViewport chama tickStrokeCatchup(performance.now()) quando um stroke continua ativo e houve pelo menos 20 ms sem movimento. Esse comando pode gerar amostras suavizadas e dabs adicionais sem um novo evento do dispositivo. Os timestamps e a ordem desses ticks precisam ser reproduzidos.
+- pointer_up chama end_stroke, que esvazia o lookahead restante e aplica o taper final. pointer_cancel chama cancel_stroke e descarta esse caminho de finalizacao.
+
+Logo, uma lista de coordenadas com pressao nao e suficiente para reproduzir a pintura. O arquivo deve armazenar a sequencia ordenada de entrada e comandos de controle. O replay deve usar o mesmo commit, preset, calibracao e documento inicial. Se a saida do replay nao reproduzir o hash/estado de referencia sob o mesmo build, a proxima investigacao deve adicionar uma trilha derivada de poses/dabs no motor de pesquisa; nao assumir que a telemetria de input prova equivalencia interna.
+
+#### Restricoes para implementacao
+
+- Captura explicitamente opt-in, local e de pesquisa; nao altera o renderizador nem o protocolo persistente do documento.
+- Nao adicionar um segundo caminho Windows Raw Input/WM_POINTER para amostras. Isso criaria duas fontes de gesto; WebView2 continua sendo a fonte usada pelo produto. A enumeracao Tauri permanece apenas metadado do ambiente.
+- Nao reutilizar o ring buffer v2 como arquivo de replay. Um replay parcial e invalido: limite de memoria deve ser medido, e qualquer overflow deve marcar a captura como incompleta e impedir sua apresentacao como dataset lossless.
+- A captura deve registrar um stroke completo desde down ate up/cancel, com identificador local e ordem monotona dos eventos. Uma captura interrompida por perda de foco/ponteiro deve ser marcada como interrompida, nunca fechada artificialmente como sucesso.
+- Quando desligada, a captura nova nao deve introduzir serializacao, alocacao de arrays ou IPC no caminho de pintura. Quando ligada, a extracao de campos brutos deve acontecer apenas uma vez por evento/batch e nao deve mudar os valores enviados ao bridge.
+- O documento inicial precisa ser reproduzivel. Preferir uma camada/documento de teste controlado e guardar o snapshot ou um arquivo base com hash; nao executar comparacoes de replay sobre um estado inicial desconhecido.
+- pointerId identifica o fluxo do navegador, nao o modelo ou serial fisico do dispositivo. O inventario HID deve ser guardado como contexto, e a identidade ativa deve permanecer explicitamente nao vinculada quando nao puder ser provada.
+
+#### Gates de validacao antes de coletar o dataset de artistas
+
+1. Testes unitarios provam ordem e correspondencia 1:1 entre eventos brutos, coalescidas e PointerSample mapeado, incluindo evento pai duplicado/nao duplicado, valores nao finitos e fallback de normalizacao.
+2. Testes de ciclo de vida cobrem down/move/up, cancel, lost pointer capture, troca de ponteiro e strokes interrompidos.
+3. Testes de scheduler registram e reproduzem os ticks de catch-up com os mesmos performance.now e na mesma ordem dos eventos do pointer.
+4. Teste de overflow comprova que uma captura incompleta e marcada como invalida; nao ha descarte circular silencioso no artefato lossless.
+5. Replay sobre o mesmo documento inicial, build, preset e calibracao reproduz o hash/estado de saida de referencia. O processo deve declarar quais partes sao bit-exact e quais usam tolerancia numerica.
+6. A captura desligada mantem o mesmo fluxo de bridge e os mesmos resultados do renderer, sem comandos adicionais.
+
+**Decisao desta auditoria:** nao alterar agora o renderer, PointerSample do contrato de producao, protocolo de sessao nativa ou documento. Primeiro implementar e validar a captura/replay em camada de diagnostico opt-in. Somente depois de existir um conjunto de strokes reais reproduziveis deve-se iniciar comparacao visual cega entre pipelines de gradiente.
+
+
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
 ### 4.1 Padroes de referencia obrigatorios
@@ -1591,6 +1687,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
 - **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material, blend central/Sobel, holdout tip-gated, matriz ampliada de movimento/pressao/cadencia e custo dos pipelines, sempre em coverage normalizado.
 - **analyze_heightfield_oil_motion_cadence.py** - agregacao reproduzivel do holdout de trajetoria, pressao e espacamento, com asserts de integridade e dos limites do tip-gate.
+- **pen-input-diagnostics.ts / pointer-input.ts / CanvasViewport / native_session.rs** - cadeia auditada da captura v2 e do processamento de amostras no WebView2, bridge, host Tauri e motor Rust; especificacao Stroke Replay Capture v1 na Secao 3.23.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
