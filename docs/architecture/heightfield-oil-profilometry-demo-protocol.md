@@ -806,13 +806,126 @@ As mudancas dos sulcos e da iluminacao sao localizadas e visiveis em ampliacao; 
 
 **Decisao: nenhuma variante foi promovida para producao.** O crossfade continua promissor para reduzir descontinuidades de coverage e para reduzir o desvio de shade/normal nos 22 casos afetados. Porem, o RGB final nao vence em todos os casos e sua media contra a saida atual e pior que a do continuo. A normal de campo final e conceitualmente mais alinhada a uma superficie documental max-unida, mas sua escala de derivacao precisa ser tratada como parte explicita do modelo.
 
-Proxima prova: comparar filtros/estimadores de gradiente do campo final na mesma escala documental (diferenca central, Sobel e derivadas suavizadas), medir sua sensibilidade a resolucao e densidade de amostragem e inspecionar os mesmos strokes em imagens finais. Depois ampliar a matriz para viscosidade, grooves, impasto, tip, textura e depletion. Nenhum desses resultados corresponde a altura fisica, micrometros, volume de tinta ou calibracao de oleo real.
+A comparacao de estimadores, resolucao espacial e densidade de dabs foi executada e registrada na Secao 3.16. Proxima prova: avaliar a estabilidade dos estimadores sob variacoes independentes de viscosidade, grooves, impasto, tip, textura e depletion, mantendo o mesmo protocolo de imagem e as mesmas verificacoes de fidelidade. Nenhum desses resultados corresponde a altura fisica, micrometros, volume de tinta ou calibracao de oleo real.
 
 Arquivos locais ignorados pelo Git:
 - `oil_bristle_bundle_fullstroke_shading_candidates.csv`: 120 linhas, quatro variantes por stroke;
 - `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_visual_atlas.bmp`: atlas 2x2;
 - `oil_bristle_36px_tight_compound_pressure_pulse_final_field_normal_zoom_compare.png`: recorte ampliado 4x.
 
+
+### 3.16 Estimadores de gradiente, resolucao de leitura e densidade real de dabs
+
+A Secao 3.15 mostrou que a normal derivada do campo final depende do passo documental. Esta etapa separa tres perguntas que nao devem ser misturadas:
+
+1. Qual estimador de gradiente reduz a variacao angular local sem deslocar excessivamente a imagem?
+2. O que acontece quando a mesma superficie e lida em uma grade mais grossa?
+3. Quanto a sequencia real de dabs altera o campo final e as normais?
+
+O estudo permanece em um harness de pesquisa no exemplo Rust. Nenhum kernel de producao, preset, documento ou formato de arquivo foi alterado.
+
+Comando:
+
+~~~powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-gradient-estimator-matrix-only
+~~~
+
+#### Validacao analitica dos kernels
+
+Foram comparados tres estimadores, todos expressos em pixels documentais:
+
+- central_2tap: diferenca central simetrica com um vizinho de cada lado.
+- sobel_3x3: derivada Sobel em uma dimensao combinada com suavizacao transversal 3x3.
+- binomial_5x5: kernel derivativo [-1,-2,0,2,1] combinado com suavizacao binomial [1,4,6,4,1].
+
+Antes do uso nos strokes, cada kernel foi aplicado a um plano sintetico com gradiente conhecido dH/dx = 0.013 e dH/dy = -0.021, e a um campo constante. Para cada estimador, foram verificados 286 componentes do gradiente no interior do plano, sem a regiao de borda afetada pelo padding.
+
+| Estimador | MAE no plano | Erro maximo no plano | Maximo no campo constante |
+|---|---:|---:|---:|
+| Central 2-tap | 0.0000000043 | 0.0000000184 | 0 |
+| Sobel 3x3 | 0.0000000030 | 0.0000000114 | 0 |
+| Binomial 5x5 | 0.0000000012 | 0.0000000044 | 0 |
+
+Os tres kernels recuperam o gradiente conhecido dentro da tolerancia de 1e-6 e produzem zero em um campo constante. Isso valida sinal, coeficientes e normalizacao do codigo experimental. Nao valida, por si so, qual filtro representa melhor a superficie de tinta.
+
+#### Matriz de estimadores em strokes completos
+
+Foram processados os mesmos 30 casos completos da matriz anterior: tamanhos de 12, 24, 36, 48 e 72 px; dois caminhos de estresse; tres envelopes de pressao. Cada caso foi avaliado com tres campos finais (rounded, continuous e crossfade) e tres estimadores, totalizando **270 combinacoes**.
+
+Todos os estimadores recebem exatamente o mesmo campo de altura final max-unido. A unica variavel desta matriz e a derivacao do gradiente. A comparacao central na escala nativa e tambem um controle de identidade: ela precisa reproduzir exatamente a saida da implementacao anterior. Os 30 casos passaram por essa identidade, com desvio angular zero, shade MAE zero e RGB identico ao controle central.
+
+Para quantificar a variacao local, normal_neighbor_mean_angle_deg mede o angulo entre cada par de normais horizontal ou vertical adjacentes no qual os dois pixels pertencem ao suporte pintado (height > 0.002). O P95 e o maximo sao calculados sobre os mesmos pares. A metrica nao inclui pares entre tinta e fundo, nao mede curvatura fisica e nao e uma especificacao de rugosidade metrologica.
+
+Resultados medios nos 30 strokes, usando o campo rounded como referencia principal:
+
+| Estimador | Desvio angular medio contra central | Roughness angular media entre vizinhos | P95 angular | Shade MAE contra central | RGB MAE contra o motor atual |
+|---|---:|---:|---:|---:|---:|
+| Central 2-tap | 0.0000 graus | 4.4616 graus | 9.5400 graus | 0 | 1.9993 |
+| Sobel 3x3 | 1.2185 graus | 3.3628 graus | 7.5731 graus | 0.009696 | 2.3497 |
+| Binomial 5x5 | 2.6348 graus | 2.0079 graus | 4.7145 graus | 0.018797 | 3.3008 |
+
+O Sobel reduz a variacao angular media entre vizinhos em **24.6%** contra a diferenca central. O binomial 5x5 reduz essa variacao em **55.0%**. O P95 cai aproximadamente 20.6% com Sobel e 50.6% com o binomial. A reducao e sistematica nos tres campos finais; no crossfade, por exemplo, a roughness media passa de 4.0573 graus (central) para 3.0418 (Sobel) e 1.8400 graus (binomial).
+
+A suavizacao tem custo visual. Na referencia rounded, a diferenca media das normais contra central e 1.2185 graus para Sobel e 2.6348 para binomial. O RGB MAE contra a imagem atual do motor passa de 1.9993 para 2.3497 e 3.3008, respectivamente. O Sobel altera menos a imagem que o binomial, mas nao preserva exatamente o comportamento atual. O binomial produz a menor variacao angular local, mas tambem o maior deslocamento de shading/RGB nesta matriz.
+
+O resultado nao permite chamar o binomial de melhor superficie apenas porque seus pixels vizinhos tem normais mais parecidas. A diferenca central preserva a resposta de maior frequencia e a compatibilidade atual; Sobel ocupa um ponto intermediario; binomial remove mais variacao local junto com mais detalhe. A roughness angular e uma medida do campo calculado, nao uma medida independente da verdade fisica.
+
+#### Sensibilidade a resolucao da grade de leitura
+
+A mesma altura final 512x512 foi reduzida por media de area para pitches de 2 e 4 px documentais. O gradiente foi calculado na grade reduzida e os campos de gradiente foram reamostrados bilinearmente para a grade original antes da construcao das normais e do RGB.
+
+A matriz contem seis strokes completos (12, 36 e 72 px; curva composta e figura-oito), tres campos finais e tres estimadores, totalizando **162 linhas**. A tabela abaixo resume o campo rounded:
+
+| Estimador | Pitch | Desvio angular contra pitch nativo | Roughness angular media apos reamostragem | Shade MAE | RGB MAE contra nativo |
+|---|---:|---:|---:|---:|---:|
+| Central 2-tap | 1 px | 0 graus | 4.4882 graus | 0 | 0 |
+| Central 2-tap | 2 px | 4.0410 graus | 1.1801 graus | 0.030227 | 2.8612 |
+| Central 2-tap | 4 px | 5.4687 graus | 0.4329 graus | 0.040258 | 3.8057 |
+| Sobel 3x3 | 1 px | 0 graus | 3.3456 graus | 0 | 0 |
+| Sobel 3x3 | 2 px | 3.5730 graus | 0.8490 graus | 0.026908 | 2.5505 |
+| Sobel 3x3 | 4 px | 4.8386 graus | 0.3318 graus | 0.036318 | 3.4280 |
+| Binomial 5x5 | 1 px | 0 graus | 2.1108 graus | 0 | 0 |
+| Binomial 5x5 | 2 px | 2.7499 graus | 0.5760 graus | 0.020654 | 1.9587 |
+| Binomial 5x5 | 4 px | 3.8150 graus | 0.2132 graus | 0.028702 | 2.7029 |
+
+A roughness menor na grade de 4 px decorre da remocao de detalhe pela media de area e pela reamostragem. Ao mesmo tempo, as normais se afastam da solucao nativa em varios graus e o RGB muda. Essa operacao **nao e um renderer 2x/4x independente** nem um estudo de convergencia por supersampling: ela mede somente a degradacao/reconstrucao de uma superficie ja rasterizada. Nao se pode usar a tabela para concluir que uma grade grossa e melhor, ou que uma grade fina corresponde a geometria fisica correta.
+
+No crossfade, os desvios angulares contra o campo nativo foram um pouco menores que no campo arredondado em todos os pitches testados, mas continuaram relevantes: 3.6221 graus em 2 px e 5.0082 em 4 px com central; 3.2003 e 4.4664 com Sobel; 2.5418 e 3.6484 com binomial.
+
+#### Sensibilidade a densidade real de dabs
+
+Para separar a densidade de amostragem da escala de leitura do gradiente, o harness voltou a construir a sequencia real de dabs. A razao de espacamento do preset foi variada entre 0.04, 0.08 e 0.16; cada valor gera uma sequencia diferente no BrushEngine, e todo o ciclo do stroke foi preservado. A referencia nominal e 0.08.
+
+Foram usados seis cenarios representativos: 12 px composto; 36 px composto com pressao baixa e composta; 36 px figura-oito; 72 px composto; 72 px figura-oito com pressao alta. O conjunto tem **162 comparacoes** (seis strokes, tres cadencias, tres campos de altura e tres estimadores).
+
+| Spacing ratio | MAE de coverage contra 0.08 | Normal delta central | Normal delta Sobel | Normal delta binomial | RGB MAE central | RGB MAE Sobel | RGB MAE binomial |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.04 | 0.00133277 | 0.0837 graus | 0.0699 graus | 0.0425 graus | 0.1310 | 0.1222 | 0.1028 |
+| 0.08 | 0 | 0 graus | 0 graus | 0 graus | 0 | 0 | 0 |
+| 0.16 | 0.00309234 | 0.1868 graus | 0.1565 graus | 0.0946 graus | 0.2799 | 0.2626 | 0.2186 |
+
+Nos seis casos escolhidos, a cadencia 0.04 fica mais proxima do resultado nominal 0.08 do que a cadencia 0.16. A diferenca de coverage e de RGB cresce quando o espacamento e aumentado. Isso e evidencia de sensibilidade da rasterizacao ao caminho de amostragem, nao prova de que 0.04 seja a cadencia ideal para todos os tamanhos, pressoes ou materiais. A matriz de densidade e um subconjunto deliberado de seis strokes, nao a matriz completa de 30 casos.
+
+#### Inspecao visual e decisao
+
+Foram gerados e inspecionados:
+- oil_bristle_gradient_estimators_36px_tight_compound_pulse_3x3.bmp: linhas por campo de altura (rounded, continuous, crossfade) e colunas por estimador (central, Sobel, binomial);
+- oil_bristle_gradient_estimators_36px_tight_compound_pulse_production.bmp: referencia RGB do motor atual.
+
+No atlas, as diferencas entre estimadores sao visiveis, mas discretas na escala integral do stroke. As metricas confirmam que nao se trata apenas de diferenca de exibicao: roughness, direcao das normais, shade e RGB mudam de forma sistematica.
+
+**Decisao: nenhum estimador foi promovido para producao.** A diferenca central permanece o controle de compatibilidade; Sobel 3x3 e o candidato mais equilibrado para uma proxima prova porque reduz cerca de um quarto da roughness angular com menor desvio de imagem que o binomial; binomial 5x5 permanece um limite de suavizacao mais forte, nao uma escolha aprovada. Nenhum deles foi comparado com um perfilometro ou com tinta a oleo fisica calibrada.
+
+Proxima etapa: repetir a comparacao Sobel/central em uma matriz controlada de viscosidade, grooves, impasto e formato da ponta, depois incluir textura e depletion separadamente. A seguir, medir custo computacional e memoria somente para os candidatos que sobreviverem a comparacao de imagem. A decisao de arquitetura ainda depende da auditoria do Heightfield persistente no documento, de dados metrologicos reais e da integracao com tiles, COW, historico, serializacao e compositor.
+
+Arquivos locais ignorados pelo Git:
+- oil_bristle_bundle_gradient_estimators.csv: 270 combinacoes em 30 strokes;
+- oil_bristle_bundle_gradient_resolution.csv: 162 comparacoes de pitch;
+- oil_bristle_bundle_gradient_pose_density.csv: 162 comparacoes de cadencia;
+- oil_bristle_gradient_estimators_36px_tight_compound_pulse_3x3.bmp: atlas visual 3x3;
+- oil_bristle_gradient_estimators_36px_tight_compound_pulse_production.bmp: referencia RGB do motor atual.
+
+Todos os valores de altura/coverage continuam normalizados e adimensionais. Nenhuma dessas medidas representa micrometros, altura fisica ou volume de tinta.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -1097,7 +1210,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
-- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, estudo de quantizacao das cerdas e matriz de candidatos em 30 strokes completos, sempre no coverage normalizado do renderer.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, 30 strokes completos, estimadores de gradiente, pitch de leitura e densidade real de dabs, sempre em coverage normalizado.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
