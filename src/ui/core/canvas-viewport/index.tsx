@@ -22,10 +22,12 @@ import {
 import { StudioThemeTokens } from '../../utils/theme';
 import { WebGLViewportRenderer } from './webgl-viewport-renderer';
 import {
+  getCoalescedDocumentPointerBatch,
   getCoalescedDocumentPointerSamples,
   normalizePointerPressure,
 } from './pointer-input';
 import type { PenInputSampleBatch } from './pen-input-diagnostics';
+import type { StrokeReplayCommandInput } from './stroke-replay-capture';
 import {
   calculateViewportRotationFromDrag,
   calculateViewportRotationFromHorizontalDrag,
@@ -39,6 +41,10 @@ interface CanvasViewportProps {
   onChangeViewport: (patch: Partial<ViewportTransform>) => void;
   onCursorDocPosChange?: (pt: Point2D | null) => void;
   onPenInputBatch?: (batch: PenInputSampleBatch) => void;
+  onStrokeReplayCommand?: (command: StrokeReplayCommandInput) => void;
+  strokeReplayPreparationActive?: boolean;
+  strokeReplayCaptureActive?: boolean;
+  onStrokeActiveChange?: (active: boolean) => void;
   onViewportSizeChange?: (size: { width: number; height: number }) => void;
   workspaceInsets: { left: number; right: number };
   theme: StudioThemeTokens;
@@ -55,6 +61,10 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   onChangeViewport,
   onCursorDocPosChange,
   onPenInputBatch,
+  onStrokeReplayCommand,
+  strokeReplayPreparationActive = false,
+  strokeReplayCaptureActive = false,
+  onStrokeActiveChange,
   onViewportSizeChange,
   workspaceInsets,
   theme,
@@ -98,6 +108,8 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
   const isPenDrawingRef = useRef<boolean>(false);
   const isTouchGesturingRef = useRef<boolean>(false);
   const isStrokeActiveRef = useRef<boolean>(false);
+  const activeStrokePointerIdRef = useRef<number | null>(null);
+  const completedStrokePointerIdRef = useRef<number | null>(null);
 
   const lastDimensionsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const viewportSizeRef = useRef<{ width: number; height: number; dpr: number }>({
@@ -472,7 +484,12 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         const now = performance.now();
         if (now - lastPointerMoveTimeRef.current >= 20) {
           catchupPending = true;
-          void Promise.resolve(bridge.tickStrokeCatchup(now))
+          const catchup = bridge.tickStrokeCatchup(now);
+          onStrokeReplayCommand?.({
+            kind: 'tick_stroke_catchup',
+            currentTimeMs: now,
+          });
+          void Promise.resolve(catchup)
             .then((advanced) => {
               if (!disposed && (advanced || bridge.getActiveStrokeTipPos())) {
                 drawOverlaysRef.current();
@@ -496,9 +513,14 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       disposed = true;
       cancelAnimationFrame(animId);
     };
-  }, [bridge, snapshot.activeTool]);
+  }, [bridge, snapshot.activeTool, onStrokeReplayCommand]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    completedStrokePointerIdRef.current = null;
+    if (strokeReplayPreparationActive) {
+      e.preventDefault();
+      return;
+    }
     e.currentTarget.focus({ preventScroll: true });
 
     // 1. Palm Rejection: When a stylus pen is active, discard simultaneous touch events
@@ -531,7 +553,19 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
     if (activePointersRef.current.size >= 2) {
       if (isStrokeActiveRef.current) {
         isStrokeActiveRef.current = false;
+        const strokePointerId = activeStrokePointerIdRef.current ?? e.pointerId;
         bridge.cancelActiveStroke();
+        onStrokeReplayCommand?.({
+          kind: 'pointer_cancel',
+          strokePointerId,
+          triggerPointerId: e.pointerId,
+          reason: 'multi_touch_preemption',
+          rawEvent: e.nativeEvent,
+          eventKind: 'pointerdown',
+        });
+        activeStrokePointerIdRef.current = null;
+        completedStrokePointerIdRef.current = strokePointerId;
+        onStrokeActiveChange?.(false);
       }
       isTouchGesturingRef.current = true;
       panStartRef.current = null;
@@ -643,9 +677,22 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
       };
 
       isStrokeActiveRef.current = true;
+      activeStrokePointerIdRef.current = e.pointerId;
+      onStrokeActiveChange?.(true);
+
+      // Record the beginning before the bridge emits its synchronous
+      // delivery-submission telemetry for this first native request.
+      if (e.pointerType === 'pen') {
+        onStrokeReplayCommand?.({
+          kind: 'pointer_down',
+          pointerId: e.pointerId,
+          rawEvent: e.nativeEvent,
+          sample: pointerSample,
+        });
+      }
       bridge.pointerDown(pointerSample);
 
-      // Observe only after the sample has been handed to the bridge.
+      // Existing v2 diagnostics remain independent from the replay archive.
       if (e.pointerType === 'pen') {
         onPenInputBatch?.({
           pointerType: e.pointerType,
@@ -798,12 +845,29 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         (e.pointerType === 'pen' && (e.pressure > 0.01 || e.buttons !== 0));
       if (!hasPrimaryContact && e.pointerType !== 'touch') {
         isStrokeActiveRef.current = false;
+        const strokePointerId = activeStrokePointerIdRef.current ?? e.pointerId;
         bridge.pointerUp();
+        onStrokeReplayCommand?.({
+          kind: 'pointer_up',
+          strokePointerId,
+          triggerPointerId: e.pointerId,
+          reason: 'implicit_contact_release',
+          rawEvent: e.nativeEvent,
+          eventKind: 'pointermove',
+        });
+        activeStrokePointerIdRef.current = null;
+        completedStrokePointerIdRef.current = strokePointerId;
+        onStrokeActiveChange?.(false);
         return;
       }
 
       const nativeEvent = e.nativeEvent as PointerEvent;
-      const samples = getCoalescedDocumentPointerSamples(
+      const replayBatch = strokeReplayCaptureActive &&
+        onStrokeReplayCommand &&
+        e.pointerType === 'pen'
+        ? getCoalescedDocumentPointerBatch(nativeEvent, screenToDocumentPoint)
+        : null;
+      const samples = replayBatch?.samples ?? getCoalescedDocumentPointerSamples(
         nativeEvent,
         screenToDocumentPoint,
       );
@@ -813,7 +877,17 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
         bridge.pointerMove(samples[i], i < samples.length - 1);
       }
 
-      // Diagnostic bookkeeping happens after the exact batch is submitted.
+      // Replay and diagnostic bookkeeping happen after the exact batch is submitted.
+      if (replayBatch && e.pointerType === 'pen') {
+        onStrokeReplayCommand?.({
+          kind: 'pointer_move_batch',
+          pointerId: e.pointerId,
+          rawEvents: replayBatch.events,
+          eventSources: replayBatch.eventSources,
+          eventSampleIndices: replayBatch.eventSampleIndices,
+          samples,
+        });
+      }
       if (e.pointerType === 'pen') {
         onPenInputBatch?.({
           pointerType: e.pointerType,
@@ -851,9 +925,32 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
 
     if (isStrokeActiveRef.current) {
       isStrokeActiveRef.current = false;
+      const strokePointerId = activeStrokePointerIdRef.current ?? e.pointerId;
       bridge.pointerUp();
+      onStrokeReplayCommand?.({
+        kind: 'pointer_up',
+        strokePointerId,
+        triggerPointerId: e.pointerId,
+        reason: 'pointerup',
+        rawEvent: e.nativeEvent,
+        eventKind: 'pointerup',
+      });
+      activeStrokePointerIdRef.current = null;
+      completedStrokePointerIdRef.current = strokePointerId;
+      onStrokeActiveChange?.(false);
       onCursorDocPosChange?.(cursorDocPosRef.current);
       drawOverlays();
+    } else if (
+      completedStrokePointerIdRef.current !== null &&
+      completedStrokePointerIdRef.current === e.pointerId &&
+      e.pointerType === 'pen'
+    ) {
+      onStrokeReplayCommand?.({
+        kind: 'pointer_event_observed',
+        pointerId: e.pointerId,
+        rawEvent: e.nativeEvent,
+        eventKind: 'pointerup',
+      });
     }
   };
 
@@ -871,8 +968,36 @@ export const CanvasViewportComponent: React.FC<CanvasViewportProps> = ({
 
     if (isStrokeActiveRef.current) {
       isStrokeActiveRef.current = false;
+      const strokePointerId = activeStrokePointerIdRef.current ?? e.pointerId;
       bridge.cancelActiveStroke();
+      const eventKind = e.type === 'lostpointercapture'
+        ? 'lostpointercapture'
+        : 'pointercancel';
+      onStrokeReplayCommand?.({
+        kind: 'pointer_cancel',
+        strokePointerId,
+        triggerPointerId: e.pointerId,
+        reason: eventKind,
+        rawEvent: e.nativeEvent,
+        eventKind,
+      });
+      activeStrokePointerIdRef.current = null;
+      completedStrokePointerIdRef.current = strokePointerId;
+      onStrokeActiveChange?.(false);
       drawOverlays();
+    } else if (
+      completedStrokePointerIdRef.current !== null &&
+      completedStrokePointerIdRef.current === e.pointerId
+    ) {
+      const eventKind = e.type === 'lostpointercapture'
+        ? 'lostpointercapture'
+        : 'pointercancel';
+      onStrokeReplayCommand?.({
+        kind: 'pointer_event_observed',
+        pointerId: e.pointerId,
+        rawEvent: e.nativeEvent,
+        eventKind,
+      });
     }
   };
 

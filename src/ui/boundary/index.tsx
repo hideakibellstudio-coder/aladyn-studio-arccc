@@ -41,6 +41,10 @@ import {
   PenInputDiagnosticsController,
   type PenInputSampleBatch,
 } from '../core/canvas-viewport/pen-input-diagnostics';
+import {
+  StrokeReplayCaptureController,
+  type StrokeReplayCommandInput,
+} from '../core/canvas-viewport/stroke-replay-capture';
 import { StatusBar } from '../core/status-bar';
 import {
   BrushStudioDialog,
@@ -100,6 +104,10 @@ export const AladynStudioApp: React.FC = () => {
     flipX: false,
   });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
   const [fillTolerance, setFillTolerance] = useState(32);
   const [fitViewportWhenReady, setFitViewportWhenReady] = useState(false);
   const handleChangeViewport = useCallback((patch: Partial<ViewportTransform>) => {
@@ -188,20 +196,232 @@ export const AladynStudioApp: React.FC = () => {
   const [devModeOpen, setDevModeOpen] = useState<boolean>(false);
   const [penDiagnosticsActive, setPenDiagnosticsActive] = useState(false);
   const penDiagnosticsControllerRef = useRef<PenInputDiagnosticsController | null>(null);
+  const strokeReplayCaptureControllerRef = useRef<StrokeReplayCaptureController | null>(null);
+  const [strokeReplayPreparationActive, setStrokeReplayPreparationActive] = useState(false);
+  const [canvasStrokeActive, setCanvasStrokeActive] = useState(false);
+  const [strokeReplaySetupError, setStrokeReplaySetupError] = useState<string | null>(null);
 
   if (penDiagnosticsControllerRef.current === null) {
     penDiagnosticsControllerRef.current = new PenInputDiagnosticsController(4096, 100);
   }
+  if (strokeReplayCaptureControllerRef.current === null) {
+    strokeReplayCaptureControllerRef.current = new StrokeReplayCaptureController();
+  }
+
+  const strokeReplayCaptureController = strokeReplayCaptureControllerRef.current;
+  const [strokeReplayCaptureSnapshot, setStrokeReplayCaptureSnapshot] = useState(
+    () => strokeReplayCaptureController.snapshot(),
+  );
+
+  useEffect(
+    () => strokeReplayCaptureController.subscribe(setStrokeReplayCaptureSnapshot),
+    [strokeReplayCaptureController],
+  );
 
   const handlePenInputBatch = useCallback((batch: PenInputSampleBatch) => {
     penDiagnosticsControllerRef.current?.recordBatch(batch);
   }, []);
+
+  const handleStrokeReplayCommand = useCallback((command: StrokeReplayCommandInput) => {
+    strokeReplayCaptureControllerRef.current?.recordCommand(command);
+  }, []);
+
+  const startStrokeReplayCapture = useCallback(async (
+    nativeInventory: NativeTabletDevice[] | null,
+    inventoryQueryError: string | null,
+  ) => {
+    if (canvasStrokeActive) {
+      setStrokeReplaySetupError('Finalize o stroke atual antes de armar a captura.');
+      return;
+    }
+    if (!snapshot.hasOpenDocument) {
+      setStrokeReplaySetupError('Abra um documento antes de capturar um stroke.');
+      return;
+    }
+
+    setStrokeReplayPreparationActive(true);
+    setStrokeReplaySetupError(null);
+    try {
+      // Snapshot the complete input context before the async document export.
+      // Reject arming if another UI action changes this context while the
+      // document serialization is in flight.
+      const startingSnapshot = bridge.getSnapshot();
+      if (!startingSnapshot.hasOpenDocument) {
+        throw new Error('O documento foi fechado antes da exportacao do estado-base.');
+      }
+      const getCaptureContextSignature = (
+        value: ReturnType<typeof bridge.getSnapshot>,
+      ) => JSON.stringify({
+        hasOpenDocument: value.hasOpenDocument,
+        undoCount: value.undoCount,
+        redoCount: value.redoCount,
+        activeTiles: value.activeTiles,
+        documentName: value.documentName,
+        canvasWidth: value.canvasWidth,
+        canvasHeight: value.canvasHeight,
+        dpi: value.dpi,
+        activePresetId: value.activePresetId,
+        activePreset: value.activePreset,
+        activeColor: value.activeColor,
+        symmetryMode: value.symmetryMode,
+        selectionRect: value.selectionRect,
+        selectionInverted: value.selectionInverted,
+        activeLayerUid: value.activeLayerUid,
+        layers: value.layers,
+      });
+      const startingContextSignature = getCaptureContextSignature(startingSnapshot);
+      const startingCalibrationSignature = JSON.stringify(bridge.getPressureCalibration());
+      const startingViewportSignature = JSON.stringify(viewportRef.current);
+      const startingViewportSizeSignature = JSON.stringify(viewportSizeRef.current);
+      const startingDevicePixelRatio = window.devicePixelRatio;
+
+      // The baseline is exported before arming. Canvas pointer-down is gated
+      // during this brief operation so no unrecorded stroke can change it.
+      const documentBaseJson = await bridge.exportLumenJson();
+      const currentSnapshot = bridge.getSnapshot();
+      const currentCalibrationSignature = JSON.stringify(bridge.getPressureCalibration());
+      if (
+        getCaptureContextSignature(currentSnapshot) !== startingContextSignature ||
+        currentCalibrationSignature !== startingCalibrationSignature ||
+        JSON.stringify(viewportRef.current) !== startingViewportSignature ||
+        JSON.stringify(viewportSizeRef.current) !== startingViewportSizeSignature ||
+        window.devicePixelRatio !== startingDevicePixelRatio
+      ) {
+        throw new Error(
+          'O estado do documento, preset, camada, calibracao ou viewport mudou durante a exportacao. A captura nao foi armada; tente novamente.',
+        );
+      }
+      const viewportElement = document.querySelector<HTMLElement>(
+        '[data-testid="studio-canvas-viewport"]',
+      );
+      if (!viewportElement) {
+        throw new Error('Nao foi possivel localizar o viewport para registrar seu retangulo CSS.');
+      }
+      const rect = viewportElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        throw new Error('O viewport esta sem dimensoes validas para iniciar a captura.');
+      }
+      if (!currentSnapshot.hasOpenDocument) {
+        throw new Error('O documento foi fechado durante a preparacao da captura.');
+      }
+      const documentBaseBytes = new TextEncoder().encode(documentBaseJson);
+      const baseByteLength = documentBaseBytes.byteLength;
+      const digest = await crypto.subtle.digest('SHA-256', documentBaseBytes);
+      const documentBaseSha256 = Array.from(new Uint8Array(digest))
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .join('');
+      const activeLayer = currentSnapshot.layers.find(
+        (layer) => layer.uid === currentSnapshot.activeLayerUid,
+      ) ?? null;
+      const transform = structuredClone(viewportRef.current);
+
+      strokeReplayCaptureControllerRef.current?.arm({
+        documentBaseJson,
+        environment: {
+          capturedAt: new Date().toISOString(),
+          performanceTimeOrigin: performance.timeOrigin,
+          armedAtMonotonicMs: performance.now(),
+          userAgent: navigator.userAgent,
+          platform: navigator.platform,
+          language: navigator.language,
+          viewport: {
+            rect: {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            },
+            cssSize: {
+              width: viewportSizeRef.current.width || rect.width,
+              height: viewportSizeRef.current.height || rect.height,
+            },
+            devicePixelRatio: window.devicePixelRatio,
+            transform,
+          },
+          document: {
+            name: currentSnapshot.documentName,
+            width: currentSnapshot.canvasWidth,
+            height: currentSnapshot.canvasHeight,
+            dpi: currentSnapshot.dpi,
+            documentBaseFormat: 'application/vnd.aladyn.lumen+json',
+            documentBaseByteLength: baseByteLength,
+            documentBaseSha256,
+          },
+          engine: {
+            bridgeContractVersion: currentSnapshot.contractVersion,
+            undoCount: currentSnapshot.undoCount,
+            redoCount: currentSnapshot.redoCount,
+            applicationVersion: '2.2.0',
+            applicationCommit: null,
+            activePresetId: currentSnapshot.activePresetId,
+            activePreset: structuredClone(currentSnapshot.activePreset),
+            pressureCalibration: structuredClone(bridge.getPressureCalibration()),
+            activeColor: structuredClone(currentSnapshot.activeColor),
+            symmetryMode: String(currentSnapshot.symmetryMode),
+            selectionRect: structuredClone(currentSnapshot.selectionRect),
+            selectionInverted: currentSnapshot.selectionInverted,
+            activeLayer: activeLayer ? structuredClone(activeLayer) : null,
+          },
+          windowsPenInventory: nativeInventory ? structuredClone(nativeInventory) : null,
+          windowsPenInventoryQueryError: inventoryQueryError,
+          activeDeviceAssociation: {
+            status: 'unknown',
+            pointerIdScope: 'webview-local',
+          },
+        },
+      });
+    } catch (error) {
+      setStrokeReplaySetupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStrokeReplayPreparationActive(false);
+    }
+  }, [bridge, canvasStrokeActive, snapshot.hasOpenDocument]);
+
+  const abortStrokeReplayCapture = useCallback(() => {
+    strokeReplayCaptureControllerRef.current?.abort(
+      'Capture aborted manually from Developer Inspector.',
+    );
+  }, []);
+
+  const clearStrokeReplayCapture = useCallback(() => {
+    strokeReplayCaptureControllerRef.current?.clear();
+    setStrokeReplaySetupError(null);
+  }, []);
+
+  const exportStrokeReplayCapture = useCallback(() => {
+    try {
+      const report = strokeReplayCaptureControllerRef.current?.exportReport();
+      if (!report) throw new Error('Nao ha captura completa para exportar.');
+      const json = JSON.stringify(report, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      if (blob.size > 128 * 1024 * 1024) {
+        throw new Error('O arquivo excede o limite de exportacao de 128 MiB.');
+      }
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      anchor.href = url;
+      anchor.download = 'aladyn-stroke-replay-' + timestamp + '.json';
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStrokeReplaySetupError(null);
+    } catch (error) {
+      setStrokeReplaySetupError(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!devModeOpen && strokeReplayCaptureController.isArmedOrRecording) {
+      strokeReplayCaptureController.abort('Developer Inspector closed before the captured stroke ended.');
+    }
+  }, [devModeOpen, strokeReplayCaptureController]);
 
   useEffect(() => {
     const subscribe = bridge.subscribePointerDelivery;
     if (!subscribe) return;
     return subscribe.call(bridge, (event) => {
       penDiagnosticsControllerRef.current?.recordDelivery(event);
+      strokeReplayCaptureControllerRef.current?.recordDelivery(event);
     });
   }, [bridge]);
 
@@ -780,6 +1000,21 @@ export const AladynStudioApp: React.FC = () => {
           onPenInputBatch={
             devModeOpen && penDiagnosticsActive ? handlePenInputBatch : undefined
           }
+          onStrokeReplayCommand={
+            devModeOpen && (
+              strokeReplayCaptureSnapshot.state === 'armed' ||
+              strokeReplayCaptureSnapshot.state === 'recording' ||
+              strokeReplayCaptureSnapshot.state === 'complete'
+            ) ? handleStrokeReplayCommand : undefined
+          }
+          strokeReplayPreparationActive={strokeReplayPreparationActive}
+          strokeReplayCaptureActive={
+            devModeOpen && (
+              strokeReplayCaptureSnapshot.state === 'armed' ||
+              strokeReplayCaptureSnapshot.state === 'recording'
+            )
+          }
+          onStrokeActiveChange={setCanvasStrokeActive}
           onViewportSizeChange={handleViewportSizeChange}
           workspaceInsets={{
             left: effectiveLeftOffset,
@@ -967,6 +1202,13 @@ export const AladynStudioApp: React.FC = () => {
         onStopPenDiagnostics={stopPenDiagnosticsCapture}
         onClearPenDiagnostics={clearPenDiagnosticsCapture}
         onExportPenDiagnostics={exportPenDiagnosticsCapture}
+        strokeReplayCaptureController={strokeReplayCaptureController}
+        strokeReplaySetupError={strokeReplaySetupError}
+        strokeReplayPreparing={strokeReplayPreparationActive}
+        onStartStrokeReplay={startStrokeReplayCapture}
+        onAbortStrokeReplay={abortStrokeReplayCapture}
+        onClearStrokeReplay={clearStrokeReplayCapture}
+        onExportStrokeReplay={exportStrokeReplayCapture}
         panels={panels}
         onUpdatePanelGeometry={handleUpdatePanelGeometry}
         onResetPanels={handleResetPanels}

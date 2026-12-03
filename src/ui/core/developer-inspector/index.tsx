@@ -34,6 +34,10 @@ import {
   PenInputDiagnosticsController,
   type PenInputDiagnosticsSnapshot,
 } from '../canvas-viewport/pen-input-diagnostics';
+import {
+  StrokeReplayCaptureController,
+  type StrokeReplayCaptureSnapshot,
+} from '../canvas-viewport/stroke-replay-capture';
 
 interface DeveloperInspectorProps {
   open: boolean;
@@ -49,6 +53,16 @@ interface DeveloperInspectorProps {
     nativeInventory: NativeTabletDevice[] | null,
     inventoryQueryError: string | null,
   ) => void;
+  strokeReplayCaptureController: StrokeReplayCaptureController;
+  strokeReplaySetupError: string | null;
+  strokeReplayPreparing: boolean;
+  onStartStrokeReplay: (
+    nativeInventory: NativeTabletDevice[] | null,
+    inventoryQueryError: string | null,
+  ) => Promise<void>;
+  onAbortStrokeReplay: () => void;
+  onClearStrokeReplay: () => void;
+  onExportStrokeReplay: () => void;
   panels: Record<FloatingPanelId, FloatingPanelGeometry>;
   onUpdatePanelGeometry: (id: FloatingPanelId, patch: Partial<FloatingPanelGeometry>) => void;
   onResetPanels: () => void;
@@ -73,6 +87,13 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   onStopPenDiagnostics,
   onClearPenDiagnostics,
   onExportPenDiagnostics,
+  strokeReplayCaptureController,
+  strokeReplaySetupError,
+  strokeReplayPreparing,
+  onStartStrokeReplay,
+  onAbortStrokeReplay,
+  onClearStrokeReplay,
+  onExportStrokeReplay,
   panels,
   onUpdatePanelGeometry,
   onResetPanels,
@@ -86,6 +107,8 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
   const [activeTab, setActiveTab] = useState<InspectorTab>('layout');
   const [penDiagnostics, setPenDiagnostics] =
     useState<PenInputDiagnosticsSnapshot>(() => penDiagnosticsController.snapshot());
+  const [strokeReplayCapture, setStrokeReplayCapture] =
+    useState<StrokeReplayCaptureSnapshot>(() => strokeReplayCaptureController.snapshot());
   const [nativePens, setNativePens] = useState<NativeTabletDevice[] | null>(null);
   const [nativePenError, setNativePenError] = useState<string | null>(null);
 
@@ -95,6 +118,13 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
     setPenDiagnostics(penDiagnosticsController.snapshot());
     return penDiagnosticsController.subscribe(setPenDiagnostics);
   }, [open, activeTab, penDiagnosticsController]);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'pen') return;
+
+    setStrokeReplayCapture(strokeReplayCaptureController.snapshot());
+    return strokeReplayCaptureController.subscribe(setStrokeReplayCapture);
+  }, [open, activeTab, strokeReplayCaptureController]);
 
   useEffect(() => {
     if (!open || activeTab !== 'pen') return;
@@ -621,6 +651,115 @@ export const DeveloperInspector: React.FC<DeveloperInspectorProps> = ({
                   </div>
                 </>
               )}
+            </section>
+
+            <section
+              className="border border-slate-700 bg-slate-900/40 p-3 space-y-2"
+              data-testid="stroke-replay-capture"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100">
+                    Stroke Replay Capture v1 (pesquisa)
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Captura lossless de um proximo stroke de caneta: eventos originais, amostras enviadas,
+                    ticks de catch-up, encerramento e documento-base.
+                  </p>
+                </div>
+                <span className="text-[10px] font-mono text-slate-300">
+                  {strokeReplayCapture.state.toUpperCase()}
+                </span>
+              </div>
+
+              {strokeReplayPreparing && (
+                <div className="text-xs text-slate-300" role="status">
+                  Exportando o documento-base; entrada do canvas temporariamente bloqueada.
+                </div>
+              )}
+              {strokeReplaySetupError && (
+                <div className="text-xs text-red-400" role="alert">
+                  {strokeReplaySetupError}
+                </div>
+              )}
+              {strokeReplayCapture.invalidReason && (
+                <div className="text-xs text-red-400" role="alert">
+                  Captura invalida: {strokeReplayCapture.invalidReason}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono text-slate-300">
+                <div>Comandos: {strokeReplayCapture.commandCount.toLocaleString()}</div>
+                <div>Eventos brutos: {strokeReplayCapture.rawPointerEventCount.toLocaleString()}</div>
+                <div>Amostras: {strokeReplayCapture.mappedPointerSampleCount.toLocaleString()}</div>
+                <div>Catch-up: {strokeReplayCapture.catchupTickCount.toLocaleString()}</div>
+                <div>Entregas/ACKs: {strokeReplayCapture.deliveryEventCount.toLocaleString()}</div>
+                <div>ACKs pendentes: {strokeReplayCapture.pendingDeliveryCount.toLocaleString()}</div>
+                <div>Pointer ID: {strokeReplayCapture.pointerId ?? '?'}</div>
+                <div className="col-span-2 break-all">
+                  ID: {strokeReplayCapture.captureId ?? 'nenhuma captura'}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {(strokeReplayCapture.state === 'idle' ||
+                  strokeReplayCapture.state === 'invalid' ||
+                  strokeReplayCapture.state === 'aborted') && (
+                  <button
+                    type="button"
+                    disabled={strokeReplayPreparing || !snapshot.hasOpenDocument}
+                    onClick={() => { void onStartStrokeReplay(nativePens, nativePenError); }}
+                    className="px-2.5 py-1.5 text-[11px] border border-slate-600 bg-slate-800 text-slate-100 disabled:opacity-40"
+                  >
+                    {strokeReplayPreparing ? 'Preparando...' : 'Armar proximo stroke'}
+                  </button>
+                )}
+                {(strokeReplayCapture.state === 'armed' ||
+                  strokeReplayCapture.state === 'recording') && (
+                  <button
+                    type="button"
+                    onClick={onAbortStrokeReplay}
+                    className="px-2.5 py-1.5 text-[11px] border border-slate-600 bg-slate-800 text-amber-300"
+                  >
+                    Abortar captura
+                  </button>
+                )}
+                {strokeReplayCapture.state === 'complete' && (
+                  <button
+                    type="button"
+                    onClick={onExportStrokeReplay}
+                    disabled={strokeReplayCapture.pendingDeliveryCount > 0}
+                    className="px-2.5 py-1.5 text-[11px] border border-slate-600 bg-slate-700 text-white disabled:opacity-40"
+                  >
+                    Exportar Stroke Replay JSON
+                  </button>
+                )}
+                {(strokeReplayCapture.state === 'armed' ||
+                  strokeReplayCapture.state === 'complete' ||
+                  strokeReplayCapture.state === 'invalid' ||
+                  strokeReplayCapture.state === 'aborted') && (
+                  <button
+                    type="button"
+                    onClick={onClearStrokeReplay}
+                    className="px-2.5 py-1.5 text-[11px] border border-slate-600 bg-slate-800 text-slate-300"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+              {strokeReplayCapture.state === 'complete' && strokeReplayCapture.pendingDeliveryCount > 0 && (
+                <p className="text-[10px] text-amber-300" role="status">
+                  Stroke finalizado; aguardando {strokeReplayCapture.pendingDeliveryCount} confirmacao(oes)
+                  nativa(s) antes de liberar a exportacao.
+                </p>
+              )}
+
+              <p className="text-[10px] leading-relaxed text-slate-400">
+                O registro so comeca no pointer-down de uma caneta. O inventario Windows e contexto
+                ambiental, nao prova qual dispositivo gerou o pointerId. Qualquer overflow ou interrupcao
+                antes de up/cancel invalida a captura; nenhum sample e descartado em ring buffer.
+                O JSON inclui o documento-base para permitir replay em um estado inicial reproduzivel.
+              </p>
             </section>
 
             <p className={`text-[10px] leading-relaxed ${theme.textMuted}`}>

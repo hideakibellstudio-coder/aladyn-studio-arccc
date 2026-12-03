@@ -1354,7 +1354,7 @@ A v2 nao grava pointerup nem pointercancel; portanto, nao delimita strokes e nao
 
 #### Uma segunda classe de artefato: Stroke Replay Capture v1
 
-A recomendacao e manter aladyn.pen-input-diagnostics/v2 inalterado e criar um artefato separado, aladyn.stroke-replay/v1. Sao duas finalidades diferentes:
+A recomendacao arquitetural foi materializada como um artefato separado, aladyn.stroke-replay/v1, implementado na Secao 3.24. O contrato de diagnostico aladyn.pen-input-diagnostics/v2 permanece inalterado. Sao duas finalidades diferentes:
 
 - *Diagnostico*: estatisticas, buffers recentes e observabilidade de entrega.
 - *Replay*: sequencia completa, ordenada e sem descarte silencioso, suficiente para reconstruir a entrada que o motor recebeu e o contexto em que a processou.
@@ -1399,7 +1399,82 @@ Logo, uma lista de coordenadas com pressao nao e suficiente para reproduzir a pi
 5. Replay sobre o mesmo documento inicial, build, preset e calibracao reproduz o hash/estado de saida de referencia. O processo deve declarar quais partes sao bit-exact e quais usam tolerancia numerica.
 6. A captura desligada mantem o mesmo fluxo de bridge e os mesmos resultados do renderer, sem comandos adicionais.
 
-**Decisao desta auditoria:** nao alterar agora o renderer, PointerSample do contrato de producao, protocolo de sessao nativa ou documento. Primeiro implementar e validar a captura/replay em camada de diagnostico opt-in. Somente depois de existir um conjunto de strokes reais reproduziveis deve-se iniciar comparacao visual cega entre pipelines de gradiente.
+**Decisao desta auditoria:** nao alterar o renderer, PointerSample do contrato de producao, protocolo de sessao nativa ou formato do documento. A camada de captura opt-in foi implementada e testada na Secao 3.24. Ainda falta implementar o executor de replay, demonstrar reproducao do estado/hash do motor e validar manualmente o fluxo com uma mesa digitalizadora real. Somente depois dessas provas deve-se coletar um conjunto de strokes de artistas e iniciar comparacao visual cega entre pipelines de gradiente.
+
+
+### 3.24 Implementacao opt-in de Stroke Replay Capture v1
+
+A primeira implementacao do artefato foi concluida sem alterar o caminho de pintura do motor, o contrato de PointerSample, o protocolo de sessao Tauri ou o formato persistente do documento. O codigo esta em:
+
+- src/ui/core/canvas-viewport/stroke-replay-capture.ts
+- src/ui/core/canvas-viewport/stroke-replay-capture.test.ts
+- src/ui/core/canvas-viewport/pointer-input.ts
+- src/ui/core/canvas-viewport/pointer-input.test.ts
+- src/ui/core/canvas-viewport/index.tsx
+- src/ui/boundary/index.tsx
+- src/ui/core/developer-inspector/index.tsx
+
+#### Operacao no aplicativo
+
+A captura e opt-in e fica no Developer Inspector, tab Caneta, secao **Stroke Replay Capture v1 (pesquisa)**. O usuario arma a captura, desenha o proximo stroke com uma caneta e exporta o JSON quando o stroke termina e todos os ACKs nativos daquele stroke foram resolvidos. A captura de diagnostico v2 continua disponivel separadamente.
+
+Antes de armar, o aplicativo exporta o documento-base .lumen/JSON e registra o contexto atual. Durante essa preparacao, o pointer-down do canvas fica temporariamente bloqueado para impedir que um stroke nao registrado altere o estado que sera usado como base. Como a exportacao e assincrona, o aplicativo compara antes/depois uma assinatura que inclui undo/redo count e activeTiles (os campos de revisao/session do snapshot nativo nao sao expostos pelo contrato UI atual), metadados de documento, preset, cor, simetria, selecao, camadas, calibracao, transformacao/medidas do viewport e devicePixelRatio; se algum deles mudar durante a exportacao, o armamento e abortado. A captura inclui o estado exportado, o tamanho em bytes e SHA-256 do documento-base, identidade da sessao nativa e revisoes/geracao/undo-redo do snapshot que serviu de base, preset ativo resolvido, calibracao, cor, simetria, selecao/camada ativa, dimensoes/DPI do documento, transformacao e retangulo CSS do viewport, devicePixelRatio, performance.timeOrigin, versao de aplicacao/runtime e inventario Windows disponivel; o SHA do commit de aplicacao permanece explicitamente desconhecido nesta build.
+
+A associacao entre inventario HID e pointerId permanece explicitamente **desconhecida**. pointerId e local ao WebView; o arquivo nao inventa identidade fisica nem associa automaticamente um dispositivo enumerado ao stroke.
+
+#### Fluxos armazenados
+
+O JSON aladyn.stroke-replay/v1 preserva, em comandos ordenados:
+
+1. **Eventos brutos:** campos disponiveis de PointerEvent, incluindo coordenadas client/page/screen, buttons, pressure, tilt, twist, dimensoes de contato, altitude/azimuth, timestamp, tipo/origem, e listas de campos ausentes ou nao finitos.
+2. **Amostras mapeadas:** o PointerSample exato encaminhado ao bridge, com x/y do documento, pressao/tilt normalizados e timestamp.
+3. **Comandos do ciclo de vida:** pointer_down, lotes pointer_move_batch, tick_stroke_catchup com currentTimeMs, pointer_up, pointer_cancel e observacoes fisicas tardias de pointerup/lostpointercapture.
+4. **Entrega nativa:** submissao e conclusao/estado incerto correlacionados por requestId, em fluxo separado dos comandos de input.
+
+Cada evento bruto recebe mappedSampleIndex. Um valor numerico aponta para a amostra correspondente no lote; null indica um evento bruto preservado apenas por carregar metadados adicionais. Essa distincao evita uma regressao importante: o evento pai pode conter mudancas em buttons, twist ou dimensao de contato mesmo quando os campos que geram amostra sao identicos ao ultimo coalesced. Nesse caso, o JSON ret?m o evento pai, mas nao inventa outro PointerSample nem outro dab.
+
+O modo de captura chama getCoalescedEvents() uma unica vez por lote. A lista de PointerSample retornada pelo novo helper foi comparada em teste com a lista do helper original. Fora do modo explicitamente armado, CanvasViewport continua usando o helper de baixo custo existente, sem arrays de eventos brutos nem serializacao adicional.
+
+A captura do pointer_down ocorre imediatamente antes da chamada ao bridge para que a notificacao sincrona de submissao nativa ja pertenca ao stroke. Os comandos de movimento, catch-up e encerramento preservam a ordem em que sao observados. Eventos ACK posteriores ao pointer_up continuam associados ao mesmo conjunto de request IDs.
+
+#### Integridade, limites e estados
+
+- O artefato nao usa ring buffer circular. Atingir o limite invalida a captura; nenhuma janela parcial pode ser exportada como lossless.
+- Documento-base: maximo de 32 MiB.
+- Eventos brutos: maximo de 65.536.
+- Amostras mapeadas: maximo de 65.536.
+- Comandos ordenados: maximo de 131.072.
+- Eventos de entrega: maximo de 8.192.
+- Arquivo JSON final: maximo de exportacao de 128 MiB.
+- Exportacao exige terminal pointerup/pointercancel, estado completo e zero ACKs/submissoes pendentes do stroke.
+- Capturas abortadas, interrompidas, com identidade de ponteiro inconsistente, correspondencia bruta/amostra invalida ou overflow sao marcadas como invalidas e nao podem ser exportadas.
+- As atualizacoes do estado exibido no Inspector sao limitadas a uma publicacao por 100 ms durante a captura; transicoes de estado e conclusoes de ACK sao publicadas imediatamente.
+
+#### Testes e verificacao
+
+A verificacao local desta implementacao passou:
+
+| Verificacao | Resultado |
+|---|---:|
+| TypeScript (npm run lint) | passou |
+| Testes automatizados | **206/206**, 22 suites |
+| Build de producao (Vite) | passou; 2.117 modulos transformados |
+| Tempo de build reportado | 3,32 s |
+| Formato de amostras de producao | contrato nao alterado |
+| Protocolo Tauri / host Rust | nao alterado |
+| Renderer / presets / documento | nao alterados |
+
+Os testes cobrem uma unica leitura de getCoalescedEvents, paridade da lista de amostras com o helper anterior, eventos pais apenas brutos, preservacao dos campos ausentes/nao finitos, ordem de comandos, ticks, encerramento/cancelamento, observacao tardia de pointerup, limites/overflow, correlacao de ACK por requestId, espera por ACKs tardios e taxa limitada de publicacao da UI.
+
+#### O que esta implementado e o que ainda nao esta
+
+**Implementado:** coleta e exportacao de um stroke completo, com eventos brutos, amostras enviadas, comandos de catch-up/ciclo de vida, contexto e documento-base, alem de protecoes contra captura incompleta.
+
+**Ainda nao implementado:** um executor que abra o documento-base, valide a versao/build, reaplique os comandos na mesma sequencia e compare o estado/hash resultante com a referencia. Portanto, stroke-replay e por ora o nome/versionamento do arquivo de captura; nao significa que o aplicativo ja possua replay automatico.
+
+**Ainda nao verificado fisicamente:** esta implementacao passou compilacao e testes, mas ainda nao foi usada numa sessao manual com a caneta/tablet real. Nao ha dataset de artista, avaliacao visual cega, medicao de overhead em hardware real ou prova de equivalencia bit a bit.
+
+O proximo gate e verificar a captura no Tauri em execucao com a mesa digitalizadora, exportar alguns strokes controlados e auditar os JSONs. Depois disso deve ser implementado o executor de replay sobre um documento-base isolado, primeiro com strokes deterministas de teste e comparacao de hash/revisoes; somente entao abrir a coleta de artistas. Nenhum pipeline de gradiente deve ser promovido a producao antes dessa validacao.
 
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
@@ -1688,6 +1763,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material, blend central/Sobel, holdout tip-gated, matriz ampliada de movimento/pressao/cadencia e custo dos pipelines, sempre em coverage normalizado.
 - **analyze_heightfield_oil_motion_cadence.py** - agregacao reproduzivel do holdout de trajetoria, pressao e espacamento, com asserts de integridade e dos limites do tip-gate.
 - **pen-input-diagnostics.ts / pointer-input.ts / CanvasViewport / native_session.rs** - cadeia auditada da captura v2 e do processamento de amostras no WebView2, bridge, host Tauri e motor Rust; especificacao Stroke Replay Capture v1 na Secao 3.23.
+- **stroke-replay-capture.ts / stroke-replay-capture.test.ts** - controlador, contrato JSON, limites lossless, correlacao de ACK e testes da captura opt-in v1, Secao 3.24.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.

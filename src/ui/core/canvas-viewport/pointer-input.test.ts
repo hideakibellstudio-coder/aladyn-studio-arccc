@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  getCoalescedDocumentPointerBatch,
   getCoalescedDocumentPointerSamples,
   normalizePointerPressure,
   toDocumentPointerSample,
@@ -87,6 +88,112 @@ describe("CanvasViewport pointer input", () => {
       }, (x, y) => ({ x, y })).length,
       1,
     );
+  });
+
+  it("capture batch reads coalesced events once and returns the exact event/sample correspondence", () => {
+    const first = pointer({
+      pointerId: 7,
+      clientX: 10,
+      pressure: 0.2,
+      timeStamp: 100,
+      pageX: 110,
+      pageY: 120,
+      button: 0,
+      buttons: 1,
+    });
+    const last = pointer({
+      pointerId: 7,
+      clientX: 11,
+      pressure: 0.7,
+      timeStamp: 104,
+      pageX: 111,
+      pageY: 120,
+    });
+    const parent = pointer({
+      pointerId: 7,
+      clientX: 12,
+      pressure: 0.8,
+      timeStamp: 108,
+    });
+    let reads = 0;
+    const batch = getCoalescedDocumentPointerBatch({
+      ...parent,
+      getCoalescedEvents: () => {
+        reads += 1;
+        return [first, last];
+      },
+    }, (x, y) => ({ x: x * 2, y: y * 3 }));
+
+    assert.equal(reads, 1);
+    assert.equal(batch.events[0], first);
+    assert.equal(batch.events[1], last);
+    assert.equal(batch.events[2].clientX, parent.clientX);
+    assert.equal(batch.events[2].pressure, parent.pressure);
+    assert.deepEqual(batch.eventSources, ["coalesced", "coalesced", "dispatched"]);
+    assert.deepEqual(batch.eventSampleIndices, [0, 1, 2]);
+    assert.deepEqual(batch.samples, getCoalescedDocumentPointerSamples({
+      ...parent,
+      getCoalescedEvents: () => [first, last],
+    }, (x, y) => ({ x: x * 2, y: y * 3 })));
+    assert.deepEqual(batch.samples.map((sample) => sample.timestampMs), [100, 104, 108]);
+  });
+
+  it("capture batch retains a parent whose non-spatial PointerEvent fields changed", () => {
+    const coalesced = pointer({
+      pointerId: 6,
+      clientX: 15,
+      pressure: 0.4,
+      timeStamp: 300,
+      buttons: 1,
+      twist: 0,
+      width: 2,
+      height: 2,
+    });
+    const parent = pointer({
+      pointerId: 6,
+      clientX: 15,
+      pressure: 0.4,
+      timeStamp: 300,
+      buttons: 2,
+      twist: 45,
+      width: 3,
+      height: 4,
+    });
+    const batch = getCoalescedDocumentPointerBatch({
+      ...parent,
+      getCoalescedEvents: () => [coalesced],
+    }, (x, y) => ({ x, y }));
+
+    assert.equal(batch.events.length, 2);
+    assert.deepEqual(batch.eventSources, ["coalesced", "dispatched"]);
+    assert.deepEqual(batch.eventSampleIndices, [0, null]);
+    assert.equal(batch.samples.length, 1);
+    assert.deepEqual(batch.samples, getCoalescedDocumentPointerSamples({
+      ...parent,
+      getCoalescedEvents: () => [coalesced],
+    }, (x, y) => ({ x, y })));
+    assert.equal(batch.events[1].buttons, 2);
+    assert.equal(batch.events[1].twist, 45);
+    assert.equal(batch.events[1].width, 3);
+  });
+
+  it("capture batch identifies dispatched fallback and does not append an identical parent", () => {
+    const event = pointer({ pointerId: 4, timeStamp: 200 });
+    const fallback = getCoalescedDocumentPointerBatch(event, (x, y) => ({ x, y }));
+    assert.deepEqual(fallback.events, [event]);
+    assert.deepEqual(fallback.eventSources, ["dispatched"]);
+
+    let reads = 0;
+    const duplicateParent = getCoalescedDocumentPointerBatch({
+      ...event,
+      getCoalescedEvents: () => {
+        reads += 1;
+        return [pointer({ pointerId: 4, timeStamp: 190 }), event];
+      },
+    }, (x, y) => ({ x, y }));
+    assert.equal(reads, 1);
+    assert.equal(duplicateParent.events.length, 2);
+    assert.deepEqual(duplicateParent.eventSources, ["coalesced", "coalesced"]);
   });
 
   it("normalizes pen, touch and mouse pressure and rejects non-finite pressure", () => {
