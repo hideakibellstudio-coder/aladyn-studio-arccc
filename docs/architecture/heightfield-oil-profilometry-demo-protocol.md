@@ -806,7 +806,7 @@ As mudancas dos sulcos e da iluminacao sao localizadas e visiveis em ampliacao; 
 
 **Decisao: nenhuma variante foi promovida para producao.** O crossfade continua promissor para reduzir descontinuidades de coverage e para reduzir o desvio de shade/normal nos 22 casos afetados. Porem, o RGB final nao vence em todos os casos e sua media contra a saida atual e pior que a do continuo. A normal de campo final e conceitualmente mais alinhada a uma superficie documental max-unida, mas sua escala de derivacao precisa ser tratada como parte explicita do modelo.
 
-A comparacao de estimadores, resolucao espacial e densidade de dabs foi executada e registrada na Secao 3.16. Proxima prova: avaliar a estabilidade dos estimadores sob variacoes independentes de viscosidade, grooves, impasto, tip, textura e depletion, mantendo o mesmo protocolo de imagem e as mesmas verificacoes de fidelidade. Nenhum desses resultados corresponde a altura fisica, micrometros, volume de tinta ou calibracao de oleo real.
+A comparacao de estimadores, resolucao espacial e densidade de dabs foi registrada na Secao 3.16. A robustez por material, ponta, textura e depletion e o custo computacional foram medidos nas Secoes 3.17 e 3.18. As conclusoes permanecem limitadas a coverage normalizado e RGB; nao correspondem a altura fisica, micrometros, volume de tinta ou calibracao de oleo real.
 
 Arquivos locais ignorados pelo Git:
 - `oil_bristle_bundle_fullstroke_shading_candidates.csv`: 120 linhas, quatro variantes por stroke;
@@ -916,7 +916,7 @@ No atlas, as diferencas entre estimadores sao visiveis, mas discretas na escala 
 
 **Decisao: nenhum estimador foi promovido para producao.** A diferenca central permanece o controle de compatibilidade; Sobel 3x3 e o candidato mais equilibrado para uma proxima prova porque reduz cerca de um quarto da roughness angular com menor desvio de imagem que o binomial; binomial 5x5 permanece um limite de suavizacao mais forte, nao uma escolha aprovada. Nenhum deles foi comparado com um perfilometro ou com tinta a oleo fisica calibrada.
 
-Proxima etapa: repetir a comparacao Sobel/central em uma matriz controlada de viscosidade, grooves, impasto e formato da ponta, depois incluir textura e depletion separadamente. A seguir, medir custo computacional e memoria somente para os candidatos que sobreviverem a comparacao de imagem. A decisao de arquitetura ainda depende da auditoria do Heightfield persistente no documento, de dados metrologicos reais e da integracao com tiles, COW, historico, serializacao e compositor.
+A robustez sob viscosidade, grooves, impasto, roundness, tip shape, textura e depletion foi medida na Secao 3.17; o custo central/Sobel foi medido na Secao 3.18. Proxima prova: investigar se uma transicao parcial ou condicional entre diferenca central e Sobel consegue preservar a compatibilidade na maioria dos materiais e tratar o caso rough-bristle sem impor o custo e a mudanca de imagem do Sobel em todos os strokes. A decisao de arquitetura ainda depende da auditoria do Heightfield persistente no documento, de dados metrologicos reais e da integracao com tiles, COW, historico, serializacao e compositor.
 
 Arquivos locais ignorados pelo Git:
 - oil_bristle_bundle_gradient_estimators.csv: 270 combinacoes em 30 strokes;
@@ -926,6 +926,144 @@ Arquivos locais ignorados pelo Git:
 - oil_bristle_gradient_estimators_36px_tight_compound_pulse_production.bmp: referencia RGB do motor atual.
 
 Todos os valores de altura/coverage continuam normalizados e adimensionais. Nenhuma dessas medidas representa micrometros, altura fisica ou volume de tinta.
+
+### 3.17 Robustez do gradiente por material, formato da ponta, textura e depletion
+
+A Secao 3.16 comparou os estimadores sobre campos de altura normalizados e mostrou que Sobel reduz a variacao angular local, mas altera a imagem final e tem maior custo. Esta etapa verifica se o comportamento se mantem quando os parametros materiais mudam. A pergunta nao e apenas se Sobel suaviza: e se a suavizacao continua util sem destruir caracteristicas que sao importantes para cada tipo de pincel.
+
+A matriz foi executada pelo harness de pesquisa com os termos de mascara de ponta, textura e depletion reproduzidos a partir das funcoes deterministicas do engine. Antes de aceitar cada resultado, o mesmo stroke foi renderizado pelo OilSweptStrokeRenderer real e pelo rasterizador de pesquisa. O controle foi comparado em coverage e RGB.
+
+Comando:
+
+~~~powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-material-robustness-only
+~~~
+
+#### Desenho experimental
+
+Foi usado um teste de um fator por vez (OAT), mantendo os outros valores no baseline da configuracao de pesquisa. As 26 configuracoes foram:
+
+| Fator | Valores testados |
+|---|---|
+| Viscosity | 0.35, 0.75, 1.00 |
+| Bristle grooves | 0.00, 0.55, 1.00 |
+| Impasto depth | 0.25, 0.65, 1.00 |
+| Tip roundness | 0.20, 0.45, 0.90 |
+| Tip shape | round, flat, chisel, rough-bristle |
+| Texture | none 0; canvas-weave 0.25, 0.65 e 1.00; cold-press 0.65; charcoal-tooth 0.65 |
+| Paint depletion | 0.00, 0.15, 0.50, 1.00 |
+
+Cada configuracao usou quatro strokes reais:
+- 12 px, curva composta, pressao composta;
+- 36 px, curva composta, pressao composta;
+- 36 px, figura-oito, pressao alta;
+- 72 px, figura-oito, pressao alta.
+
+Foram completados **104 strokes completos** (26 configuracoes x quatro strokes). Para cada stroke, foram avaliados os campos finais rounded e crossfade, cada um com diferenca central e Sobel. O CSV possui **416 linhas**. Texture e depletion foram ativados no preset real e na reproducao de pesquisa; o controle incluiu tambem a mascara tip shape e os termos de slope mascarados por tip.
+
+#### Gate de fidelidade do renderer real
+
+Todos os **104/104 strokes** passaram pelas verificacoes antes de as metricas de normal serem gravadas:
+- MAE do coverage de controle <= 0.00002;
+- erro maximo do coverage <= 0.001;
+- zero pixels de divergencia de suporte;
+- zero pixels RGB diferentes;
+- erro maximo de canal RGB igual a zero.
+
+O CSV repete os campos de controle em cada linha de estimador/altura: **416/416 linhas** registram o controle de producao exato. As colunas de diferenca de altura do candidato estao separadas das colunas de fidelidade do controle. Isso e importante porque o campo crossfade altera intencionalmente o relevo; essa diferenca nao deve ser contada como uma falha de reproducao do renderer atual.
+
+#### Resultado: suavidade angular por familia de material
+
+Os valores abaixo sao medias sobre os strokes daquela familia. A roughness angular e o angulo entre normais vizinhas no suporte pintado, conforme definido na Secao 3.16; nao e rugosidade fisica medida.
+
+| Grupo / campo final | Central | Sobel | Reducao da variacao angular | RGB MAE central vs engine | RGB MAE Sobel vs engine |
+|---|---:|---:|---:|---:|---:|
+| Material/geometria, rounded | 4.6603 graus | 3.3880 graus | 27.3% | 2.1944 | 2.3880 |
+| Material/geometria, crossfade | 4.1585 graus | 2.9874 graus | 28.2% | 2.8265 | 2.9786 |
+| Texture, rounded | 4.3336 graus | 3.2482 graus | 25.0% | 1.8206 | 2.0780 |
+| Texture, crossfade | 3.7639 graus | 2.7923 graus | 25.8% | 2.4527 | 2.6493 |
+| Depletion, rounded | 3.2173 graus | 2.4464 graus | 24.0% | 1.6508 | 1.8202 |
+| Depletion, crossfade | 2.7724 graus | 2.0918 graus | 24.5% | 2.1619 | 2.2881 |
+
+O efeito de suavizacao e persistente: Sobel reduz a variacao angular media em aproximadamente 24-28% nos grupos comuns. Isso nao se traduziu em melhor compatibilidade RGB geral. Em 208 pares (26 configuracoes x quatro strokes x dois campos finais), Sobel teve RGB MAE menor que central em **28 pares**; central teve MAE menor em **180 pares**; nao houve empates. A media de RGB_MAE(Sobel) - RGB_MAE(central) foi **+0.181476**, portanto Sobel ficou mais distante da saida atual quando agregado sobre os casos pareados.
+
+Esse comparador mede compatibilidade com o engine atual, nao proximidade da tinta fisica. Ainda assim, a taxa 28/208 vs 180/208 e evidencia contraria a promocao universal de Sobel.
+
+#### Excecao relevante: rough-bristle
+
+O tipo rough-bristle foi a excecao mais forte e repetida nos quatro strokes:
+- Rounded: roughness angular media de **8.5022** para **4.6307 graus** (reducao de 45.5%).
+- Crossfade: **8.5178** para **4.6612 graus** (reducao de 45.3%).
+- RGB MAE contra o renderer atual, rounded: **2.3250** (central) para **1.6772** (Sobel).
+- RGB MAE contra o renderer atual, crossfade: **2.3540** para **1.7097**.
+
+Nos strokes selecionados, Sobel melhora tanto a continuidade angular quanto a compatibilidade RGB para esse formato de ponta. Esse sinal e suficientemente forte para justificar uma prova especifica para rough-bristle, mas nao autoriza inferir que qualquer pincel de cerdas, textura ou geometria de ponta tenha o mesmo comportamento.
+
+#### Regioes em que Sobel perde
+
+O aumento de grooves para 1.0 elevou bastante a variacao do campo, e Sobel reduziu essa variacao. Contudo, no stroke de 12 px, curva composta e pressao composta, a diferenca de RGB MAE contra o engine foi **+0.8956** para Sobel em relacao a central. O mesmo caso apareceu nas duas variantes de altura. Tambem houve perdas de compatibilidade em varios strokes de 12 px com roundness alta, grooves altos, impasto alto e viscosidade alta.
+
+Existem excecoes adicionais em que Sobel melhora RGB, como alguns casos de impasto alto em 36/72 px e depletion maxima. Mas essas excecoes nao anulam o resultado pareado agregado. Uma decisao por nivel de parametro exigiria mais strokes e amostras, inclusive em pressoes intermediarias e trajetorias adicionais.
+
+#### Decisao
+
+**Nenhum estimador foi promovido para producao.** A diferenca central permanece a referencia geral de compatibilidade. Sobel continua sendo um candidato para casos especificos de relevo com maior variacao local, especialmente rough-bristle, mas precisa passar por uma matriz ampliada e inspecao visual focada antes de qualquer especializacao por material ou ponta. Nao usar a roughness angular isoladamente como objetivo: reduzir a variacao pode eliminar sulcos que fazem parte da aparencia pretendida.
+
+Arquivos locais ignorados pelo Git:
+- oil_bristle_gradient_material_robustness.csv: 416 linhas, 104 strokes completos, 26 configuracoes OAT;
+- analyze_material_robustness.py e analyze_sobel_rgb_cases.py: scripts de agregacao e comparacao pareada.
+
+Todos os valores de altura/coverage continuam normalizados e adimensionais. Nenhum deles representa micrometros, altura fisica, volume ou calibracao de tinta real.
+
+### 3.18 Custo computacional e memoria dos estimadores
+
+A Secao 3.17 mostrou que Sobel nao e uma substituicao universal, embora rough-bristle seja um caso de interesse. Antes de considerar um uso condicional, o custo de calcular a normal em uma superficie documental completa precisa ser conhecido.
+
+Comando:
+
+~~~powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-gradient-cost-only
+~~~
+
+#### Metodo
+
+Foram avaliados **36 casos**: seis configuracoes (baseline_round, rough_bristle, high_grooves, high_impasto, canvas_texture, depletion_050), tres strokes (12 px composto, 36 px composto, 72 px figura-oito) e dois campos finais (rounded e crossfade). Cada caso compara central e Sobel, gerando **72 linhas** no CSV.
+
+O campo de entrada tem **512 x 512 pixels** e e construido antes da regiao cronometrada. A regiao medida inclui a geracao dos dois planos dH/dx e dH/dy, aplicacao do gradiente nas normais e no shade, leitura observavel por black_box e liberacao dos dois buffers. Nao inclui a rasterizacao do stroke, a composicao RGB completa nem o restante do ciclo do documento.
+
+Foram feitos 4 blocos alternados de medicao (central->Sobel e Sobel->central), com tres warmups por estimador em cada bloco (**12 warmups totais**) e **21 amostras cronometradas por estimador/caso**. A ordem alternada reduz, mas nao elimina, vieses de cache e escalonamento. Mediana, P95 e media das amostras sao preservadas no CSV.
+
+#### Resultados
+
+A coluna agregada abaixo e a media das medianas por caso, nao a mediana de todas as amostras misturadas:
+
+| Estimador | Media das medianas por caso | Throughput derivado por campo de 512 x 512 | Scratch por caso |
+|---|---:|---:|---:|
+| Central 2-tap | **1.7566 ms** | 149.3 Mpixel/s | **2,097,152 bytes** |
+| Sobel 3x3 | **2.2296 ms** | 117.7 Mpixel/s | **2,097,152 bytes** |
+
+A razao Sobel/central foi:
+- media das 36 razoes por caso: **1.2731x**;
+- mediana das 36 razoes: **1.2846x**;
+- minimo: **1.0208x**;
+- maximo: **1.4707x**.
+
+Neste harness, Sobel custa em media aproximadamente **27% mais tempo** que a diferenca central. Os dois estimadores usam o mesmo scratch: duas grades f32 de 512 x 512, totalizando **2 MiB**. Nao foi observado aumento de memoria temporaria do Sobel frente ao central nesta implementacao.
+
+O runner tambem verifica o controle de producao para cada caso antes de cronometrar: coverage dentro dos limites de fidelidade, zero divergencia de suporte e RGB identico. As verificacoes de tamanho dos buffers confirmam o scratch de 2,097,152 bytes para ambos os estimadores.
+
+#### Limites e decisao
+
+Os tempos representam esta maquina, esta build Release, este tamanho de campo e esta implementacao especifica. Nao sao previsao de latencia para qualquer resolucao, GPU, dispositivo ou arquitetura de documento. Tambem nao incluem a criacao do campo pelo renderer ou a composicao completa da pintura. O custo adicional de Sobel e consistente nesta prova, mas deve ser medido novamente se o algoritmo, a arquitetura de tiles ou o processamento paralelo mudar.
+
+**Decisao: nao adotar Sobel como estimador geral.** A reducao de roughness angular nao compensa por si so o afastamento RGB em 180/208 pares, e o calculo custa cerca de 1.27x. O caso rough-bristle permanece uma excecao promissora para estudo condicional. A proxima prova deve comparar um blend parametrico central/Sobel e uma selecao condicionada a variacao local, com limiares declarados e benchmarks completos. A opcao so avanca se a melhoria visual for repetivel, o controle de compatibilidade for preservado onde necessario e o custo adicional justificar a especializacao.
+
+Arquivo local ignorado pelo Git:
+- oil_bristle_gradient_estimator_cost.csv: 72 linhas, 36 casos, 21 amostras cronometradas por estimador/caso;
+- analyze_gradient_cost.py: agregacao de mediana, P95, razao por caso e scratch.
+
+Nenhuma mudanca foi aplicada ao kernel de producao, aos presets padrao ou ao formato do documento.
+
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -1210,7 +1348,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
-- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, 30 strokes completos, estimadores de gradiente, pitch de leitura e densidade real de dabs, sempre em coverage normalizado.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, 30 strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material e custo central/Sobel, sempre em coverage normalizado.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
