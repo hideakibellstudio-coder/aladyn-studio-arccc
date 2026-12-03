@@ -461,6 +461,58 @@ fn compare_gradient_tile<T: Sample>(
     stats
 }
 
+fn compare_tile_fixed_reference_mask<T: Sample>(
+    candidate: &[T],
+    scale: usize,
+    reference: &[f32],
+    reference_scale: usize,
+) -> ErrorStats {
+    let side = TILE_SIZE * reference_scale;
+    let mut stats = ErrorStats::default();
+    for y in 0..side {
+        for x in 0..side {
+            let target = reference[y * side + x];
+            if target <= 0.002 {
+                continue;
+            }
+            let predicted = interpolate_tile(candidate, scale, reference_scale, x, y);
+            stats.add(predicted as f64 - target as f64);
+        }
+    }
+    stats
+}
+
+fn compare_gradient_tile_fixed_reference_mask<T: Sample>(
+    candidate: &[T],
+    scale: usize,
+    reference: &[f32],
+    reference_scale: usize,
+) -> ErrorStats {
+    let side = TILE_SIZE * reference_scale;
+    let mut stats = ErrorStats::default();
+    for y in 1..(side - 1) {
+        for x in 1..(side - 1) {
+            let index = y * side + x;
+            if reference[index] <= 0.002 {
+                continue;
+            }
+            let derivative_scale = reference_scale as f32 * 0.5;
+            let ref_dx = (reference[index + 1] - reference[index - 1]) * derivative_scale;
+            let ref_dy = (reference[index + side] - reference[index - side]) * derivative_scale;
+            let pred_dx = (interpolate_tile(candidate, scale, reference_scale, x + 1, y)
+                - interpolate_tile(candidate, scale, reference_scale, x - 1, y))
+                * derivative_scale;
+            let pred_dy = (interpolate_tile(candidate, scale, reference_scale, x, y + 1)
+                - interpolate_tile(candidate, scale, reference_scale, x, y - 1))
+                * derivative_scale;
+            let dx = pred_dx - ref_dx;
+            let dy = pred_dy - ref_dy;
+            stats.add((dx * dx + dy * dy).sqrt() as f64);
+        }
+    }
+    stats
+}
+
 fn compare_gradient_candidate<T: Sample>(
     candidate: &Candidate<T>,
     reference: &Candidate<f32>,
@@ -762,6 +814,15 @@ fn run_critical_reference_16(presets: &BrushPresetEngine) {
 fn run() {
     validate_f16();
     let presets = BrushPresetEngine::new();
+
+    if std::env::args().any(|argument| argument == "--high-curvature-only") {
+        println!("High-curvature cadence and reference-only matrix");
+        run_stress_curve_cadence_and_resolution(&presets);
+        println!(
+            "Completed high-curvature-only matrix; no physical units or calibration are implied."
+        );
+        return;
+    }
 
     println!("Heightfield multi-resolution benchmark (real renderer, isolated research harness)");
     println!(
@@ -1611,29 +1672,53 @@ fn run_stress_curve_cadence_and_resolution(presets: &BrushPresetEngine) {
     );
 
     let fine = render_stress_phase(1, 0, 0, 0.5, curve, &base_grid, presets);
+    let cadence_quarter_started = Instant::now();
+    let quarter = render_stress_phase(1, 0, 0, 0.25, curve, &base_grid, presets);
+    let cadence_quarter_ms = cadence_quarter_started.elapsed().as_secs_f64() * 1000.0;
+    let cadence_eighth_started = Instant::now();
+    let eighth = render_stress_phase(1, 0, 0, 0.125, curve, &base_grid, presets);
+    let cadence_eighth_ms = cadence_eighth_started.elapsed().as_secs_f64() * 1000.0;
     let nominal = render_stress_phase(1, 0, 0, 1.0, curve, &base_grid, presets);
     let coarse = render_stress_phase(1, 0, 0, 2.0, curve, &base_grid, presets);
     println!(
-        "  cadence envelope: 0.5x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px; 1.0x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px; 2.0x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px",
-        fine.pose_count, fine.min_pressure, fine.max_pressure, 0.95 - fine.max_pressure, fine.min_radius, fine.max_radius,
-        nominal.pose_count, nominal.min_pressure, nominal.max_pressure, 0.95 - nominal.max_pressure, nominal.min_radius, nominal.max_radius,
-        coarse.pose_count, coarse.min_pressure, coarse.max_pressure, 0.95 - coarse.max_pressure, coarse.min_radius, coarse.max_radius
+        "  cadence envelope: 2.0x poses={} pressure={:.4}..{:.4}; 1.0x poses={} pressure={:.4}..{:.4}; 0.5x poses={} pressure={:.4}..{:.4}; 0.25x poses={} pressure={:.4}..{:.4}; 0.125x poses={} pressure={:.4}..{:.4}",
+        coarse.pose_count, coarse.min_pressure, coarse.max_pressure,
+        nominal.pose_count, nominal.min_pressure, nominal.max_pressure,
+        fine.pose_count, fine.min_pressure, fine.max_pressure,
+        quarter.pose_count, quarter.min_pressure, quarter.max_pressure,
+        eighth.pose_count, eighth.min_pressure, eighth.max_pressure
     );
-    assert!(fine.pose_count > nominal.pose_count);
-    assert!(nominal.pose_count > coarse.pose_count);
-    assert!((fine.path_length - nominal.path_length).abs() < 1e-6);
-    assert!((coarse.path_length - nominal.path_length).abs() < 1e-6);
-    for rendered in [&fine, &nominal, &coarse] {
+    println!(
+        "  refined cadence render time: 0.25x={cadence_quarter_ms:.2} ms; 0.125x={cadence_eighth_ms:.2} ms"
+    );
+    assert!(coarse.pose_count < nominal.pose_count);
+    assert!(nominal.pose_count < fine.pose_count);
+    assert!(fine.pose_count < quarter.pose_count);
+    assert!(quarter.pose_count < eighth.pose_count);
+    for rendered in [&coarse, &nominal, &fine, &quarter, &eighth] {
+        assert!((rendered.path_length - path_length).abs() < 1e-6);
         assert!((rendered.min_pressure - 0.28).abs() < 1e-6);
         assert!(rendered.max_pressure <= 0.95 + 1e-6);
         assert!(rendered.max_pressure > rendered.min_pressure);
     }
 
-    for (label, candidate) in [("0.5x", &fine), ("2.0x", &coarse)] {
-        let (changed, mae, max) = coverage_difference(&nominal, candidate);
-        let (color_changed, color_mae, color_sum) = color_difference(&nominal, candidate);
+    for (label, candidate) in [
+        ("2.0x vs 1.0x", &coarse),
+        ("0.5x vs 1.0x", &fine),
+        ("0.25x vs 0.5x", &quarter),
+        ("0.125x vs 0.25x", &eighth),
+    ] {
+        let reference = if label == "2.0x vs 1.0x" || label == "0.5x vs 1.0x" {
+            &nominal
+        } else if label == "0.25x vs 0.5x" {
+            &fine
+        } else {
+            &quarter
+        };
+        let (changed, mae, max) = coverage_difference(reference, candidate);
+        let (color_changed, color_mae, color_sum) = color_difference(reference, candidate);
         println!(
-            "  cadence delta {label} vs 1.0x: coverage_changed_pixels={changed} coverage_MAE={mae:.7} coverage_MAX={max:.7}; rgba_changed_pixels={color_changed} rgb_MAE={color_mae:.4} rgb_abs_sum={color_sum}"
+            "  successive cadence delta {label}: coverage_changed_pixels={changed} coverage_MAE={mae:.7} coverage_MAX={max:.7}; rgba_changed_pixels={color_changed} rgb_MAE={color_mae:.4} rgb_abs_sum={color_sum}"
         );
     }
 
@@ -1660,4 +1745,745 @@ fn run_stress_curve_cadence_and_resolution(presets: &BrushPresetEngine) {
             0.0
         }
     );
+
+    let (tile_tx, tile_ty, tile_coverage_sum, active_pixels) =
+        select_critical_stress_tile(&nominal.ledger);
+    report_stress_tile_convergence(
+        curve,
+        &base_grid,
+        presets,
+        tile_tx,
+        tile_ty,
+        tile_coverage_sum,
+        active_pixels,
+    );
+
+    if let Some((gradient_tx, gradient_ty, gradient_sum, max_gradient, gradient_pixels)) =
+        select_secondary_gradient_tile(&nominal.ledger, tile_tx, tile_ty)
+    {
+        println!(
+            "\nSECONDARY TILE SELECTED BY NATIVE GRADIENT: tile=({gradient_tx},{gradient_ty}) gradient_sum={gradient_sum:.6} max_gradient={max_gradient:.6} active_gradient_pixels={gradient_pixels}"
+        );
+        let (hotspot_x, hotspot_y) = report_stress_tile_convergence(
+            curve,
+            &base_grid,
+            presets,
+            gradient_tx,
+            gradient_ty,
+            gradient_sum,
+            gradient_pixels,
+        );
+        run_local_hotspot_128_reference(
+            curve,
+            &base_grid,
+            presets,
+            gradient_tx,
+            gradient_ty,
+            hotspot_x,
+            hotspot_y,
+        );
+    } else {
+        println!("  no secondary gradient tile available outside the coverage-selected tile");
+    }
+}
+
+fn select_critical_stress_tile(ledger: &StrokeInkLedger) -> (i32, i32, f64, usize) {
+    let tile_count = CANVAS / TILE_SIZE;
+    let mut selected = (0i32, 0i32, f64::NEG_INFINITY, 0usize);
+    for ty in 0..tile_count {
+        for tx in 0..tile_count {
+            let Some(plane) = ledger.get_plane(tx as i32, ty as i32) else {
+                continue;
+            };
+            let mut coverage_sum = 0.0f64;
+            let mut active_pixels = 0usize;
+            for value in &plane.coverage {
+                coverage_sum += *value as f64;
+                if *value > 0.002 {
+                    active_pixels += 1;
+                }
+            }
+            if coverage_sum > selected.2 {
+                selected = (tx as i32, ty as i32, coverage_sum, active_pixels);
+            }
+        }
+    }
+    assert!(selected.2.is_finite() && selected.2 > 0.0);
+    selected
+}
+
+fn build_stress_tile_candidate<T: Sample>(
+    scale: usize,
+    cadence_factor: f64,
+    curve: StressCurve,
+    tile_tx: i32,
+    tile_ty: i32,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> Candidate<T> {
+    assert!(scale == 8 || scale == 16 || scale == 32);
+    let started = Instant::now();
+    let key = SparseTileGrid::tile_key(tile_tx, tile_ty);
+    let tile_side = TILE_SIZE * scale;
+    let mut tiles = HashMap::new();
+    tiles.insert(key, vec![T::default(); tile_side * tile_side]);
+
+    for phase_y in 0..scale {
+        for phase_x in 0..scale {
+            let rendered = render_stress_phase(
+                scale,
+                phase_x,
+                phase_y,
+                cadence_factor,
+                curve,
+                base_grid,
+                presets,
+            );
+            let Some(plane) = rendered.ledger.get_plane(tile_tx, tile_ty) else {
+                continue;
+            };
+            let target = tiles.get_mut(&key).expect("selected reference tile");
+            for local_y in 0..TILE_SIZE {
+                let out_y = local_y * scale + phase_y;
+                let source_row = local_y * TILE_SIZE;
+                let target_row = out_y * tile_side;
+                for local_x in 0..TILE_SIZE {
+                    let out_x = local_x * scale + phase_x;
+                    target[target_row + out_x] = T::encode(plane.coverage[source_row + local_x]);
+                }
+            }
+        }
+    }
+
+    Candidate {
+        scale,
+        tiles,
+        render_ms: started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+fn report_stress_tile_convergence(
+    curve: StressCurve,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+    tile_tx: i32,
+    tile_ty: i32,
+    selection_score: f64,
+    active_pixels: usize,
+) -> (f64, f64) {
+    println!(
+        "\nHIGH-CURVATURE DIRECT REFERENCE CONVERGENCE tile=({tile_tx},{tile_ty}) selection_score={selection_score:.3} active_pixels={active_pixels}"
+    );
+    println!(
+        "  one logical tile only; every subpixel phase is rendered directly at its stated scale"
+    );
+    let eight: Candidate<f32> =
+        build_stress_tile_candidate(8, 1.0, curve, tile_tx, tile_ty, base_grid, presets);
+    let sixteen: Candidate<f32> =
+        build_stress_tile_candidate(16, 1.0, curve, tile_tx, tile_ty, base_grid, presets);
+    let thirty_two: Candidate<f32> =
+        build_stress_tile_candidate(32, 1.0, curve, tile_tx, tile_ty, base_grid, presets);
+    let eight_f16: Candidate<u16> = convert_candidate(&eight);
+    let sixteen_f16: Candidate<u16> = convert_candidate(&sixteen);
+
+    println!(
+        "  direct phases: 8x=64 render={:.2}ms payload={:.1}MiB; 16x=256 render={:.2}ms payload={:.1}MiB; 32x=1024 render={:.2}ms payload={:.1}MiB",
+        eight.render_ms,
+        payload_bytes(&eight.tiles) as f64 / (1024.0 * 1024.0),
+        sixteen.render_ms,
+        payload_bytes(&sixteen.tiles) as f64 / (1024.0 * 1024.0),
+        thirty_two.render_ms,
+        payload_bytes(&thirty_two.tiles) as f64 / (1024.0 * 1024.0)
+    );
+
+    let (eight_to_sixteen, _) = compare_candidate(&eight, &sixteen);
+    let eight_to_sixteen_gradient = compare_gradient_candidate(&eight, &sixteen);
+    let (sixteen_to_thirty_two, _) = compare_candidate(&sixteen, &thirty_two);
+    let sixteen_to_thirty_two_gradient = compare_gradient_candidate(&sixteen, &thirty_two);
+    let (eight_f16_to_sixteen, _) = compare_candidate(&eight_f16, &sixteen);
+    let eight_f16_to_sixteen_gradient = compare_gradient_candidate(&eight_f16, &sixteen);
+    let (eight_to_thirty_two, _) = compare_candidate(&eight, &thirty_two);
+    let eight_to_thirty_two_gradient = compare_gradient_candidate(&eight, &thirty_two);
+    let (eight_f16_to_thirty_two, _) = compare_candidate(&eight_f16, &thirty_two);
+    let eight_f16_to_thirty_two_gradient = compare_gradient_candidate(&eight_f16, &thirty_two);
+    let (sixteen_f16_to_thirty_two, _) = compare_candidate(&sixteen_f16, &thirty_two);
+    let sixteen_f16_to_thirty_two_gradient = compare_gradient_candidate(&sixteen_f16, &thirty_two);
+
+    let tile_key = SparseTileGrid::tile_key(tile_tx, tile_ty);
+    let reference_32 = thirty_two.tiles.get(&tile_key).expect("32x reference tile");
+    let eight_32 = eight.tiles.get(&tile_key).expect("8x tile");
+    let sixteen_32 = sixteen.tiles.get(&tile_key).expect("16x tile");
+    let eight_fixed = compare_tile_fixed_reference_mask(eight_32, 8, reference_32, 32);
+    let eight_fixed_gradient =
+        compare_gradient_tile_fixed_reference_mask(eight_32, 8, reference_32, 32);
+    let sixteen_fixed = compare_tile_fixed_reference_mask(sixteen_32, 16, reference_32, 32);
+    let sixteen_fixed_gradient =
+        compare_gradient_tile_fixed_reference_mask(sixteen_32, 16, reference_32, 32);
+    assert_eq!(
+        eight_fixed.samples, sixteen_fixed.samples,
+        "fixed 32x reference mask must use the same value sample count"
+    );
+    assert_eq!(
+        eight_fixed_gradient.samples, sixteen_fixed_gradient.samples,
+        "fixed 32x reference mask must use the same gradient sample count"
+    );
+
+    println!(
+        "  common 32x reference-only mask: value n={} 8x RMSE={:.7} MAE={:.7} MAX={:.7}; 16x RMSE={:.7} MAE={:.7} MAX={:.7}",
+        eight_fixed.samples,
+        eight_fixed.rmse(),
+        eight_fixed.mae(),
+        eight_fixed.max_abs,
+        sixteen_fixed.rmse(),
+        sixteen_fixed.mae(),
+        sixteen_fixed.max_abs
+    );
+    println!(
+        "  common 32x reference-only mask: gradient n={} 8x RMSE={:.7} MAX={:.7}; 16x RMSE={:.7} MAX={:.7}",
+        eight_fixed_gradient.samples,
+        eight_fixed_gradient.rmse(),
+        eight_fixed_gradient.max_abs,
+        sixteen_fixed_gradient.rmse(),
+        sixteen_fixed_gradient.max_abs
+    );
+
+    let eight_value_peak = max_value_error_location(eight_32, 8, reference_32, 32);
+    let sixteen_value_peak = max_value_error_location(sixteen_32, 16, reference_32, 32);
+    let eight_gradient_peak = max_gradient_error_location(eight_32, 8, reference_32, 32);
+    let sixteen_gradient_peak = max_gradient_error_location(sixteen_32, 16, reference_32, 32);
+    assert!((eight_value_peak.0 - eight_fixed.max_abs).abs() < 1e-6);
+    assert!((sixteen_value_peak.0 - sixteen_fixed.max_abs).abs() < 1e-6);
+    assert!((eight_gradient_peak.0 - eight_fixed_gradient.max_abs).abs() < 1e-5);
+    assert!((sixteen_gradient_peak.0 - sixteen_fixed_gradient.max_abs).abs() < 1e-5);
+    let document_point = |x: usize, y: usize| {
+        (
+            tile_tx as f64 * TILE_SIZE as f64 + x as f64 / 32.0,
+            tile_ty as f64 * TILE_SIZE as f64 + y as f64 / 32.0,
+        )
+    };
+    let (eight_value_x, eight_value_y) = document_point(eight_value_peak.1, eight_value_peak.2);
+    let (sixteen_value_x, sixteen_value_y) =
+        document_point(sixteen_value_peak.1, sixteen_value_peak.2);
+    let (eight_gradient_x, eight_gradient_y) =
+        document_point(eight_gradient_peak.1, eight_gradient_peak.2);
+    let (sixteen_gradient_x, sixteen_gradient_y) =
+        document_point(sixteen_gradient_peak.1, sixteen_gradient_peak.2);
+    println!(
+        "  max-error locations vs 32x: 8x value={:.7} at ({:.3},{:.3})px gradient={:.7} at ({:.3},{:.3})px",
+        eight_value_peak.0, eight_value_x, eight_value_y,
+        eight_gradient_peak.0, eight_gradient_x, eight_gradient_y
+    );
+    println!(
+        "  max-error locations vs 32x: 16x value={:.7} at ({:.3},{:.3})px gradient={:.7} at ({:.3},{:.3})px",
+        sixteen_value_peak.0, sixteen_value_x, sixteen_value_y,
+        sixteen_gradient_peak.0, sixteen_gradient_x, sixteen_gradient_y
+    );
+
+    println!(
+        "  8x f32 vs direct 16x f32: value RMSE={:.7} MAE={:.7} MAX={:.7}; gradient RMSE={:.7} MAX={:.7}",
+        eight_to_sixteen.rmse(),
+        eight_to_sixteen.mae(),
+        eight_to_sixteen.max_abs,
+        eight_to_sixteen_gradient.rmse(),
+        eight_to_sixteen_gradient.max_abs
+    );
+    println!(
+        "  16x f32 vs direct 32x f32: value n={} RMSE={:.7} MAE={:.7} MAX={:.7}; gradient n={} RMSE={:.7} MAX={:.7}",
+        sixteen_to_thirty_two.samples,
+        sixteen_to_thirty_two.rmse(),
+        sixteen_to_thirty_two.mae(),
+        sixteen_to_thirty_two.max_abs,
+        sixteen_to_thirty_two_gradient.samples,
+        sixteen_to_thirty_two_gradient.rmse(),
+        sixteen_to_thirty_two_gradient.max_abs
+    );
+    println!(
+        "  8x f32 vs direct 32x f32: value n={} RMSE={:.7} MAE={:.7} MAX={:.7}; gradient n={} RMSE={:.7} MAX={:.7}",
+        eight_to_thirty_two.samples,
+        eight_to_thirty_two.rmse(),
+        eight_to_thirty_two.mae(),
+        eight_to_thirty_two.max_abs,
+        eight_to_thirty_two_gradient.samples,
+        eight_to_thirty_two_gradient.rmse(),
+        eight_to_thirty_two_gradient.max_abs
+    );
+    println!(
+        "  8x f16 vs direct 16x f32: value RMSE={:.7}; gradient RMSE={:.7}",
+        eight_f16_to_sixteen.rmse(),
+        eight_f16_to_sixteen_gradient.rmse()
+    );
+    println!(
+        "  8x f16 vs direct 32x f32: value RMSE={:.7}; gradient RMSE={:.7}",
+        eight_f16_to_thirty_two.rmse(),
+        eight_f16_to_thirty_two_gradient.rmse()
+    );
+    println!(
+        "  16x f16 vs direct 32x f32: value RMSE={:.7}; gradient RMSE={:.7}",
+        sixteen_f16_to_thirty_two.rmse(),
+        sixteen_f16_to_thirty_two_gradient.rmse()
+    );
+
+    for error in [
+        eight_to_sixteen.rmse(),
+        sixteen_to_thirty_two.rmse(),
+        eight_to_thirty_two.rmse(),
+        eight_f16_to_sixteen.rmse(),
+        eight_f16_to_thirty_two.rmse(),
+        sixteen_f16_to_thirty_two.rmse(),
+        eight_to_sixteen_gradient.rmse(),
+        sixteen_to_thirty_two_gradient.rmse(),
+        eight_to_thirty_two_gradient.rmse(),
+    ] {
+        assert!(
+            error.is_finite(),
+            "reference convergence error must be finite"
+        );
+    }
+
+    (sixteen_gradient_x, sixteen_gradient_y)
+}
+
+fn max_value_error_location<T: Sample>(
+    candidate: &[T],
+    scale: usize,
+    reference: &[f32],
+    reference_scale: usize,
+) -> (f64, usize, usize) {
+    let side = TILE_SIZE * reference_scale;
+    let mut maximum = (0.0f64, 0usize, 0usize);
+    for y in 0..side {
+        for x in 0..side {
+            let target = reference[y * side + x];
+            if target <= 0.002 {
+                continue;
+            }
+            let predicted = interpolate_tile(candidate, scale, reference_scale, x, y);
+            let error = (predicted as f64 - target as f64).abs();
+            if error > maximum.0 {
+                maximum = (error, x, y);
+            }
+        }
+    }
+    maximum
+}
+
+fn max_gradient_error_location<T: Sample>(
+    candidate: &[T],
+    scale: usize,
+    reference: &[f32],
+    reference_scale: usize,
+) -> (f64, usize, usize) {
+    let side = TILE_SIZE * reference_scale;
+    let mut maximum = (0.0f64, 0usize, 0usize);
+    let derivative_scale = reference_scale as f32 * 0.5;
+    for y in 1..(side - 1) {
+        for x in 1..(side - 1) {
+            let index = y * side + x;
+            if reference[index] <= 0.002 {
+                continue;
+            }
+            let ref_dx = (reference[index + 1] - reference[index - 1]) * derivative_scale;
+            let ref_dy = (reference[index + side] - reference[index - side]) * derivative_scale;
+            let pred_dx = (interpolate_tile(candidate, scale, reference_scale, x + 1, y)
+                - interpolate_tile(candidate, scale, reference_scale, x - 1, y))
+                * derivative_scale;
+            let pred_dy = (interpolate_tile(candidate, scale, reference_scale, x, y + 1)
+                - interpolate_tile(candidate, scale, reference_scale, x, y - 1))
+                * derivative_scale;
+            let dx = pred_dx - ref_dx;
+            let dy = pred_dy - ref_dy;
+            let error = (dx * dx + dy * dy).sqrt() as f64;
+            if error > maximum.0 {
+                maximum = (error, x, y);
+            }
+        }
+    }
+    maximum
+}
+
+fn select_secondary_gradient_tile(
+    ledger: &StrokeInkLedger,
+    excluded_tx: i32,
+    excluded_ty: i32,
+) -> Option<(i32, i32, f64, f64, usize)> {
+    let tile_count = CANVAS / TILE_SIZE;
+    let mut selected: Option<(i32, i32, f64, f64, usize)> = None;
+
+    for ty in 0..tile_count as i32 {
+        for tx in 0..tile_count as i32 {
+            if tx == excluded_tx && ty == excluded_ty {
+                continue;
+            }
+            let Some(plane) = ledger.get_plane(tx, ty) else {
+                continue;
+            };
+            let mut gradient_sum = 0.0f64;
+            let mut maximum_gradient = 0.0f64;
+            let mut active_gradient_pixels = 0usize;
+
+            for y in 1..(TILE_SIZE - 1) {
+                for x in 1..(TILE_SIZE - 1) {
+                    let index = y * TILE_SIZE + x;
+                    let center = plane.coverage[index];
+                    if center <= 0.002 {
+                        continue;
+                    }
+                    let dx = (plane.coverage[index + 1] - plane.coverage[index - 1]) * 0.5;
+                    let dy = (plane.coverage[index + TILE_SIZE]
+                        - plane.coverage[index - TILE_SIZE])
+                        * 0.5;
+                    let magnitude = (dx * dx + dy * dy).sqrt() as f64;
+                    gradient_sum += magnitude;
+                    maximum_gradient = maximum_gradient.max(magnitude);
+                    active_gradient_pixels += 1;
+                }
+            }
+
+            if active_gradient_pixels == 0 {
+                continue;
+            }
+            if selected
+                .as_ref()
+                .is_none_or(|current| gradient_sum > current.2)
+            {
+                selected = Some((
+                    tx,
+                    ty,
+                    gradient_sum,
+                    maximum_gradient,
+                    active_gradient_pixels,
+                ));
+            }
+        }
+    }
+    selected
+}
+
+struct StressRoiCandidate<T: Sample> {
+    scale: usize,
+    width_px: usize,
+    height_px: usize,
+    values: Vec<T>,
+    render_ms: f64,
+}
+
+fn build_stress_roi_candidate<T: Sample>(
+    scale: usize,
+    curve: StressCurve,
+    tile_tx: i32,
+    tile_ty: i32,
+    roi_x0: usize,
+    roi_y0: usize,
+    width_px: usize,
+    height_px: usize,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> StressRoiCandidate<T> {
+    assert!(scale == 16 || scale == 32 || scale == 64 || scale == 128);
+    assert!(width_px > 0 && height_px > 0);
+    assert_eq!(roi_x0 / TILE_SIZE, tile_tx as usize);
+    assert_eq!(roi_y0 / TILE_SIZE, tile_ty as usize);
+    assert_eq!((roi_x0 + width_px - 1) / TILE_SIZE, tile_tx as usize);
+    assert_eq!((roi_y0 + height_px - 1) / TILE_SIZE, tile_ty as usize);
+    assert!(roi_x0 + width_px <= CANVAS && roi_y0 + height_px <= CANVAS);
+
+    let started = Instant::now();
+    let sample_width = width_px * scale;
+    let sample_height = height_px * scale;
+    let mut values = vec![T::default(); sample_width * sample_height];
+
+    for phase_y in 0..scale {
+        for phase_x in 0..scale {
+            let rendered =
+                render_stress_phase(scale, phase_x, phase_y, 1.0, curve, base_grid, presets);
+            let Some(plane) = rendered.ledger.get_plane(tile_tx, tile_ty) else {
+                continue;
+            };
+            for roi_y in 0..height_px {
+                let document_y = roi_y0 + roi_y;
+                let local_y = document_y % TILE_SIZE;
+                let source_row = local_y * TILE_SIZE;
+                let target_y = roi_y * scale + phase_y;
+                let target_row = target_y * sample_width;
+                for roi_x in 0..width_px {
+                    let document_x = roi_x0 + roi_x;
+                    let local_x = document_x % TILE_SIZE;
+                    let target_x = roi_x * scale + phase_x;
+                    values[target_row + target_x] = T::encode(plane.coverage[source_row + local_x]);
+                }
+            }
+        }
+    }
+
+    StressRoiCandidate {
+        scale,
+        width_px,
+        height_px,
+        values,
+        render_ms: started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+fn interpolate_stress_roi<T: Sample>(
+    candidate: &StressRoiCandidate<T>,
+    target_scale: usize,
+    target_x: usize,
+    target_y: usize,
+) -> f32 {
+    let side_x = candidate.width_px * candidate.scale;
+    let side_y = candidate.height_px * candidate.scale;
+    let gx = (((target_x as f64 + 0.5) * candidate.scale as f64 / target_scale as f64) - 0.5)
+        .clamp(0.0, (side_x - 1) as f64);
+    let gy = (((target_y as f64 + 0.5) * candidate.scale as f64 / target_scale as f64) - 0.5)
+        .clamp(0.0, (side_y - 1) as f64);
+    let x0 = gx.floor() as usize;
+    let y0 = gy.floor() as usize;
+    let x1 = (x0 + 1).min(side_x - 1);
+    let y1 = (y0 + 1).min(side_y - 1);
+    let fx = (gx - x0 as f64) as f32;
+    let fy = (gy - y0 as f64) as f32;
+    let a = candidate.values[y0 * side_x + x0].decode();
+    let b = candidate.values[y0 * side_x + x1].decode();
+    let c = candidate.values[y1 * side_x + x0].decode();
+    let d = candidate.values[y1 * side_x + x1].decode();
+    let top = a + (b - a) * fx;
+    let bottom = c + (d - c) * fx;
+    top + (bottom - top) * fy
+}
+
+fn compare_stress_roi_fixed_reference_mask<T: Sample>(
+    candidate: &StressRoiCandidate<T>,
+    reference: &StressRoiCandidate<f32>,
+) -> ErrorStats {
+    assert_eq!(candidate.width_px, reference.width_px);
+    assert_eq!(candidate.height_px, reference.height_px);
+    let side_x = reference.width_px * reference.scale;
+    let side_y = reference.height_px * reference.scale;
+    let mut stats = ErrorStats::default();
+    for y in 0..side_y {
+        for x in 0..side_x {
+            let target = reference.values[y * side_x + x];
+            if target <= 0.002 {
+                continue;
+            }
+            let predicted = interpolate_stress_roi(candidate, reference.scale, x, y);
+            stats.add(predicted as f64 - target as f64);
+        }
+    }
+    stats
+}
+
+fn compare_stress_roi_gradient_fixed_reference_mask<T: Sample>(
+    candidate: &StressRoiCandidate<T>,
+    reference: &StressRoiCandidate<f32>,
+) -> ErrorStats {
+    assert_eq!(candidate.width_px, reference.width_px);
+    assert_eq!(candidate.height_px, reference.height_px);
+    let side_x = reference.width_px * reference.scale;
+    let side_y = reference.height_px * reference.scale;
+    let derivative_scale = reference.scale as f32 * 0.5;
+    let mut stats = ErrorStats::default();
+
+    for y in 1..(side_y - 1) {
+        for x in 1..(side_x - 1) {
+            let index = y * side_x + x;
+            if reference.values[index] <= 0.002 {
+                continue;
+            }
+            let ref_dx =
+                (reference.values[index + 1] - reference.values[index - 1]) * derivative_scale;
+            let ref_dy = (reference.values[index + side_x] - reference.values[index - side_x])
+                * derivative_scale;
+            let pred_dx = (interpolate_stress_roi(candidate, reference.scale, x + 1, y)
+                - interpolate_stress_roi(candidate, reference.scale, x - 1, y))
+                * derivative_scale;
+            let pred_dy = (interpolate_stress_roi(candidate, reference.scale, x, y + 1)
+                - interpolate_stress_roi(candidate, reference.scale, x, y - 1))
+                * derivative_scale;
+            let dx = pred_dx - ref_dx;
+            let dy = pred_dy - ref_dy;
+            stats.add((dx * dx + dy * dy).sqrt() as f64);
+        }
+    }
+    stats
+}
+
+fn max_stress_roi_gradient_error<T: Sample>(
+    candidate: &StressRoiCandidate<T>,
+    reference: &StressRoiCandidate<f32>,
+) -> (f64, usize, usize) {
+    let side_x = reference.width_px * reference.scale;
+    let side_y = reference.height_px * reference.scale;
+    let derivative_scale = reference.scale as f32 * 0.5;
+    let mut maximum = (0.0f64, 0usize, 0usize);
+
+    for y in 1..(side_y - 1) {
+        for x in 1..(side_x - 1) {
+            let index = y * side_x + x;
+            if reference.values[index] <= 0.002 {
+                continue;
+            }
+            let ref_dx =
+                (reference.values[index + 1] - reference.values[index - 1]) * derivative_scale;
+            let ref_dy = (reference.values[index + side_x] - reference.values[index - side_x])
+                * derivative_scale;
+            let pred_dx = (interpolate_stress_roi(candidate, reference.scale, x + 1, y)
+                - interpolate_stress_roi(candidate, reference.scale, x - 1, y))
+                * derivative_scale;
+            let pred_dy = (interpolate_stress_roi(candidate, reference.scale, x, y + 1)
+                - interpolate_stress_roi(candidate, reference.scale, x, y - 1))
+                * derivative_scale;
+            let dx = pred_dx - ref_dx;
+            let dy = pred_dy - ref_dy;
+            let error = (dx * dx + dy * dy).sqrt() as f64;
+            if error > maximum.0 {
+                maximum = (error, x, y);
+            }
+        }
+    }
+    maximum
+}
+
+fn run_local_hotspot_128_reference(
+    curve: StressCurve,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+    tile_tx: i32,
+    tile_ty: i32,
+    hotspot_x: f64,
+    hotspot_y: f64,
+) {
+    const ROI_WIDTH: usize = 16;
+    const ROI_HEIGHT: usize = 16;
+    let tile_x0 = tile_tx as usize * TILE_SIZE;
+    let tile_y0 = tile_ty as usize * TILE_SIZE;
+    let roi_x0 = (hotspot_x - ROI_WIDTH as f64 * 0.5)
+        .floor()
+        .max(tile_x0 as f64)
+        .min((tile_x0 + TILE_SIZE - ROI_WIDTH) as f64) as usize;
+    let roi_y0 = (hotspot_y - ROI_HEIGHT as f64 * 0.5)
+        .floor()
+        .max(tile_y0 as f64)
+        .min((tile_y0 + TILE_SIZE - ROI_HEIGHT) as f64) as usize;
+
+    println!(
+        "\nLOCAL HOTSPOT DIRECT REFERENCE: tile=({tile_tx},{tile_ty}) hotspot=({hotspot_x:.3},{hotspot_y:.3})px ROI=({roi_x0},{roi_y0}) {ROI_WIDTH}x{ROI_HEIGHT}px"
+    );
+    println!(
+        "  direct 16x/32x/64x/128x references; all phases rendered from the same stroke input"
+    );
+
+    let sixteen: StressRoiCandidate<f32> = build_stress_roi_candidate(
+        16, curve, tile_tx, tile_ty, roi_x0, roi_y0, ROI_WIDTH, ROI_HEIGHT, base_grid, presets,
+    );
+    let thirty_two: StressRoiCandidate<f32> = build_stress_roi_candidate(
+        32, curve, tile_tx, tile_ty, roi_x0, roi_y0, ROI_WIDTH, ROI_HEIGHT, base_grid, presets,
+    );
+    let sixty_four: StressRoiCandidate<f32> = build_stress_roi_candidate(
+        64, curve, tile_tx, tile_ty, roi_x0, roi_y0, ROI_WIDTH, ROI_HEIGHT, base_grid, presets,
+    );
+    let one_twenty_eight: StressRoiCandidate<f32> = build_stress_roi_candidate(
+        128, curve, tile_tx, tile_ty, roi_x0, roi_y0, ROI_WIDTH, ROI_HEIGHT, base_grid, presets,
+    );
+
+    let sixteen_payload = sixteen.values.capacity() * size_of::<f32>();
+    let thirty_two_payload = thirty_two.values.capacity() * size_of::<f32>();
+    let sixty_four_payload = sixty_four.values.capacity() * size_of::<f32>();
+    let one_twenty_eight_payload = one_twenty_eight.values.capacity() * size_of::<f32>();
+    println!(
+        "  phases/payload/time: 16x=256/{:.2}MiB/{:.2}ms; 32x=1024/{:.2}MiB/{:.2}ms; 64x=4096/{:.2}MiB/{:.2}ms; 128x=16384/{:.2}MiB/{:.2}ms",
+        sixteen_payload as f64 / (1024.0 * 1024.0),
+        sixteen.render_ms,
+        thirty_two_payload as f64 / (1024.0 * 1024.0),
+        thirty_two.render_ms,
+        sixty_four_payload as f64 / (1024.0 * 1024.0),
+        sixty_four.render_ms,
+        one_twenty_eight_payload as f64 / (1024.0 * 1024.0),
+        one_twenty_eight.render_ms
+    );
+
+    let sixteen_to_128 = compare_stress_roi_fixed_reference_mask(&sixteen, &one_twenty_eight);
+    let thirty_two_to_128 = compare_stress_roi_fixed_reference_mask(&thirty_two, &one_twenty_eight);
+    let sixty_four_to_128 = compare_stress_roi_fixed_reference_mask(&sixty_four, &one_twenty_eight);
+    let sixteen_gradient =
+        compare_stress_roi_gradient_fixed_reference_mask(&sixteen, &one_twenty_eight);
+    let thirty_two_gradient =
+        compare_stress_roi_gradient_fixed_reference_mask(&thirty_two, &one_twenty_eight);
+    let sixty_four_gradient =
+        compare_stress_roi_gradient_fixed_reference_mask(&sixty_four, &one_twenty_eight);
+    assert_eq!(
+        sixteen_to_128.samples, thirty_two_to_128.samples,
+        "fixed 128x ROI value mask must use the same sample count"
+    );
+    assert_eq!(
+        sixteen_to_128.samples, sixty_four_to_128.samples,
+        "fixed 128x ROI value mask must use the same sample count"
+    );
+    assert_eq!(
+        sixteen_gradient.samples, thirty_two_gradient.samples,
+        "fixed 128x ROI gradient mask must use the same sample count"
+    );
+    assert_eq!(
+        sixteen_gradient.samples, sixty_four_gradient.samples,
+        "fixed 128x ROI gradient mask must use the same sample count"
+    );
+    assert!(sixteen_to_128.samples > 0);
+    assert!(sixteen_gradient.samples > 0);
+
+    println!(
+        "  common 128x reference-only mask: value n={} 16x RMSE={:.8} MAE={:.8} MAX={:.8}; 32x RMSE={:.8} MAE={:.8} MAX={:.8}; 64x RMSE={:.8} MAE={:.8} MAX={:.8}",
+        sixteen_to_128.samples,
+        sixteen_to_128.rmse(),
+        sixteen_to_128.mae(),
+        sixteen_to_128.max_abs,
+        thirty_two_to_128.rmse(),
+        thirty_two_to_128.mae(),
+        thirty_two_to_128.max_abs,
+        sixty_four_to_128.rmse(),
+        sixty_four_to_128.mae(),
+        sixty_four_to_128.max_abs
+    );
+    println!(
+        "  common 128x reference-only mask: gradient n={} 16x RMSE={:.8} MAX={:.8}; 32x RMSE={:.8} MAX={:.8}; 64x RMSE={:.8} MAX={:.8}",
+        sixteen_gradient.samples,
+        sixteen_gradient.rmse(),
+        sixteen_gradient.max_abs,
+        thirty_two_gradient.rmse(),
+        thirty_two_gradient.max_abs,
+        sixty_four_gradient.rmse(),
+        sixty_four_gradient.max_abs
+    );
+
+    let sixteen_peak = max_stress_roi_gradient_error(&sixteen, &one_twenty_eight);
+    let thirty_two_peak = max_stress_roi_gradient_error(&thirty_two, &one_twenty_eight);
+    let sixty_four_peak = max_stress_roi_gradient_error(&sixty_four, &one_twenty_eight);
+    let to_document = |x: usize, y: usize| {
+        (
+            roi_x0 as f64 + x as f64 / 128.0,
+            roi_y0 as f64 + y as f64 / 128.0,
+        )
+    };
+    let (sixteen_peak_x, sixteen_peak_y) = to_document(sixteen_peak.1, sixteen_peak.2);
+    let (thirty_two_peak_x, thirty_two_peak_y) = to_document(thirty_two_peak.1, thirty_two_peak.2);
+    let (sixty_four_peak_x, sixty_four_peak_y) = to_document(sixty_four_peak.1, sixty_four_peak.2);
+    println!(
+        "  ROI max gradient error: 16x={:.8} at ({sixteen_peak_x:.4},{sixteen_peak_y:.4})px; 32x={:.8} at ({thirty_two_peak_x:.4},{thirty_two_peak_y:.4})px; 64x={:.8} at ({sixty_four_peak_x:.4},{sixty_four_peak_y:.4})px",
+        sixteen_peak.0, thirty_two_peak.0, sixty_four_peak.0
+    );
+    for error in [
+        sixteen_to_128.rmse(),
+        thirty_two_to_128.rmse(),
+        sixty_four_to_128.rmse(),
+        sixteen_gradient.rmse(),
+        thirty_two_gradient.rmse(),
+        sixty_four_gradient.rmse(),
+        sixteen_peak.0,
+        thirty_two_peak.0,
+        sixty_four_peak.0,
+    ] {
+        assert!(
+            error.is_finite(),
+            "local 128x hotspot errors must be finite"
+        );
+    }
 }

@@ -396,7 +396,161 @@ O payload bruto por oito tiles permanece: 1x f32 = 512 KiB; 2x f16 = 1024 KiB; 2
 - Todos os erros sao calculados sobre StrokeInkLedger.coverage normalizado. Nao sao alturas, volumes fisicos, micrometros ou calibracao de tinta real.
 - O preset flat-oil-impasto ainda nao mapeia tilt. Nenhum comportamento de tilt foi aprovado nesta rodada.
 
-**Conclusao provisoria:** a resolucao 2x reduz o erro frente a 1x nesta curva composta, e f16 continua numericamente proximo de f32 no erro de valor. A cadencia dos eventos tambem afeta coverage e cor, portanto nao pode ser tratada como detalhe indiferente do dispositivo de entrada. Nenhuma resolucao, precisao ou cadencia foi aprovada para a arquitetura de producao. A proxima prova deve refinar a cadencia ate observar estabilizacao e comparar referencia espacial 8x/16x/32x na propria geometria de alta curvatura.
+**Conclusao provisoria:** a resolucao 2x reduz o erro frente a 1x nesta curva composta, e f16 continua numericamente proximo de f32 no erro de valor. A cadencia dos eventos tambem afeta coverage e cor, portanto nao pode ser tratada como detalhe indiferente do dispositivo de entrada. Nenhuma resolucao, precisao ou cadencia foi aprovada para a arquitetura de producao. A Secao 3.11 acrescenta refinamento ate 0.125x e uma comparacao espacial direta 8x/16x/32x em uma tile da propria curva. Ainda faltam avaliar outliers de gradiente, testar outra tile/familia de geometria e determinar se um nivel 64x e justificavel pelo comportamento observado.
+
+### 3.11 Refinamento da cadencia e referencia espacial direta 8x/16x/32x
+
+A quarta rodada continua no renderer real e responde as duas perguntas pendentes da Secao 3.10. A parte de cadencia mantem a mesma curva composta, a mesma pressao parametrica e o mesmo preset; apenas refina a distancia entre eventos. A parte espacial gera cada fase diretamente em escalas 8x, 16x e 32x, sem reconstruir uma escala a partir da anterior.
+
+#### Cadencia de entrada: refinamento sucessivo
+
+A sequencia de espacamentos e 1.0x nominal, 0.5x, 0.25x e 0.125x. O fator multiplica a distancia nominal entre eventos. Valores menores aumentam a densidade. As 0.25x e 0.125x foram cronometradas individualmente; os tempos sao observacoes deste harness, nao metas de produto.
+
+| Cadencia | Poses | Pressao minima | Pressao maxima | Tempo de render |
+|---|---:|---:|---:|---:|
+| 1.0x nominal | 132 | 0.2800 | 0.9500 | nao cronometrado isoladamente |
+| 0.5x | 262 | 0.2800 | 0.9500 | nao cronometrado isoladamente |
+| 0.25x | 522 | 0.2800 | 0.9500 | 9.89 ms |
+| 0.125x | 1042 | 0.2800 | 0.9500 | 15.17 ms |
+
+Para cadencias sucessivamente mais densas, a comparacao e feita entre duas renderizacoes adjacentes:
+
+| Refinamento | Pixels coverage alterados | Coverage MAE | Coverage MAX | Pixels RGB alterados | RGB MAE | Soma RGB absoluta |
+|---|---:|---:|---:|---:|---:|---:|
+| 1.0x vs 0.5x | 4637 | 0.0000737 | 0.1636711 | 640 | 0.0128 | 2196 |
+| 0.5x vs 0.25x | 2350 | 0.0000179 | 0.0717116 | 227 | 0.0105 | 1814 |
+| 0.25x vs 0.125x | 738 | 0.0000065 | 0.0848707 | 74 | 0.0088 | 1512 |
+
+O coverage MAE caiu cerca de 75.7% no primeiro refinamento e 63.7% no segundo. O numero de pixels alterados tambem caiu de 4637 para 2350 e depois 738. O RGB MAE e a quantidade de pixels RGB alterados seguiram a mesma tendencia decrescente.
+
+**O erro maximo nao caiu monotonicamente:** foi 0.0717116 no passo 0.5x->0.25x e subiu para 0.0848707 no passo 0.25x->0.125x. Portanto, o MAE agregado sugere estabilizacao progressiva, mas ainda ha mudancas localizadas relevantes. Nao declarar convergencia da cadencia somente com base na media. O proximo passo deve localizar esses pontos e verificar se sao cristas, bordas, transicoes de pressao ou artefatos do renderer.
+
+A pressao maxima amostrada foi 0.95 em todas as cinco cadencias desta rodada (2.0x a 0.125x). Isso apenas informa que os eventos discretos capturaram o pico desta funcao parametrica; nao demonstra fidelidade geral a entradas reais de uma caneta.
+
+#### Referencia espacial: tile critica escolhida por cobertura
+
+A geometria de estresse foi renderizada em 1x na cadencia nominal. Entre as tiles com deposito, foi selecionada automaticamente aquela com maior soma de coverage para concentrar o custo do estudo de referencia. O criterio escolhe uma regiao representativa da pincelada, mas nao garante ser o pior caso para gradientes.
+
+- Tile selecionada: **(2,1)**.
+- Soma de coverage no controle 1x: **1244.979**.
+- Pixels com coverage acima de 0.002: **2916**.
+- Cada escala foi renderizada diretamente em todas as fases: 8x = 64, 16x = 256, 32x = 1024.
+- Payload da tile: 8x = 4 MiB; 16x = 16 MiB; 32x = 64 MiB.
+- Tempos medidos na execucao repetida: 8x = 400.59 ms; 16x = 1499.31 ms; 32x = 5811.18 ms.
+
+A comparacao de valor ignora pontos em que referencia e previsao ficam ambas abaixo de 0.002. A comparacao de gradiente aplica mascara equivalente no ponto central antes da diferenca central. Para comparar a aproximacao de 8x e 16x sob o mesmo conjunto de referencia, ambos tambem foram comparados diretamente a 32x.
+
+| Comparacao contra referencia direta | Value RMSE | Value MAE | Value MAX | Gradient RMSE | Gradient MAX |
+|---|---:|---:|---:|---:|---:|
+| 8x f32 vs 16x f32 | 0.0018413 | 0.0003153 | 0.1457773 | 0.0303401 | 1.6109148 |
+| 16x f32 vs 32x f32 | 0.0012905 | 0.0001488 | 0.1476286 | 0.0430706 | 3.2349131 |
+| 8x f32 vs 32x f32 | 0.0018957 | 0.0003014 | 0.1698159 | 0.0543830 | 3.6988666 |
+
+A mascara por uniao acima inclui pontos quando a referencia ou a previsao ultrapassa 0.002; por isso os numeros de amostras podem variar entre candidatos. Para uma comparacao estritamente comum, foi calculada tambem uma mascara fixa usando somente os pontos com coverage > 0.002 na referencia 32x. Essa mascara possui 2,992,147 amostras de valor e 2,990,479 amostras de gradiente para todos os candidatos:
+
+| Candidato vs mesma referencia 32x, mascara fixa | Value RMSE | Value MAE | Value MAX | Gradient RMSE | Gradient MAX |
+|---|---:|---:|---:|---:|---:|
+| 8x f32 | 0.0018880 | 0.0002991 | 0.1698159 | 0.0541230 | 3.6988666 |
+| 16x f32 | 0.0012824 | 0.0001481 | 0.1476286 | 0.0428501 | 3.2349131 |
+
+Com essa mascara comum, 16x reduz o Value RMSE em aproximadamente 32.1% e o Gradient RMSE em aproximadamente 20.8% frente a 8x. Os erros maximos tambem caem, mas continuam significativos. A mascara fixa nao conta previsoes positivas em regioes em que a propria referencia 32x fica abaixo de 0.002; esses possiveis excessos continuam representados pela comparacao por uniao acima. Portanto, as duas leituras sao complementares e nao devem ser confundidas. A diferenca localizada ainda exige inspecao antes de qualquer promocao.
+
+O armazenamento f16 permaneceu proximo de f32, mas nao idêntico:
+
+| Candidato f16 vs referencia f32 | Value RMSE | Gradient RMSE |
+|---|---:|---:|
+| 8x f16 vs 16x f32 | 0.0018424 | 0.0303512 |
+| 8x f16 vs 32x f32 | 0.0018969 | 0.0543941 |
+| 16x f16 vs 32x f32 | 0.0012921 | 0.0431067 |
+
+A mudanca de resolucao de 8x para 16x melhora o erro agregado quando o alvo comum e 32x. Entretanto, a discrepancia maxima e muito maior que o RMSE, especialmente no gradiente, sinalizando uma cauda local que nao pode ser resumida pela media. Uma referencia de 32x em uma unica tile nao prova convergencia global do canvas, nem estabelece que 32x seja uma verdade continua. A geometria ainda precisa de outra tile/curva para evitar generalizar uma regiao escolhida por deposito total.
+
+#### Leitura e decisao atual
+
+- A cadencia apresenta reducao progressiva de MAE e de pixels alterados ate 0.125x, mas o MAX sobe no ultimo refinamento. A estabilizacao local nao foi demonstrada.
+- A referencia espacial de 32x aproxima melhor 16x do que 8x na mascara comum de 32x, mas os erros maximos, sobretudo de gradiente, continuam altos.
+- A referencia 32x custou 5.81 s e 64 MiB por tile nesta execucao. A Secao 3.12 acrescenta uma segunda tile selecionada por gradiente e um recorte local ate 128x; nem a selecao por coverage nem a selecao por gradiente substituem uma varredura exaustiva do documento.
+- Os resultados continuam sendo do campo transitorio e normalizado **StrokeInkLedger.coverage**. Nao sao altura fisica, volume de tinta, micrometros ou calibracao experimental.
+- 2x f16, 8x, 16x e 32x permanecem somente comparadores de pesquisa. Nenhuma escala, precisao ou cadencia foi aprovada como contrato de documento.
+
+**Conclusao provisoria:** existe uma tendencia favoravel de refinamento de cadencia no erro medio e uma aproximacao melhor de 16x em relacao a 8x quando ambos sao comparados a 32x. A Secao 3.12 mostra que essa tendencia se repete em uma segunda tile escolhida por gradiente e que o refinamento local ate 128x ainda reduz o erro medio, mas nao elimina os picos. Portanto, a convergencia espacial e temporal continua nao demonstrada; o proximo passo deve caracterizar a forma e a causa dos residuos locais antes de aumentar novamente a escala de referencia.
+
+### 3.12 Segunda tile por gradiente e refinamento local ate 128x
+
+A quinta rodada procura evitar uma conclusao baseada apenas na tile de maior massa de coverage e investiga o pico local de erro de gradiente. O renderer, a curva composta, a pressao nao monotona e a cadencia nominal permanecem identicos. Todas as fases 8x/16x/32x/64x/128x sao renderizadas diretamente; nenhuma referencia e criada por ampliacao de uma escala anterior.
+
+#### Segunda tile selecionada por gradiente nativo
+
+A primeira tile, (2,1), foi selecionada pela maior soma de coverage. Para diversificar o criterio, a segunda tile foi escolhida entre as restantes pela maior soma da magnitude do gradiente central em pixels nativos com coverage > 0.002.
+
+- Tile por gradiente: **(1,2)**.
+- Soma das magnitudes de gradiente: **211.621673**.
+- Maior gradiente nativo: **0.237817**.
+- Pixels ativos usados na pontuacao: **2419**.
+- A tile e diferente de (2,1); portanto, os dois recortes nao representam a mesma area.
+
+A comparacao usa uma mascara fixa formada somente pelos pontos em que a referencia 32x tem coverage > 0.002. Isso fornece a mesma contagem de amostras entre 8x e 16x dentro de cada tile. A mascara nao inclui previsoes positivas fora do suporte da referencia; a mascara por uniao da Secao 3.11 e mantida como controle complementar.
+
+| Tile | Amostras de valor | 8x Value RMSE | 16x Value RMSE | 8x Value MAX | 16x Value MAX | Amostras de gradiente | 8x Gradient RMSE | 16x Gradient RMSE |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| (2,1), maior coverage | 2,992,147 | 0.0018880 | 0.0012824 | 0.1698159 | 0.1476286 | 2,990,479 | 0.0541230 | 0.0428501 |
+| (1,2), maior gradiente fora da primeira | 2,522,777 | 0.0023800 | 0.0016870 | 0.1632124 | 0.1558359 | 2,521,436 | 0.0663360 | 0.0526450 |
+
+Na tile (1,2), 16x reduz o Value RMSE em aproximadamente **29.1%** e o Gradient RMSE em **20.6%** frente a 8x, ambos contra a mesma referencia 32x. O resultado e coerente com a tile (2,1), onde as reducoes foram 32.1% e 20.8%. Isso reduz a chance de a tendencia ser um caso exclusivo da area com maior soma de coverage, mas duas tiles nao constituem uma varredura exaustiva do documento.
+
+Os erros maximos permanecem relevantes. Na tile (2,1), o pico de gradiente foi 3.6988666 em 8x e 3.2349131 em 16x, junto a aproximadamente (290.156,179.375) e (290.125,179.281) px. Na tile (1,2), os picos foram 3.7006404 e 3.4133089, ambos em torno de (171.750,274.188) px. Os maximos estao localizados perto do traco da pincelada, mas a coordenada sozinha nao identifica a causa.
+
+Tempos diretos por tile nesta execucao:
+
+| Tile | 8x: 64 fases / 4 MiB | 16x: 256 fases / 16 MiB | 32x: 1024 fases / 64 MiB |
+|---|---:|---:|---:|
+| (2,1) | 400.59 ms | 1499.31 ms | 5811.18 ms |
+| (1,2) | 358.50 ms | 1439.54 ms | 5833.93 ms |
+
+O tempo inclui a renderizacao do caminho real por fase; apenas o payload de coverage da tile selecionada e retido para comparacao. Nao se deve extrapolar esses tempos diretamente para a implementacao persistente ou para um documento completo.
+
+#### Referencia local 16x/32x/64x/128x no maior outlier
+
+O ponto central da janela foi o maior erro de gradiente de 16x contra 32x na tile (1,2), em **(171.750,274.188) px**. Foi extraida uma ROI de **16x16 px**, com origem documental **(163,266)**. A area permanece dentro da mesma tile logica. Para medir se 64x se aproxima de uma escala maior, foram produzidas referencias locais diretas 16x, 32x, 64x e 128x sobre a mesma ROI, mesma curva e mesma cadencia.
+
+| Escala | Fases diretas | Payload de coverage da ROI | Tempo medido |
+|---|---:|---:|---:|
+| 16x | 256 | 0.25 MiB | 1458.15 ms |
+| 32x | 1024 | 1.00 MiB | 5727.32 ms |
+| 64x | 4096 | 4.00 MiB | 22727.03 ms |
+| 128x | 16384 | 16.00 MiB | 90905.36 ms |
+
+Os tempos sao da execucao completa de cada escala dentro da janela local. Cada fase ainda percorre o renderer de pincelada; o armazenamento de saida e limitado aos 16x16 px selecionados. O payload nao representa memoria transitoria total do renderer.
+
+A comparacao abaixo usa uma mascara fixa formada somente por pontos em que a referencia 128x tem coverage > 0.002. Os denominadores permanecem iguais entre 16x, 32x e 64x.
+
+- Amostras de valor: **2,685,235**.
+- Amostras de gradiente: **2,680,680**.
+
+| Candidato contra referencia direta 128x | Value RMSE | Value MAE | Value MAX | Gradient RMSE | Gradient MAX |
+|---|---:|---:|---:|---:|---:|
+| 16x f32 | 0.00263139 | 0.00024207 | 0.19391795 | 0.19686773 | 17.06205559 |
+| 32x f32 | 0.00188853 | 0.00016679 | 0.18171418 | 0.17646160 | 15.67066574 |
+| 64x f32 | 0.00139180 | 0.00013847 | 0.15584680 | 0.14753587 | 13.69564629 |
+
+Na mascara comum 128x, 64x reduz o Value RMSE em aproximadamente **26.3%** e o Gradient RMSE em **16.4%** frente a 32x. Tambem reduz os erros maximos. Mesmo assim, o residuo de gradiente de 64x contra 128x permanece alto: RMSE **0.14753587** e MAX **13.69564629**. Portanto, 64x ainda nao pode ser tratado como referencia estabilizada nesta regiao.
+
+As posicoes dos maiores erros de gradiente contra 128x foram:
+- 16x: **17.06205559** em (171.7734,274.3203) px.
+- 32x: **15.67066574** em (171.7656,274.2422) px.
+- 64x: **13.69564629** em (171.7656,274.2422) px.
+
+A concentracao dos maximos em praticamente a mesma coordenada nas escalas 32x e 64x sugere uma feicao local persistente na vizinhanca; nao demonstra, por si so, se o fenomeno e uma crista fisica, uma transicao discreta do rasterizador, uma limitacao da formula de cobertura ou uma caracteristica da amostragem. A identificacao exige inspecionar perfis locais, a mascara e a resposta do renderer nos mesmos pontos.
+
+#### Leitura e decisao
+
+- O ganho de 16x sobre 8x aparece em duas tiles escolhidas por criterios distintos: massa de coverage e massa de gradiente.
+- O refinamento local 32x -> 64x -> 128x continua reduzindo os erros medios e maximos, mas 64x ainda diverge materialmente de 128x no gradiente.
+- Uma referencia 128x custa **90.91 s e 16 MiB de payload** para uma unica ROI de 16x16 px. Esse custo nao justifica elevar todo o documento a 128x sem evidencia de que a informacao adicional seja necessaria ao produto.
+- Os maximos de gradiente sao medidas do gradiente de coverage normalizado por pixel documental. Nao sao inclinacao, altura, micrometros ou volume de tinta.
+- Uma ROI, mesmo escolhida por um outlier observado, nao prova convergencia global nem valida um nivel espacial para o documento inteiro.
+
+**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura. Antes de comprar memoria com mais resolucao, a proxima etapa deve produzir perfis 1D/2D dos outliers, separar bordas reais do traco de descontinuidades introduzidas pelo rasterizador e verificar se o erro persiste em uma terceira geometria independente.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -569,7 +723,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. A Secao 3.10 estressou uma curva composta com pressao nao monotona e cadencias 0.5x/1x/2x (262/132/67 poses): a cadencia esparsa perdeu 0.00087 do pico teorico de pressao e mudou mais coverage que a nominal; no mesmo cenario, 2x f16 reduziu o value RMSE em 50.43% frente a 1x f32 e ficou praticamente empatado com 2x f32. Esse resultado usa referencia direta 4x e nao prova convergencia da sequencia de eventos. Os testes 4x/8x e 8x/16x da linha reta sugeriram reducao progressiva do erro, mas nao estabeleceram convergencia (16x nao foi comparado com 32x); a curva composta ainda nao foi comparada em 8x/16x/32x. O preset flat-oil-impasto tambem nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. A Secao 3.10 estressou uma curva composta com pressao nao monotona e cadencias 0.5x/1x/2x (262/132/67 poses): a cadencia esparsa perdeu 0.00087 do pico teorico de pressao e mudou mais coverage que a nominal; no mesmo cenario, 2x f16 reduziu o value RMSE em 50.43% frente a 1x f32 e ficou praticamente empatado com 2x f32. A Secao 3.11 refinou a cadencia ate 0.125x: o coverage MAE entre eventos sucessivos caiu de 0.0000737 para 0.0000179 e 0.0000065, mas o erro maximo local subiu no ultimo refinamento para 0.0848707. A Secao 3.12 repetiu a comparacao 8x/16x/32x em duas tiles selecionadas por criterios diferentes (maior soma de coverage e maior soma de gradiente nativo fora da primeira); em ambas, 16x reduziu Value RMSE em aproximadamente 29-32% e Gradient RMSE em 20-21% frente a 8x, sob mascara fixa da referencia 32x. A mesma secao testou uma janela local 16x16 em 16x/32x/64x/128x. Contra a referencia direta 128x, 64x ainda apresentou Value RMSE 0.00139180, Gradient RMSE 0.14753587 e Gradient MAX 13.69564629; o nivel 128x consumiu 90.91 s e 16 MiB de payload somente nessa ROI. Portanto, 64x nao foi demonstrado como estabilizado, e 128x nao pode ser tratado como verdade continua. Os testes 4x/8x e 8x/16x da linha reta tambem nao estabeleceram convergencia. O preset flat-oil-impasto nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 
