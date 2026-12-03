@@ -818,6 +818,11 @@ fn run() {
     validate_f16();
     let presets = BrushPresetEngine::new();
 
+    if std::env::args().any(|argument| argument == "--bundle-fullstroke-candidates-only") {
+        run_bundle_fullstroke_candidates(&presets)
+            .expect("full-stroke bundle candidate matrix failed");
+        return;
+    }
     if std::env::args().any(|argument| argument == "--projection-audit-only") {
         run_hermite_projection_audit(&presets);
         return;
@@ -3914,5 +3919,702 @@ fn run_bundle_count_stroke_input_audit(presets: &BrushPresetEngine) -> std::io::
     }
     writer.flush()?;
     println!("  CSV: {}", output_path.display());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum BundlePressureProfile {
+    SteadyLow,
+    CompoundPulse,
+    SteadyHigh,
+}
+
+impl BundlePressureProfile {
+    fn label(self) -> &'static str {
+        match self {
+            Self::SteadyLow => "steady_low_030",
+            Self::CompoundPulse => "compound_pulse_028_095",
+            Self::SteadyHigh => "steady_high_095",
+        }
+    }
+
+    fn pressure(self, t: f64) -> f64 {
+        match self {
+            Self::SteadyLow => 0.30,
+            Self::CompoundPulse => stress_pressure(t),
+            Self::SteadyHigh => 0.95,
+        }
+    }
+
+    fn minimum(self) -> f64 {
+        match self {
+            Self::SteadyLow => 0.30,
+            Self::CompoundPulse => 0.28,
+            Self::SteadyHigh => 0.95,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BundleCandidate {
+    Rounded,
+    Continuous,
+    Crossfade,
+}
+
+impl BundleCandidate {
+    const ALL: [Self; 3] = [Self::Rounded, Self::Continuous, Self::Crossfade];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded_current",
+            Self::Continuous => "continuous_count",
+            Self::Crossfade => "crossfade",
+        }
+    }
+}
+
+struct BundleFullStrokeCase {
+    baseline: Vec<f32>,
+    candidates: [Vec<f32>; 3],
+    pose_count: usize,
+    path_length: f64,
+    min_pressure: f64,
+    max_pressure: f64,
+    min_radius: f64,
+    max_radius: f64,
+}
+
+fn render_bundle_fullstroke_case(
+    presets: &BrushPresetEngine,
+    brush_size: f64,
+    curve: StressCurve,
+    pressure_profile: BundlePressureProfile,
+) -> BundleFullStrokeCase {
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = brush_size;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = "none".to_string();
+    preset.texture_strength = 0.0;
+    preset.wet_mix = 0.0;
+    let oil = preset
+        .oil_params
+        .as_mut()
+        .expect("flat oil preset parameters");
+    oil.paint_depletion = 0.0;
+    oil.viscosity = 0.75;
+
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("bundle path length").1;
+    let minimum_size = preset.size_px * (0.30 + 0.70 * pressure_profile.minimum());
+    let event_spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+    let mut poses = Vec::with_capacity(intervals + 1);
+    let mut min_pressure = f64::INFINITY;
+    let mut max_pressure = f64::NEG_INFINITY;
+    let mut min_radius = f64::INFINITY;
+    let mut max_radius = f64::NEG_INFINITY;
+
+    for pose_index in 0..=intervals {
+        let distance = if pose_index == intervals {
+            path_length
+        } else {
+            (pose_index as f64 * event_spacing).min(path_length)
+        };
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, 0.0, 0.0, curve);
+        let pressure = pressure_profile.pressure(t);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure,
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(
+            dabs.len(),
+            1,
+            "flat-oil preset must create one dab per pose"
+        );
+        let dab = dabs.into_iter().next().expect("one oil dab");
+        min_pressure = min_pressure.min(pressure);
+        max_pressure = max_pressure.max(pressure);
+        min_radius = min_radius.min(dab.radius);
+        max_radius = max_radius.max(dab.radius);
+        poses.push((dab, distance));
+    }
+
+    let base_grid = make_prepainted_base();
+    let mut grid = SparseTileGrid::new(PixelFormat::RGBA8);
+    let mut ledger = StrokeInkLedger::new();
+    let mut renderer = OilSweptStrokeRenderer::new();
+    for (pose_index, (dab, distance)) in poses.iter().enumerate() {
+        let mut context = MaterialRenderContext {
+            grid: &mut grid,
+            canvas_width: CANVAS as f64,
+            canvas_height: CANVAS as f64,
+            alpha_lock: false,
+            selection: None,
+            ledger: Some(&mut ledger),
+            scratch_grid: None,
+            base_grid: Some(&base_grid),
+            paper_color: None,
+            stroke_distance_px: *distance,
+        };
+        if pose_index == 0 {
+            let _ = renderer.begin(dab, *distance, &preset, &mut context);
+        } else {
+            let _ = renderer.extend(dab, *distance, &preset, &mut context);
+        }
+    }
+    let terminal = poses.last().expect("at least one stroke pose");
+    let mut finish_context = MaterialRenderContext {
+        grid: &mut grid,
+        canvas_width: CANVAS as f64,
+        canvas_height: CANVAS as f64,
+        alpha_lock: false,
+        selection: None,
+        ledger: Some(&mut ledger),
+        scratch_grid: None,
+        base_grid: Some(&base_grid),
+        paper_color: None,
+        stroke_distance_px: terminal.1,
+    };
+    let _ = renderer.finish_last(&preset, &mut finish_context);
+
+    let baseline = (0..CANVAS * CANVAS)
+        .map(|index| coverage_at(&ledger, index % CANVAS, index / CANVAS))
+        .collect::<Vec<_>>();
+
+    let mut candidates: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0.0; CANVAS * CANVAS]);
+    let first = poses.first().expect("first pose");
+    research_render_bundle_height_segment(
+        &first.0,
+        &first.0,
+        first.1,
+        first.1,
+        &preset,
+        &mut candidates,
+    );
+    for pair in poses.windows(2) {
+        research_render_bundle_height_segment(
+            &pair[0].0,
+            &pair[1].0,
+            pair[0].1,
+            pair[1].1,
+            &preset,
+            &mut candidates,
+        );
+    }
+    let last = poses.last().expect("last pose");
+    research_render_bundle_height_segment(
+        &last.0,
+        &last.0,
+        last.1,
+        last.1,
+        &preset,
+        &mut candidates,
+    );
+
+    BundleFullStrokeCase {
+        baseline,
+        candidates,
+        pose_count: poses.len(),
+        path_length,
+        min_pressure,
+        max_pressure,
+        min_radius,
+        max_radius,
+    }
+}
+
+fn research_render_bundle_height_segment(
+    from: &DabInstance,
+    to: &DabInstance,
+    from_distance: f64,
+    to_distance: f64,
+    preset: &aladyn_engine::brush::preset::BrushPreset,
+    candidates: &mut [Vec<f32>; 3],
+) {
+    let x0 = from.x;
+    let y0 = from.y;
+    let x1 = to.x;
+    let y1 = to.y;
+    let sx = x1 - x0;
+    let sy = y1 - y0;
+    let length_sq = sx * sx + sy * sy;
+    let length = length_sq.sqrt();
+    let use_hermite = preset.follow_trajectory;
+    let p0 = (x0, y0);
+    let p1 = (x1, y1);
+    let (m0, m1) = if use_hermite && length > 1e-9 {
+        let base = preset.angle_deg.to_radians();
+        let a0 = from.angle_rad - base;
+        let a1 = to.angle_rad - base;
+        (
+            (a0.cos() * length, a0.sin() * length),
+            (a1.cos() * length, a1.sin() * length),
+        )
+    } else {
+        ((sx, sy), (sx, sy))
+    };
+    let use_projection = use_hermite
+        && length_sq > 1e-9
+        && ((m0.0 * sy - m0.1 * sx)
+            .abs()
+            .max((m1.0 * sy - m1.1 * sx).abs())
+            > length_sq * 1e-5);
+
+    let q0 = from.roundness.clamp(0.15, 1.0);
+    let q1 = to.roundness.clamp(0.15, 1.0);
+    let ax0 = from.angle_rad.cos();
+    let ay0 = from.angle_rad.sin();
+    let ax1 = to.angle_rad.cos();
+    let ay1 = to.angle_rad.sin();
+    let ex0 = from.radius.max(0.5) * (ax0 * ax0 + q0 * q0 * ay0 * ay0).sqrt();
+    let ey0 = from.radius.max(0.5) * (ay0 * ay0 + q0 * q0 * ax0 * ax0).sqrt();
+    let ex1 = to.radius.max(0.5) * (ax1 * ax1 + q1 * q1 * ay1 * ay1).sqrt();
+    let ey1 = to.radius.max(0.5) * (ay1 * ay1 + q1 * q1 * ax1 * ax1).sqrt();
+    let expand_x = ex0.max(ex1) + 1.5;
+    let expand_y = ey0.max(ey1) + 1.5;
+    let c1 = (p0.0 + m0.0 / 3.0, p0.1 + m0.1 / 3.0);
+    let c2 = (p1.0 - m1.0 / 3.0, p1.1 - m1.1 / 3.0);
+    let min_x = ((p0.0.min(p1.0).min(c1.0).min(c2.0) - expand_x).floor() as i32)
+        .clamp(0, CANVAS as i32 - 1);
+    let max_x =
+        ((p0.0.max(p1.0).max(c1.0).max(c2.0) + expand_x).ceil() as i32).clamp(0, CANVAS as i32 - 1);
+    let min_y = ((p0.1.min(p1.1).min(c1.1).min(c2.1) - expand_y).floor() as i32)
+        .clamp(0, CANVAS as i32 - 1);
+    let max_y =
+        ((p0.1.max(p1.1).max(c1.1).max(c2.1) + expand_y).ceil() as i32).clamp(0, CANVAS as i32 - 1);
+    if max_x < min_x || max_y < min_y {
+        return;
+    }
+
+    let parameters = preset.oil_params.as_ref();
+    let impasto = parameters
+        .map(|v| v.impasto_depth)
+        .unwrap_or(0.65)
+        .clamp(0.0, 1.0);
+    let grooves = parameters
+        .map(|v| v.bristle_grooves)
+        .unwrap_or(0.55)
+        .clamp(0.0, 1.0);
+    let viscosity = parameters
+        .map(|v| v.viscosity)
+        .unwrap_or(0.75)
+        .clamp(0.0, 1.0);
+    let depletion = parameters.map(|v| v.paint_depletion).unwrap_or(0.0);
+    let relief_retention = 0.80 + 0.20 * viscosity;
+    assert!(
+        depletion <= 0.0,
+        "candidate proof requires infinite paint load"
+    );
+
+    for py in min_y..=max_y {
+        for px in min_x..=max_x {
+            let sample = (px as f64 + 0.5, py as f64 + 0.5);
+            let rx = sample.0 - x0;
+            let ry = sample.1 - y0;
+            let raw_t = if length_sq > 1e-9 {
+                (rx * sx + ry * sy) / length_sq
+            } else {
+                0.0
+            };
+            let cap = length_sq <= 1e-9;
+            if !cap && !use_projection && !(0.0..=1.0).contains(&raw_t) {
+                continue;
+            }
+            let initial = raw_t.clamp(0.0, 1.0);
+            let t = if use_projection {
+                research_hermite_newton(sample, p0, p1, m0, m1, initial, 4)
+            } else {
+                initial
+            };
+            if length_sq > 1e-9 {
+                if use_projection {
+                    let before = ((sample.0 - p0.0) * m0.0 + (sample.1 - p0.1) * m0.1) < -1e-7;
+                    let after = ((sample.0 - p1.0) * m1.0 + (sample.1 - p1.1) * m1.1) > 1e-7;
+                    if (t <= 1e-6 && before) || (t >= 1.0 - 1e-6 && after) {
+                        continue;
+                    }
+                } else if raw_t < 0.0 || raw_t > 1.0 {
+                    continue;
+                }
+            }
+
+            let center = if use_hermite {
+                research_hermite_position(p0, p1, m0, m1, t)
+            } else {
+                (research_lerp(x0, x1, t), research_lerp(y0, y1, t))
+            };
+            let cx = research_stable_subpixel(center.0);
+            let cy = research_stable_subpixel(center.1);
+            let radius = research_lerp(from.radius, to.radius, t).max(0.5);
+            let roundness = research_lerp(from.roundness, to.roundness, t).clamp(0.15, 1.0);
+            let mut bax = research_stable_subpixel(research_lerp(ax0, ax1, t));
+            let mut bay = research_stable_subpixel(research_lerp(ay0, ay1, t));
+            let axis_length = bax.hypot(bay);
+            if axis_length > 1e-9 {
+                bax /= axis_length;
+                bay /= axis_length;
+            } else {
+                bax = ax0;
+                bay = ay0;
+            }
+
+            let path = if cap {
+                let angle = if preset.follow_trajectory {
+                    from.angle_rad - preset.angle_deg.to_radians()
+                } else {
+                    from.angle_rad
+                };
+                (angle.cos(), angle.sin())
+            } else if use_hermite {
+                research_hermite_derivatives(p0, p1, m0, m1, t).0
+            } else {
+                (sx, sy)
+            };
+            let path_length = path.0.hypot(path.1);
+            let inverse_length = if path_length > 1e-9 {
+                1.0 / path_length
+            } else {
+                1.0
+            };
+            let pc = research_stable_subpixel(path.0 * inverse_length);
+            let ps = research_stable_subpixel(path.1 * inverse_length);
+            let offset_cos = pc * bax + ps * bay;
+            let offset_sin = pc * bay - ps * bax;
+            let cross_radius = (radius
+                * (offset_sin * offset_sin + roundness * roundness * offset_cos * offset_cos)
+                    .sqrt())
+            .max(0.5);
+            let along_radius = (radius
+                * (offset_cos * offset_cos + roundness * roundness * offset_sin * offset_sin)
+                    .sqrt())
+            .max(0.5);
+            let dx = sample.0 - cx;
+            let dy = sample.1 - cy;
+            let along_norm = research_stable_subpixel((dx * pc + dy * ps) / along_radius);
+            let across_norm = research_stable_subpixel((-dx * ps + dy * pc) / cross_radius);
+            let norm_d2 = if cap {
+                along_norm * along_norm + across_norm * across_norm
+            } else {
+                across_norm * across_norm
+            };
+            if norm_d2 >= 1.0 {
+                continue;
+            }
+            let norm_dist = norm_d2.sqrt();
+            let falloff = if norm_dist <= 0.85 {
+                1.0
+            } else if norm_dist >= 1.0 {
+                0.0
+            } else {
+                let edge = (norm_dist - 0.85) / 0.15;
+                1.0 - edge * edge * (3.0 - 2.0 * edge)
+            };
+            if falloff <= 0.0 {
+                continue;
+            }
+
+            let distance = research_lerp(from_distance, to_distance, t).max(0.0);
+            let ratio = (radius / 3.0).clamp(3.0, 14.0);
+            let rounded = (ratio.round() as i32).clamp(3, 14) as f64;
+            let lower = ratio.floor().clamp(3.0, 13.0);
+            let upper = (lower + 1.0).min(14.0);
+            let blend = (ratio - lower).clamp(0.0, 1.0);
+            let height_from_relief = |relief: f64| {
+                ((1.0 - norm_d2 + relief).max(0.0) * impasto * falloff * relief_retention) as f32
+                    as f64
+            };
+            let rounded_h = height_from_relief(research_bristle_relief(
+                across_norm,
+                distance,
+                rounded,
+                viscosity,
+                grooves,
+            ));
+            let continuous_h = height_from_relief(research_bristle_relief(
+                across_norm,
+                distance,
+                ratio,
+                viscosity,
+                grooves,
+            ));
+            let lo_relief =
+                research_bristle_relief(across_norm, distance, lower, viscosity, grooves);
+            let hi_relief =
+                research_bristle_relief(across_norm, distance, upper, viscosity, grooves);
+            let crossfade_h = height_from_relief(research_lerp(lo_relief, hi_relief, blend));
+
+            let index = py as usize * CANVAS + px as usize;
+            for (candidate_index, height) in [rounded_h, continuous_h, crossfade_h]
+                .into_iter()
+                .enumerate()
+            {
+                if height > 0.002 {
+                    candidates[candidate_index][index] =
+                        candidates[candidate_index][index].max(height as f32);
+                }
+            }
+        }
+    }
+}
+
+struct BundleMapMetrics {
+    reference_support: usize,
+    candidate_support: usize,
+    support_mismatch: usize,
+    changed_pixels: usize,
+    mae: f64,
+    rmse: f64,
+    max_abs: f64,
+    reference_max_adjacent_step: f64,
+    reference_p95_adjacent_step: f64,
+    max_adjacent_step: f64,
+    p95_adjacent_step: f64,
+    reference_edges_over_005: usize,
+    reference_edges_over_010: usize,
+    edges_over_005: usize,
+    edges_over_010: usize,
+}
+
+fn bundle_map_metrics(reference: &[f32], candidate: &[f32]) -> BundleMapMetrics {
+    let mut reference_support = 0usize;
+    let mut candidate_support = 0usize;
+    let mut support_mismatch = 0usize;
+    let mut changed_pixels = 0usize;
+    let mut abs_sum = 0.0f64;
+    let mut square_sum = 0.0f64;
+    let mut max_abs = 0.0f64;
+    let mut active_samples = 0usize;
+    for (r, c) in reference.iter().zip(candidate) {
+        let r_active = *r > 0.002;
+        let c_active = *c > 0.002;
+        if r_active {
+            reference_support += 1;
+        }
+        if c_active {
+            candidate_support += 1;
+        }
+        if r_active != c_active {
+            support_mismatch += 1;
+        }
+        let delta = (*r as f64 - *c as f64).abs();
+        if delta > 1e-6 {
+            changed_pixels += 1;
+        }
+        if r_active || c_active {
+            active_samples += 1;
+            abs_sum += delta;
+            square_sum += delta * delta;
+            max_abs = max_abs.max(delta);
+        }
+    }
+
+    let mut reference_adjacent = Vec::with_capacity(CANVAS * CANVAS * 2);
+    let mut candidate_adjacent = Vec::with_capacity(CANVAS * CANVAS * 2);
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let index = y * CANVAS + x;
+            for neighbor in [
+                (x + 1 < CANVAS).then_some(index + 1),
+                (y + 1 < CANVAS).then_some(index + CANVAS),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let support = reference[index]
+                    .max(reference[neighbor])
+                    .max(candidate[index])
+                    .max(candidate[neighbor]);
+                if support > 0.002 {
+                    reference_adjacent.push((reference[index] - reference[neighbor]).abs());
+                    candidate_adjacent.push((candidate[index] - candidate[neighbor]).abs());
+                }
+            }
+        }
+    }
+    reference_adjacent.sort_by(f32::total_cmp);
+    candidate_adjacent.sort_by(f32::total_cmp);
+    let p95 = |values: &[f32]| {
+        let index = ((values.len().saturating_sub(1)) as f64 * 0.95).round() as usize;
+        values.get(index).copied().unwrap_or(0.0) as f64
+    };
+
+    BundleMapMetrics {
+        reference_support,
+        candidate_support,
+        support_mismatch,
+        changed_pixels,
+        mae: abs_sum / active_samples.max(1) as f64,
+        rmse: (square_sum / active_samples.max(1) as f64).sqrt(),
+        max_abs,
+        reference_max_adjacent_step: reference_adjacent.last().copied().unwrap_or(0.0) as f64,
+        reference_p95_adjacent_step: p95(&reference_adjacent),
+        max_adjacent_step: candidate_adjacent.last().copied().unwrap_or(0.0) as f64,
+        p95_adjacent_step: p95(&candidate_adjacent),
+        reference_edges_over_005: reference_adjacent.iter().filter(|v| **v > 0.05).count(),
+        reference_edges_over_010: reference_adjacent.iter().filter(|v| **v > 0.10).count(),
+        edges_over_005: candidate_adjacent.iter().filter(|v| **v > 0.05).count(),
+        edges_over_010: candidate_adjacent.iter().filter(|v| **v > 0.10).count(),
+    }
+}
+
+fn run_bundle_fullstroke_candidates(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_bundle_fullstroke_candidates.csv");
+    let map_path = output_dir.join("oil_bristle_bundle_fullstroke_36px_compound_map.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "curve,pressure_profile,brush_size_px,poses,path_length_px,min_pressure,max_pressure,min_radius_px,max_radius_px,candidate,reference_support,candidate_support,support_mismatch_pixels,changed_pixels,mae,rmse,max_abs,reference_max_adjacent_step,reference_p95_adjacent_step,candidate_max_adjacent_step,candidate_p95_adjacent_step,reference_edges_over_005,reference_edges_over_010,candidate_edges_over_005,candidate_edges_over_010"
+    )?;
+
+    println!("FULL-STROKE BRISTLE CANDIDATE MATRIX");
+    println!("  real BrushEngine dabs; actual OilSweptStrokeRenderer baseline; begin/extend/finish lifecycle preserved");
+    println!("  research raster copies swept geometry and per-pixel max ledger update; production source unchanged");
+    let curves = [
+        (StressCurve::TightCompoundInflections, "tight_compound"),
+        (StressCurve::FigureEightCrossing, "figure_eight"),
+    ];
+    let pressure_profiles = [
+        BundlePressureProfile::SteadyLow,
+        BundlePressureProfile::CompoundPulse,
+        BundlePressureProfile::SteadyHigh,
+    ];
+    let mut target_map: Option<[Vec<f32>; 3]> = None;
+    let mut target_baseline = Vec::new();
+    let mut case_count = 0usize;
+    let started = Instant::now();
+
+    for brush_size in [12.0, 24.0, 36.0, 48.0, 72.0] {
+        for (curve, curve_label) in curves {
+            for pressure_profile in pressure_profiles {
+                let case_started = Instant::now();
+                let case =
+                    render_bundle_fullstroke_case(presets, brush_size, curve, pressure_profile);
+                let mut case_metrics = Vec::with_capacity(3);
+                for (index, label) in BundleCandidate::ALL.into_iter().enumerate() {
+                    let metrics = bundle_map_metrics(&case.baseline, &case.candidates[index]);
+                    if matches!(label, BundleCandidate::Rounded) {
+                        assert!(
+                            metrics.max_abs <= 0.001,
+                            "rounded research renderer diverged: size={brush_size}, curve={curve_label}, pressure={}, max={}",
+                            pressure_profile.label(), metrics.max_abs
+                        );
+                        assert!(
+                            metrics.mae <= 0.00002,
+                            "rounded research MAE too high: size={brush_size}, curve={curve_label}, pressure={}, mae={}",
+                            pressure_profile.label(), metrics.mae
+                        );
+                    }
+                    writeln!(
+                        writer,
+                        "{curve_label},{},{brush_size:.2},{},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{},{},{},{}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        case.path_length,
+                        case.min_pressure,
+                        case.max_pressure,
+                        case.min_radius,
+                        case.max_radius,
+                        label.label(),
+                        metrics.reference_support,
+                        metrics.candidate_support,
+                        metrics.support_mismatch,
+                        metrics.changed_pixels,
+                        metrics.mae,
+                        metrics.rmse,
+                        metrics.max_abs,
+                        metrics.reference_max_adjacent_step,
+                        metrics.reference_p95_adjacent_step,
+                        metrics.max_adjacent_step,
+                        metrics.p95_adjacent_step,
+                        metrics.reference_edges_over_005,
+                        metrics.reference_edges_over_010,
+                        metrics.edges_over_005,
+                        metrics.edges_over_010
+                    )?;
+                    println!(
+                        "  {curve_label:16} pressure={:24} brush={brush_size:>5.0}px poses={:>4} radius={:>6.2}..{:>6.2} {:17} MAE={:.7} MAX={:.7} support_delta={} refMax={:.5} candMax={:.5} refP95={:.5} candP95={:.5}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        case.min_radius,
+                        case.max_radius,
+                        label.label(),
+                        metrics.mae,
+                        metrics.max_abs,
+                        metrics.support_mismatch,
+                        metrics.reference_max_adjacent_step,
+                        metrics.max_adjacent_step,
+                        metrics.reference_p95_adjacent_step,
+                        metrics.p95_adjacent_step
+                    );
+                    case_metrics.push(metrics);
+                }
+
+                if brush_size == 36.0
+                    && curve_label == "tight_compound"
+                    && matches!(pressure_profile, BundlePressureProfile::CompoundPulse)
+                {
+                    target_baseline = case.baseline.clone();
+                    target_map = Some(std::array::from_fn(|i| case.candidates[i].clone()));
+                }
+                case_count += 1;
+                let fidelity = &case_metrics[0];
+                println!(
+                    "    fidelity gate: rounded MAE={:.9} MAX={:.9}; case {:.1}ms",
+                    fidelity.mae,
+                    fidelity.max_abs,
+                    case_started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
+    writer.flush()?;
+
+    if let Some(maps) = target_map {
+        let mut map_writer = BufWriter::new(File::create(&map_path)?);
+        writeln!(
+            map_writer,
+            "x,y,production_ledger,rounded_research,continuous_count,crossfade"
+        )?;
+        for y in 128..384 {
+            for x in 128..384 {
+                let i = y * CANVAS + x;
+                writeln!(
+                    map_writer,
+                    "{x},{y},{:.8},{:.8},{:.8},{:.8}",
+                    target_baseline[i], maps[0][i], maps[1][i], maps[2][i]
+                )?;
+            }
+        }
+        map_writer.flush()?;
+    }
+    println!(
+        "  completed cases={case_count}; candidate rows={}; elapsed={:.2}s",
+        case_count * 3,
+        started.elapsed().as_secs_f64()
+    );
+    println!("  metrics CSV: {}", output_path.display());
+    println!("  36px compound ROI map: {}", map_path.display());
+    println!("  support threshold=0.002; MAE/RMSE over union support; gradient percentiles include edges touching stroke support only");
     Ok(())
 }

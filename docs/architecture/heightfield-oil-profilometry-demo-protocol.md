@@ -550,7 +550,7 @@ A concentracao dos maximos em praticamente a mesma coordenada nas escalas 32x e 
 - Os maximos de gradiente sao medidas do gradiente de coverage normalizado por pixel documental. Nao sao inclinacao, altura, micrometros ou volume de tinta.
 - Uma ROI, mesmo escolhida por um outlier observado, nao prova convergencia global nem valida um nivel espacial para o documento inteiro.
 
-**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. A Secao 3.13 identifica uma descontinuidade estrutural no perfil de cerdas causada pela quantizacao de `radius / 3`; portanto, parte do residuo atribuido inicialmente a resolucao espacial nasce na propria funcao de rasterizacao. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura. Antes de comprar memoria com mais resolucao, deve-se comparar alternativas de contagem de feixes em tracos completos, sob diferentes tamanhos e pressoes, e depois repetir os ensaios espaciais com o kernel candidato escolhido por evidencia.
+**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. A Secao 3.13 identificou uma descontinuidade estrutural no perfil de cerdas causada pela quantizacao de `radius / 3`. A Secao 3.14 comparou as alternativas em 30 strokes completos e encontrou o crossfade como candidato numericamente mais promissor no campo de coverage. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura nem se promove qualquer kernel. A proxima etapa e validar inclinacao, normais, iluminacao e imagem final antes de repetir os ensaios espaciais.
 
 ### 3.13 Causa da descontinuidade: quantizacao do numero de feixes de cerdas
 
@@ -649,11 +649,75 @@ O CSV `oil_stroke_bundle_count_audit.csv` registra cada pose, raio, pressao, con
 - **Causa identificada:** o arredondamento de `radius / 3` e a multiplicacao dessa contagem inteira na fase das cerdas introduzem mudanca discreta no campo de coverage.
 - **Projecao Hermite descartada para o segmento analisado:** a busca densa e Newton concordaram dentro de 0.0000606 no parametro, sem erro de distancia observavel.
 - **Nenhum patch de producao foi aplicado.** As quatro estrategias ainda sao comparadores de pesquisa.
-- O proximo ensaio deve comparar tracos completos em multiplos tamanhos e pressoes, incluindo cruzamentos de limiares diferentes, e avaliar continuidade espacial/temporal, forma do relevo, preservacao do padrao de cerdas, custo e estado persistente.
-- A contagem fisica de cerdas e discreta; uma contagem continua nao deve ser adotada por conveniencia numerica sem justificar o significado material. Uma transicao cruzada pode ser numericamente suave, mas mistura dois padroes de filamentos. A contagem fixa por stroke preserva identidade, mas pode mudar o contato em baixas pressoes. As tres hipoteses requerem benchmark de traco completo e avaliacao visual controlada.
+- A comparacao de tracos completos em multiplos tamanhos, geometrias e pressoes foi executada e esta registrada na Secao 3.14. A proxima prova deve validar inclinacao, normais, iluminacao difusa/especular e imagem final, mantendo as variantes em pesquisa.
+- A contagem fisica de cerdas e discreta; uma contagem continua nao deve ser adotada por conveniencia numerica sem justificar o significado material. A transicao cruzada mistura dois padroes de filamentos. Embora seja a melhor candidata numerica ate agora, ainda requer uma normal coerente e avaliacao visual controlada.
 
-**Conclusao provisoria:** o outlier de gradiente nao exige por si so aumentar a resolucao espacial. A evidencia localizou uma descontinuidade estrutural no kernel de cerdas. Antes de decidir resolucao, formato de armazenamento ou arquitetura Heightfield, devemos avaliar alternativas de contagem de feixes no ciclo de vida completo do stroke. Os resultados continuam sendo do `StrokeInkLedger.coverage` normalizado, nao altura fisica, volume em micrometros ou calibracao de tinta real.
+**Conclusao provisoria:** o outlier de gradiente nao exige por si so aumentar a resolucao espacial. A evidencia localizou uma descontinuidade estrutural no kernel de cerdas; a Secao 3.14 demonstrou que o crossfade reduz os gradientes do coverage em strokes completos, mas ainda nao validou a superficie iluminada. Antes de decidir resolucao, formato de armazenamento ou arquitetura Heightfield, devemos validar a coerencia entre altura, normal e brilho. Os resultados continuam sendo do `StrokeInkLedger.coverage` normalizado, nao altura fisica, volume em micrometros ou calibracao de tinta real.
 
+### 3.14 Comparacao das variantes em strokes completos
+
+A etapa anterior comparava as formulas sobre 128 fases de um perfil transversal e ainda nao demonstrava que o resultado sobreviveria ao ciclo de vida do renderer. Esta prova fecha essa lacuna para o campo de coverage: cada variante e aplicada a mesma sequencia de dabs reais, incluindo a tampa inicial, todos os segmentos consecutivos e `finish_last`.
+
+O benchmark foi executado com o comando:
+
+```powershell
+cargo run --release --manifest-path crates/aladyn-engine/Cargo.toml --example heightfield_oil_multires_resolution_benchmark -- --bundle-fullstroke-candidates-only
+```
+
+A matriz contem **30 strokes**: cinco tamanhos nominais (12, 24, 36, 48 e 72 px), duas geometrias (curva composta de inflexoes e figura-oito com cruzamento) e tres envelopes de pressao (0.30 constante, perfil composto nao monotono 0.28-0.95 e 0.95 constante). Foram produzidas 90 linhas de comparacao, tres variantes para cada stroke.
+
+#### Integridade da referencia e escopo da copia experimental
+
+A referencia e renderizada pelo `OilSweptStrokeRenderer` real, com `begin`, `extend` para cada pose e `finish_last`. Os dabs sao construidos pelo `BrushEngine::build_dabs_for_sample`, nao sintetizados por uma curva matematica isolada.
+
+A copia experimental rasteriza somente o campo de coverage normalizado. Ela reproduz a geometria swept, a projecao Hermite, os caps, a mascara de borda, a fase das cerdas e a acumulacao `max(previous_height, height)` do ledger. Os tres campos candidatos sao calculados na mesma passagem por segmento:
+
+- `rounded_current`: contagem inteira arredondada atual;
+- `continuous_count`: usa `clamp(radius / 3, 3, 14)` como valor continuo;
+- `crossfade`: interpola o relevo entre os padroes inteiros inferior e superior.
+
+O gate de fidelidade foi aplicado aos 30 strokes. Em todos eles, `rounded_current` reproduziu o ledger real com **MAE = 0, MAX = 0 e zero pixels com diferenca de suporte** na precisao exportada. Portanto, os resultados abaixo nao dependem de uma aproximacao que diverge da referencia para a formula atual.
+
+Condicoes congeladas: preset `flat-oil-impasto` Round, textura desativada, wet mix desativado, depletion zero, viscosidade 0.75, sem selecao e sem alpha lock. O estudo nao mede cor final, iluminacao especular, normal completa nem tinta fisica. O resultado continua sendo `StrokeInkLedger.coverage` normalizado.
+
+#### Resultados agregados
+
+Oito dos 30 casos nao atravessaram uma mudanca efetiva de contagem de feixes; as variantes coincidem nesses casos. Nos **22 casos afetados**, o crossfade apresentou:
+
+| Comparacao crossfade contra contagem continua | Resultado nos 22 casos |
+|---|---:|
+| MAE contra o coverage atual menor | 22/22 |
+| MAX contra o coverage atual menor | 22/22 |
+| P95 do gradiente menor | 22/22 |
+| Reducao relativa media do MAE contra o continuo | 13.2% |
+| Reducao relativa media do MAX contra o continuo | 26.5% |
+| Reducao relativa media do P95 contra o continuo | 11.4% |
+
+Comparado ao renderer atual, o crossfade reduziu a media do P95 dos gradientes condicionados ao suporte em **11.3%**, o maior gradiente adjacente medio em **6.9%** e a quantidade media de arestas com salto superior a 0.05 em **10.6%**. As estatisticas de gradiente consideram apenas arestas que tocam pixels de suporte do stroke; o fundo vazio nao entra no percentil.
+
+Exemplos individuais:
+
+| Stroke | P95 atual | P95 crossfade | MAX contra atual: continuo | MAX contra atual: crossfade |
+|---|---:|---:|---:|---:|
+| 36 px, figura-oito, pressao composta | 0.17697 | 0.14718 | 0.13785 | 0.10195 |
+| 72 px, figura-oito, pressao alta | 0.13357 | 0.10452 | 0.12950 | 0.09070 |
+
+Nos 22 casos afetados, o crossfade mudou o estado de suporte (coverage maior que 0.002) em media **348 pixels por stroke**, aproximadamente **1.60%** do suporte de referencia. Portanto, a melhora nao e uma simples mudanca de metrica: existe alteracao real, embora localizada, na regiao considerada pintada.
+
+#### Decisao e limite da evidencia
+
+O crossfade e o candidato numericamente mais promissor ate aqui. Nos strokes onde existe troca de feixes, ele reduz o desvio contra o metodo atual em relacao a contagem continua e reduz a distribuicao de gradientes do campo de coverage. A contagem continua nao deve ser promovida enquanto o crossfade apresentar esse desempenho superior e enquanto o significado material de uma contagem fracionaria nao estiver definido.
+
+**Nenhuma variante foi promovida para producao.** O estudo nao prova que a aparencia final seja melhor. O kernel de producao tambem deriva `bristle_frequency`, `bristle_phase` e `groove_slope` da contagem inteira para a normal e a iluminacao. O harness de coverage nao substituiu nem diferenciou esses termos; uma integracao direta do crossfade no relevo, mantendo a inclinacao atual, poderia produzir inconsistencias entre altura, normal e brilho.
+
+A proxima prova deve derivar de forma coerente a inclinacao transversal da superficie candidata e recalcular a iluminacao difusa/especular, comparando imagens finais completas. Tambem deve incluir variacao de viscosidade, grooves, impasto, tip, textura e depletion, alem de inspecao visual controlada. Somente depois disso se pode decidir se o crossfade expressa melhor o comportamento de cerdas em contato ou se e necessario um modelo material diferente.
+
+Arquivos de diagnostico locais (ignorados pelo Git):
+
+- `oil_bristle_bundle_fullstroke_candidates.csv`: 90 linhas de metricas por stroke e variante.
+- `oil_bristle_bundle_fullstroke_36px_compound_map.csv`: mapa 256x256 do ledger real e das tres variantes no caso composto de 36 px.
+
+O exemplo e o protocolo sao os unicos arquivos de codigo/documentacao alterados nesta rodada. Nenhum arquivo de producao foi modificado. Todos os resultados sao normalizados e nao podem ser interpretados como micrometros, altura fisica ou volume de tinta
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
 ### 4.1 Padroes de referencia obrigatorios
@@ -937,7 +1001,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
-- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x do coverage real do renderer, erro de valor/gradiente, payload de tiles e COW.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, estudo de quantizacao das cerdas e matriz de candidatos em 30 strokes completos, sempre no coverage normalizado do renderer.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.
