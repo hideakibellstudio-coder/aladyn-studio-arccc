@@ -916,7 +916,7 @@ No atlas, as diferencas entre estimadores sao visiveis, mas discretas na escala 
 
 **Decisao: nenhum estimador foi promovido para producao.** A diferenca central permanece o controle de compatibilidade; Sobel 3x3 e o candidato mais equilibrado para uma proxima prova porque reduz cerca de um quarto da roughness angular com menor desvio de imagem que o binomial; binomial 5x5 permanece um limite de suavizacao mais forte, nao uma escolha aprovada. Nenhum deles foi comparado com um perfilometro ou com tinta a oleo fisica calibrada.
 
-A robustez sob viscosidade, grooves, impasto, roundness, tip shape, textura e depletion foi medida na Secao 3.17; o custo central/Sobel foi medido na Secao 3.18. Proxima prova: investigar se uma transicao parcial ou condicional entre diferenca central e Sobel consegue preservar a compatibilidade na maioria dos materiais e tratar o caso rough-bristle sem impor o custo e a mudanca de imagem do Sobel em todos os strokes. A decisao de arquitetura ainda depende da auditoria do Heightfield persistente no documento, de dados metrologicos reais e da integracao com tiles, COW, historico, serializacao e compositor.
+A robustez por material foi registrada na Secao 3.17; a distribuicao de divergencia local, os blends, o holdout e o custo dos pipelines fundidos foram medidos nas Secoes 3.19 a 3.21. Nenhum resultado promove uma mudanca de producao. A decisao de arquitetura ainda depende da auditoria do Heightfield persistente no documento, de dados metrologicos reais e da integracao com tiles, COW, historico, serializacao e compositor.
 
 Arquivos locais ignorados pelo Git:
 - oil_bristle_bundle_gradient_estimators.csv: 270 combinacoes em 30 strokes;
@@ -1039,16 +1039,16 @@ A coluna agregada abaixo e a media das medianas por caso, nao a mediana de todas
 
 | Estimador | Media das medianas por caso | Throughput derivado por campo de 512 x 512 | Scratch por caso |
 |---|---:|---:|---:|
-| Central 2-tap | **1.7566 ms** | 149.3 Mpixel/s | **2,097,152 bytes** |
-| Sobel 3x3 | **2.2296 ms** | 117.7 Mpixel/s | **2,097,152 bytes** |
+| Central 2-tap denso | **1.6787 ms** | 156.2 Mpixel/s | **2,097,152 bytes** |
+| Sobel 3x3 denso | **2.1531 ms** | 121.7 Mpixel/s | **2,097,152 bytes** |
 
 A razao Sobel/central foi:
-- media das 36 razoes por caso: **1.2731x**;
+- media das 36 razoes por caso: **1.2858x**;
 - mediana das 36 razoes: **1.2846x**;
-- minimo: **1.0208x**;
-- maximo: **1.4707x**.
+- minimo: **1.2180x**;
+- maximo: **1.4081x**.
 
-Neste harness, Sobel custa em media aproximadamente **27% mais tempo** que a diferenca central. Os dois estimadores usam o mesmo scratch: duas grades f32 de 512 x 512, totalizando **2 MiB**. Nao foi observado aumento de memoria temporaria do Sobel frente ao central nesta implementacao.
+Esses valores substituem a primeira leitura de custo, porque o benchmark foi endurecido para tornar observaveis os quatro planos completos de saida (normal_x, normal_y, normal_z e shade) com black_box; a medicao anterior tornava observavel apenas um pixel. A diferenca central/Sobel densa ficou cerca de **28.6%** mais lenta no Sobel. Os dois estimadores usam o mesmo scratch: duas grades f32 de 512 x 512, totalizando **2 MiB**. A implementacao com suporte ativo e stencil compartilhado e medida separadamente na Secao 3.21.
 
 O runner tambem verifica o controle de producao para cada caso antes de cronometrar: coverage dentro dos limites de fidelidade, zero divergencia de suporte e RGB identico. As verificacoes de tamanho dos buffers confirmam o scratch de 2,097,152 bytes para ambos os estimadores.
 
@@ -1056,13 +1056,185 @@ O runner tambem verifica o controle de producao para cada caso antes de cronomet
 
 Os tempos representam esta maquina, esta build Release, este tamanho de campo e esta implementacao especifica. Nao sao previsao de latencia para qualquer resolucao, GPU, dispositivo ou arquitetura de documento. Tambem nao incluem a criacao do campo pelo renderer ou a composicao completa da pintura. O custo adicional de Sobel e consistente nesta prova, mas deve ser medido novamente se o algoritmo, a arquitetura de tiles ou o processamento paralelo mudar.
 
-**Decisao: nao adotar Sobel como estimador geral.** A reducao de roughness angular nao compensa por si so o afastamento RGB em 180/208 pares, e o calculo custa cerca de 1.27x. O caso rough-bristle permanece uma excecao promissora para estudo condicional. A proxima prova deve comparar um blend parametrico central/Sobel e uma selecao condicionada a variacao local, com limiares declarados e benchmarks completos. A opcao so avanca se a melhoria visual for repetivel, o controle de compatibilidade for preservado onde necessario e o custo adicional justificar a especializacao.
+**Decisao: nao adotar Sobel como estimador geral.** A reducao de roughness angular nao compensa por si so o afastamento RGB em 180/208 pares, e o caminho denso custa cerca de 1.29x. O caso rough-bristle permanece uma excecao promissora para estudo condicional. O blend parametrico, o holdout de strokes nao usados na escolha dos limiares e o custo do pipeline fundido foram medidos nas Secoes 3.19 a 3.21. A evidencia favorece estudar uma selecao restrita a rough-bristle, mas ainda nao autoriza mudar o renderer ou os presets de producao.
 
 Arquivo local ignorado pelo Git:
 - oil_bristle_gradient_estimator_cost.csv: 72 linhas, 36 casos, 21 amostras cronometradas por estimador/caso;
 - analyze_gradient_cost.py: agregacao de mediana, P95, razao por caso e scratch.
 
 Nenhuma mudanca foi aplicada ao kernel de producao, aos presets padrao ou ao formato do documento.
+
+
+### 3.19 Distribuicao de divergencia local e selecao de blend central/Sobel
+
+A Secao 3.17 mostrou que a discordancia entre diferenca central e Sobel depende fortemente do material e do tamanho do pincel. Uma media por stroke nao informa quantos pixels precisam realmente de suavizacao. Esta etapa mede a distribuicao por pixel e testa pesos fixos e locais, sem alterar o campo de altura.
+
+#### Auditoria de divergencia
+
+Foram usados oito cenarios de material/geometria, quatro strokes completos por cenario e os campos rounded e crossfade: **32 strokes e 64 distribuicoes**. O controle de coverage e RGB do renderer real passou em todos os strokes.
+
+Alguns resultados representativos:
+- Pincel redondo baseline, 36 px composto: divergencia angular media central/Sobel de aproximadamente **0.91 graus**, P95 de **2.01 graus**.
+- rough-bristle, 36 px composto: media de **3.92 graus**, P95 de **9.47 graus** e maximo de **15.43 graus**.
+- rough-bristle, 36 px figura-oito: media de **3.19 graus**, P95 de **8.71 graus**.
+- rough-bristle, 72 px figura-oito: media de **2.22 graus**, P95 de **6.57 graus**.
+- Grooves no maximo, 12 px composto: media de **4.49 graus**, P95 de **8.43 graus**.
+
+A divergencia local confirma que o caso de cerdas tem um campo de normais muito mais sensivel. Ela nao demonstra, isoladamente, que Sobel seja mais proximo da pintura fisica; mede apenas o desacordo entre duas aproximacoes numericas do mesmo campo.
+
+#### Matriz de pesos
+
+Foram testados oito modos:
+- Pesos fixos de Sobel: 0, 0.25, 0.50, 0.75 e 1.0.
+- Adaptativos: transicao suave entre 1-4, 2-8 e 4-8 graus de discordancia angular.
+
+O algoritmo adaptativo calcula a diferenca central e Sobel por pixel. Quando a discordancia fica abaixo do limite inferior, preserva o central; acima do limite superior, usa Sobel; no intervalo, aplica smoothstep. O calculo angular usa comparacao por cosseno ao quadrado para os casos que saturam nos extremos e uma aproximacao polinomial de acos apenas na faixa intermediaria.
+
+O teste de equivalencia numerica percorreu **12.003 amostras angulares**: erro maximo do peso igual a zero na grade de teste e erro maximo de angulo de **1.7619e-8 graus**.
+
+A matriz de imagem usou oito cenarios, quatro strokes completos e dois campos finais, produzindo **512 linhas** (32 strokes x dois campos x oito modos). Todos os controles do renderer real passaram.
+
+#### Resultado agregado
+
+| Modo | RGB MAE vs engine | Variacao angular entre vizinhos | Peso Sobel medio |
+|---|---:|---:|---:|
+| Central | 2.5015 | 5.1869 graus | 0.000 |
+| Fixo 0.25 | 2.5019 | 4.7387 graus | 0.250 |
+| Fixo 0.50 | 2.5165 | 4.3176 graus | 0.500 |
+| Fixo 0.75 | 2.5515 | 3.9405 graus | 0.750 |
+| Adaptativo 1-4 graus | 2.5030 | 4.0540 graus | 0.220 |
+| Adaptativo 2-8 graus | **2.4780** | 4.4991 graus | 0.080 |
+| Adaptativo 4-8 graus | 2.4788 | 4.7021 graus | 0.045 |
+| Sobel integral | 2.6133 | **3.6399 graus** | 1.000 |
+
+Os numeros mostram um compromisso, nao uma dominancia:
+- O adaptativo 2-8 reduziu a media de RGB MAE contra o engine em **0.0235** em relacao ao central, com **32 pares melhores, 23 piores e 9 empates** em 64 comparacoes pareadas.
+- O adaptativo 4-8 teve quase a mesma media RGB (2.4788), com peso medio ainda menor; empatou em 31 dos 64 pares da matriz agregada.
+- O Sobel integral reduz mais a variacao angular, mas tem RGB MAE maior que o central no agregado.
+- O adaptativo 2-8 usa peso Sobel medio de apenas **8%**: preserva o central na maior parte do suporte e intervem nos pixels de maior discordancia.
+
+A excecao principal continua sendo rough-bristle: o adaptativo reduz a rugosidade local e melhora a compatibilidade RGB nos strokes testados. Em contrapartida, no caso generico de grooves altos e pincel de 12 px, o adaptativo 2-8 elevou o RGB MAE em aproximadamente **0.60** num dos pares; portanto, o criterio angular nao pode ser aplicado globalmente a todo material.
+
+#### Inspecao visual
+
+Foi gerado oil_bristle_gradient_blend_visual_atlas_36px.bmp, com quatro linhas de cenarios (baseline 12 px, baseline 36 px, rough-bristle 12 px e rough-bristle 36 px) e quatro colunas (renderer, central, adaptativo 2-8 e Sobel). As diferencas sao discretas na escala geral dos strokes redondos e mais visiveis nos sulcos e highlights do rough-bristle. A inspecao nao substitui a metrica nem prova correspondencia com oleo fisico.
+
+**Decisao: nenhum blend foi promovido para producao.** O adaptativo 2-8 e o melhor compromisso geral desta matriz, mas o ganho RGB medio e pequeno e ainda ha perdas localizadas. O caso rough-bristle justifica uma prova condicional separada. O limiar angular continua empirico, nao uma constante fisica.
+
+Arquivo local ignorado pelo Git:
+- oil_bristle_gradient_disagreement_distribution.csv: 64 distribuicoes;
+- oil_bristle_gradient_blend_selection.csv: 512 comparacoes;
+- oil_bristle_gradient_blend_visual_atlas_36px.bmp: atlas 4 x 4;
+- analyze_gradient_disagreement.py e analyze_gradient_blends.py: analises agregadas.
+
+### 3.20 Holdout de strokes e gate condicional por formato da ponta
+
+Uma regra por tipo de ponta pode apenas memorizar os strokes da matriz anterior. Para reduzir esse risco, foi executado um holdout com combinacoes de tamanho, geometria e pressao nao usadas na escolha dos limiares adaptativos.
+
+#### Desenho do holdout
+
+Foram usadas **13 configuracoes de material**:
+- baseline redondo;
+- rough-bristle baseline, grooves no maximo, viscosidade 0.35, roundness 0.20, roundness 0.90, textura canvas-weave 0.65 e depletion 0.50;
+- grooves no maximo no pincel redondo;
+- impasto no maximo;
+- ponta chisel;
+- textura canvas-weave 0.65;
+- depletion 0.50.
+
+Cada configuracao foi testada em quatro combinacoes reservadas:
+- 12 px, curva composta, pressao steady-low;
+- 24 px, figura-oito, pressao steady-low;
+- 48 px, curva composta, pressao steady-high;
+- 72 px, figura-oito, pressao composta.
+
+Total: **52 strokes completos**, dois campos finais (rounded e crossfade) e quatro pipelines (central, adaptativo 2-8, Sobel e tip-gated), resultando em **416 linhas**.
+
+A regra tip-gated executa o adaptativo 2-8 somente quando tip_shape_id == rough-bristle; para as demais pontas, executa exatamente a diferenca central.
+
+#### Gate de fidelidade
+
+Todos os **52/52 strokes** passaram antes da comparacao:
+- coverage de controle dentro das tolerancias;
+- divergencia de suporte igual a zero;
+- RGB do renderer real identico ao controle de pesquisa.
+
+Os campos de controle foram repetidos em todas as linhas: **416/416** sem erro. A equivalencia do gradiente sobre suporte ativo foi verificada tanto no campo rounded quanto em crossfade.
+
+#### Resultado pareado
+
+Em **104 pares** (52 strokes x dois campos finais), contra central:
+- Adaptativo 2-8 geral: **77 melhores, 19 piores e 8 empates**; delta medio de RGB MAE **-0.18485**.
+- Sobel integral: 70 melhores, 34 piores e nenhum empate; delta medio **-0.17695**.
+- Tip-gated: **56 melhores, zero piores e 48 empates**; delta medio **-0.18327**.
+
+Os 56 ganhos do tip-gated correspondem aos sete cenarios rough-bristle (baseline, high-grooves, low-viscosity, duas roundness, textura e depletion), quatro strokes cada e dois campos finais. Cada cenario rough-bristle venceu **8/8 pares**. Para os outros seis cenarios de ponta nao rough-bristle, o pipeline produziu a mesma normal e o mesmo RGB do central, resultando nos 48 empates.
+
+O adaptativo geral tambem foi consistente nos sete grupos de rough-bristle, mas apresentou perdas em algumas combinacoes de materiais sem essa ponta, especialmente grooves altos. A selecao por ponta preserva o comportamento conhecido nesses casos em vez de aplicar o filtro onde a evidencia nao mostrou beneficio.
+
+#### Limites e decisao
+
+O holdout reforca a hipotese de que o beneficio observado esta ligado ao formato rough-bristle, e nao a todos os strokes de oleo. Contudo, continua limitado a um conjunto definido de curvas, tamanhos e envelopes de pressao. O teste de roundness, textura e depletion ampliou as interacoes, mas nao cobre todas as combinacoes possiveis nem a variabilidade de entrada de uma sessao real de pintura.
+
+**Decisao: manter tip-gated como candidato de pesquisa, sem integracao no renderer de producao.** O fato de nao ter perdas neste holdout nao constitui garantia universal; trata-se de 52 strokes sinteticos completos, em quatro familias de trajeto/pressao. O proximo gate deve incluir mais formas de trajetoria, pressoes intermediarias, diferentes espacamentos de dab e comparacao visual com artistas antes de promover a especializacao.
+
+Arquivo local ignorado pelo Git:
+- oil_bristle_gradient_blend_holdout.csv: 416 linhas, 52 strokes completos, 13 configuracoes e quatro pipelines;
+- analyze_gradient_holdout.py: comparacao pareada e verificacao de fidelidade.
+
+### 3.21 Custo do pipeline fundido central/Sobel e especializacao tip-gated
+
+A Secao 3.20 identificou um candidato que preserva central nos materiais sem rough-bristle e aplica adaptacao somente a essa ponta. Antes de considerar a arquitetura, o custo precisa ser medido no caminho fundido que calcula um unico stencil 3 x 3 e grava somente dois planos de gradiente.
+
+#### Metodo
+
+Foram medidos **36 casos**: seis configuracoes (baseline redondo, rough-bristle, grooves altos, impasto alto, canvas-texture e depletion 0.50), tres strokes (12 px composto, 36 px composto e 72 px figura-oito) e dois campos finais. Cada caso executou seis pipelines: central, fixed 0.25, adaptativo 1-4, adaptativo 2-8, tip-gated e Sobel.
+
+Cada pipeline teve **12 warmups** (tres em cada um de quatro blocos alternados) e **21 amostras cronometradas** por caso. O runner foi executado em **duas invocacoes Release independentes**, mantendo e agregando as medianas de cada caso; as duas matrizes completas foram preservadas em CSVs separados. O benchmark tornou observaveis os quatro planos completos de saida (normal_x, normal_y, normal_z, shade) com black_box, evitando que o compilador elimine pixels nao lidos.
+
+A equivalencia do gradiente calculado apenas no suporte ativo contra a implementacao densa foi verificada em ambos os campos de altura, com erro maximo <= **1e-7**. O caminho adaptativo fundido foi comparado ao calculo em dois passes; o maior erro de normal/shade foi **1.19e-7**, abaixo do limite **1e-6**. Todos os pipelines usaram duas grades f32 de 512 x 512, **2,097,152 bytes (2 MiB)** de scratch.
+
+#### Custo observado
+
+Os valores sao a media das medianas por caso nas duas execucoes independentes, ambas na mesma maquina e build Release:
+
+| Pipeline | Media das medianas |
+|---|---:|
+| Central com suporte ativo | **1.0061 ms** |
+| Sobel com suporte ativo | 1.0396 ms |
+| Tip-gated adaptativo 2-8 | **1.0546 ms** |
+| Blend fixo 0.25 | 1.0977 ms |
+| Adaptativo 2-8 geral | 1.2184 ms |
+| Adaptativo 1-4 geral | 1.3056 ms |
+
+Na media das razoes por caso das duas execucoes, Sobel/central foi **1.0301x**. O Sobel com suporte ativo ficou, portanto, cerca de **3.0%** acima do central nesta implementacao. Isso e diferente do caminho denso medido na Secao 3.18: ali a razao foi **1.2858x**. O suporte ativo e o compartilhamento de um stencil mudam o custo e devem ser preservados como parte da comparacao de arquitetura.
+
+O pipeline tip-gated ficou **4.9%** acima do central na media das razoes por caso das duas execucoes. A razao media do adaptativo 2-8 geral foi 1.1906x e a do adaptativo 1-4 foi 1.2660x. Desagregado por material, a media das razoes tip-gated/central foi aproximadamente:
+- baseline redondo: 1.040x;
+- canvas texture: 0.999x;
+- depletion 0.50: 1.005x;
+- grooves altos: 1.005x;
+- impasto alto: 0.993x;
+- rough-bristle: **1.252x**.
+
+A media geral depende da proporcao real de strokes rough-bristle; ela nao e uma previsao de carga de trabalho de usuarios. Nos casos com essa ponta, o adaptativo executa trabalho extra e foi aproximadamente **25.2%** mais lento que central na media das duas execucoes. Os tempos absolutos variaram pouco entre os dois processos, mas as razoes por caso sao a comparacao principal e devem ser novamente medidas se o hardware ou a estrategia de paralelismo mudar.
+
+#### Decisao e limites
+
+**O pipeline tip-gated e o candidato mais promissor, mas nao foi promovido.** No holdout, melhorou a compatibilidade RGB em todos os pares rough-bristle testados e preservou exatamente o central nos demais. O custo medio equilibrado ficou proximo do central, embora o grupo rough-bristle tenha custo adicional mensuravel.
+
+Os tempos referem-se a esta maquina, build Release, campos 512 x 512, suporte ativo e apenas o calculo/aplicacao de gradientes em normais/shading. Nao incluem rasterizacao do stroke, composicao RGB completa, GPU, UI ou ciclo de vida do documento. O scratch de 2 MiB cobre apenas os dois planos temporarios de gradiente, nao a memoria total da superficie, do ledger ou do documento.
+
+Proxima prova antes de qualquer integracao: aumentar a diversidade de trajetorias, pressao e cadencia de entrada; recolher comparacoes visuais cegas com strokes feitos por artistas; medir o impacto numa sessao de pintura completa e em diferentes tamanhos/resolucoes. A decisao final deve manter um caminho de compatibilidade e ser revogavel por material/ponta.
+
+Arquivos locais ignorados pelo Git:
+- oil_bristle_gradient_blend_cost.csv: matriz mais recente, 216 linhas;
+- oil_bristle_gradient_blend_cost_runB.csv e oil_bristle_gradient_blend_cost_runC.csv: duas execucoes independentes, 216 linhas cada, seis pipelines e 36 casos por execucao;
+- oil_bristle_gradient_blend_selection.csv: 512 comparacoes da matriz de selecao;
+- oil_bristle_gradient_blend_holdout.csv: 416 comparacoes de holdout;
+- analyze_gradient_blend_cost.py, analyze_gradient_blends.py e analyze_gradient_holdout.py: scripts de analise.
+
+Nenhuma alteracao foi aplicada ao kernel de producao, aos presets padrao ou ao formato do documento.
 
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
@@ -1348,7 +1520,7 @@ Nao converter uma demonstracao comercial em escolha de arquitetura por impressao
 - **heightfield-oil-profilometry-method-selection.md** - comparacao de tecnologias, evidencias publicadas e ficha CLI8500-7.
 - **heightfield_oil_spatial_scale_study.rs** - estudo analitico reproduzivel de pitch documental, pressao/tamanho e escala das ranhuras do renderer atual.
 - **heightfield_oil_raster_profile_study.rs** - perfil medido no rasterizador swept real, com analise de fases subpixel e criterio de subamostragem.
-- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, 30 strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material e custo central/Sobel, sempre em coverage normalizado.
+- **heightfield_oil_multires_resolution_benchmark.rs** - comparacao direta 1x/2x/4x, quantizacao das cerdas, strokes completos, estimadores, pitch de leitura, densidade de dabs, robustez de material, blend central/Sobel, holdout tip-gated e custo dos pipelines, sempre em coverage normalizado.
 - **heightfield-dimensional-model-study.md** - unidade em micrometros, escala DPI e limites do relevo normalizado atual.
 - **heightfield-oil-physical-calibration-protocol.md** - massa, volume, densidade, evaporacao, testemunhas e series temporais.
 - **heightfield-oil-calibration-session.schema.json** e **heightfield-oil-calibration-session.template.json** - contrato existente para sessoes de calibracao de transferencia; nao substituem o registro completo de uma demonstracao de instrumento.

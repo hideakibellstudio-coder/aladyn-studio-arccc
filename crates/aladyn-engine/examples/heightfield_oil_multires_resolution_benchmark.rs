@@ -820,6 +820,25 @@ fn run() {
     validate_f16();
     let presets = BrushPresetEngine::new();
 
+    if std::env::args().any(|argument| argument == "--bundle-gradient-blend-holdout-only") {
+        run_bundle_gradient_blend_holdout_matrix(&presets)
+            .expect("bundle gradient blend holdout matrix failed");
+        return;
+    }
+    if std::env::args().any(|argument| argument == "--bundle-gradient-blend-cost-only") {
+        run_bundle_gradient_blend_cost_matrix(&presets)
+            .expect("bundle gradient blend cost matrix failed");
+        return;
+    }
+    if std::env::args().any(|argument| argument == "--bundle-gradient-blend-only") {
+        run_bundle_gradient_blend_matrix(&presets).expect("bundle gradient blend matrix failed");
+        return;
+    }
+    if std::env::args().any(|argument| argument == "--bundle-gradient-disagreement-only") {
+        run_bundle_gradient_disagreement_audit(&presets)
+            .expect("bundle gradient disagreement audit failed");
+        return;
+    }
     if std::env::args().any(|argument| argument == "--bundle-gradient-cost-only") {
         run_bundle_gradient_cost_matrix(&presets).expect("bundle gradient cost matrix failed");
         return;
@@ -4258,6 +4277,86 @@ fn bundle_gradient_fields(
     (gradient_x, gradient_y)
 }
 
+fn bundle_gradient_fields_active(
+    height: &[f32],
+    width: usize,
+    rows: usize,
+    step_px: f64,
+    estimator: BundleGradientEstimator,
+) -> (Vec<f32>, Vec<f32>) {
+    assert_eq!(height.len(), width * rows);
+    assert!(step_px.is_finite() && step_px > 0.0);
+    assert!(matches!(
+        estimator,
+        BundleGradientEstimator::Central | BundleGradientEstimator::Sobel3
+    ));
+    let mut gradient_x = vec![0.0f32; height.len()];
+    let mut gradient_y = vec![0.0f32; height.len()];
+    for y in 0..rows {
+        for x in 0..width {
+            let index = y * width + x;
+            if height[index] <= 0.002 {
+                continue;
+            }
+            let xi = x as isize;
+            let yi = y as isize;
+            match estimator {
+                BundleGradientEstimator::Central => {
+                    let left = bundle_grid_height_sample(height, width, rows, xi - 1, yi);
+                    let right = bundle_grid_height_sample(height, width, rows, xi + 1, yi);
+                    let top = bundle_grid_height_sample(height, width, rows, xi, yi - 1);
+                    let bottom = bundle_grid_height_sample(height, width, rows, xi, yi + 1);
+                    gradient_x[index] = ((right - left) / (2.0 * step_px)) as f32;
+                    gradient_y[index] = ((bottom - top) / (2.0 * step_px)) as f32;
+                }
+                BundleGradientEstimator::Sobel3 => {
+                    let left = bundle_grid_height_sample(height, width, rows, xi - 1, yi - 1)
+                        + 2.0 * bundle_grid_height_sample(height, width, rows, xi - 1, yi)
+                        + bundle_grid_height_sample(height, width, rows, xi - 1, yi + 1);
+                    let right = bundle_grid_height_sample(height, width, rows, xi + 1, yi - 1)
+                        + 2.0 * bundle_grid_height_sample(height, width, rows, xi + 1, yi)
+                        + bundle_grid_height_sample(height, width, rows, xi + 1, yi + 1);
+                    let top = bundle_grid_height_sample(height, width, rows, xi - 1, yi - 1)
+                        + 2.0 * bundle_grid_height_sample(height, width, rows, xi, yi - 1)
+                        + bundle_grid_height_sample(height, width, rows, xi + 1, yi - 1);
+                    let bottom = bundle_grid_height_sample(height, width, rows, xi - 1, yi + 1)
+                        + 2.0 * bundle_grid_height_sample(height, width, rows, xi, yi + 1)
+                        + bundle_grid_height_sample(height, width, rows, xi + 1, yi + 1);
+                    gradient_x[index] = ((right - left) / (8.0 * step_px)) as f32;
+                    gradient_y[index] = ((bottom - top) / (8.0 * step_px)) as f32;
+                }
+                BundleGradientEstimator::Binomial5 => unreachable!(),
+            }
+        }
+    }
+    (gradient_x, gradient_y)
+}
+
+fn verify_active_gradient_equivalence(source: &BundleSurfaceCandidate) {
+    for estimator in [
+        BundleGradientEstimator::Central,
+        BundleGradientEstimator::Sobel3,
+    ] {
+        let (dense_x, dense_y) =
+            bundle_gradient_fields(&source.height, CANVAS, CANVAS, 1.0, estimator);
+        let (active_x, active_y) =
+            bundle_gradient_fields_active(&source.height, CANVAS, CANVAS, 1.0, estimator);
+        let mut max_error = 0.0f64;
+        for index in 0..source.height.len() {
+            if source.height[index] <= 0.002 {
+                continue;
+            }
+            max_error = max_error.max((dense_x[index] - active_x[index]).abs() as f64);
+            max_error = max_error.max((dense_y[index] - active_y[index]).abs() as f64);
+        }
+        assert!(
+            max_error <= 1e-7,
+            "active-support gradient differs from dense reference: {} max={max_error}",
+            estimator.label()
+        );
+    }
+}
+
 fn apply_bundle_gradient_fields(
     surface: &mut BundleSurfaceCandidate,
     gradient_x: &[f32],
@@ -4285,6 +4384,464 @@ fn apply_bundle_gradient_fields(
         surface.normal_z[index] = nz as f32;
         surface.shade[index] = bundle_shade_from_normal(nx, ny, nz, specular);
     }
+}
+
+fn bundle_percentile(sorted_values: &[f64], percentile: f64) -> f64 {
+    if sorted_values.is_empty() {
+        return 0.0;
+    }
+    let index = ((sorted_values.len() - 1) as f64 * percentile)
+        .round()
+        .clamp(0.0, (sorted_values.len() - 1) as f64) as usize;
+    sorted_values[index]
+}
+
+fn run_bundle_gradient_disagreement_audit(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_gradient_disagreement_distribution.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "material_case,brush_size_px,curve,pressure_profile,poses,height_variant,active_pixels,mean_angle_deg,p50_angle_deg,p75_angle_deg,p90_angle_deg,p95_angle_deg,p99_angle_deg,max_angle_deg,pixels_over_1deg,pixels_over_2deg,pixels_over_4deg,pixels_over_8deg,pixels_over_12deg,pixels_over_16deg,pixels_over_24deg"
+    )?;
+
+    let base = BundleResearchMaterialConfig::baseline();
+    let mut scenarios: Vec<(&'static str, BundleResearchMaterialConfig)> = Vec::new();
+    scenarios.push(("baseline_round", base));
+    let mut rough_bristle = base;
+    rough_bristle.tip_shape_id = "rough-bristle";
+    scenarios.push(("rough_bristle", rough_bristle));
+    let mut high_grooves = base;
+    high_grooves.grooves = 1.0;
+    scenarios.push(("high_grooves", high_grooves));
+    let mut high_viscosity = base;
+    high_viscosity.viscosity = 1.0;
+    scenarios.push(("high_viscosity", high_viscosity));
+    let mut high_impasto = base;
+    high_impasto.impasto = 1.0;
+    scenarios.push(("high_impasto", high_impasto));
+    let mut chisel = base;
+    chisel.tip_shape_id = "chisel";
+    scenarios.push(("chisel_tip", chisel));
+    let mut canvas_texture = base;
+    canvas_texture.texture_id = "canvas-weave";
+    canvas_texture.texture_strength = 0.65;
+    scenarios.push(("canvas_texture", canvas_texture));
+    let mut depletion = base;
+    depletion.depletion = 0.50;
+    scenarios.push(("depletion_050", depletion));
+
+    let strokes = [
+        (
+            12.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            36.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            36.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyHigh,
+        ),
+        (
+            72.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyHigh,
+        ),
+    ];
+
+    let started = Instant::now();
+    let mut stroke_count = 0usize;
+    let mut row_count = 0usize;
+    println!("FULL-STROKE CENTRAL/SOBEL LOCAL DISAGREEMENT AUDIT");
+    println!("  eight material configurations x four complete strokes x two height fields");
+    for (material_label, material) in scenarios {
+        for (brush_size, curve, curve_label, pressure_profile) in strokes {
+            let case = render_bundle_fullstroke_case_with_config(
+                presets,
+                brush_size,
+                curve,
+                pressure_profile,
+                0.08,
+                material,
+            );
+            let control = bundle_map_metrics(&case.baseline, &case.candidates[0].height);
+            assert!(
+                control.mae <= 0.00002
+                    && control.max_abs <= 0.001
+                    && control.support_mismatch == 0,
+                "disagreement audit control height failed: material={material_label}, size={brush_size}, curve={curve_label}"
+            );
+            assert_eq!(
+                case.baseline_image,
+                case.candidate_images[0],
+                "disagreement audit control RGB failed: material={material_label}, size={brush_size}, curve={curve_label}"
+            );
+            stroke_count += 1;
+
+            for (height_index, height_label) in [(1usize, "rounded"), (3usize, "crossfade")] {
+                let height = &case.candidates[height_index].height;
+                let (central_x, central_y) = bundle_gradient_fields(
+                    height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Central,
+                );
+                let (sobel_x, sobel_y) = bundle_gradient_fields(
+                    height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Sobel3,
+                );
+                let mut angles = Vec::with_capacity(height.len() / 2);
+                for index in 0..height.len() {
+                    if height[index] <= 0.002 {
+                        continue;
+                    }
+                    let cx = central_x[index] as f64;
+                    let cy = central_y[index] as f64;
+                    let sx = sobel_x[index] as f64;
+                    let sy = sobel_y[index] as f64;
+                    let central_length = (cx * cx + cy * cy + 1.0).sqrt();
+                    let sobel_length = (sx * sx + sy * sy + 1.0).sqrt();
+                    let cosine = ((cx * sx + cy * sy + 1.0) / (central_length * sobel_length))
+                        .clamp(-1.0, 1.0);
+                    angles.push(cosine.acos().to_degrees());
+                }
+                angles.sort_by(f64::total_cmp);
+                let active = angles.len();
+                let mean = angles.iter().sum::<f64>() / active.max(1) as f64;
+                let exceed =
+                    |threshold: f64| angles.iter().filter(|angle| **angle > threshold).count();
+                writeln!(
+                    writer,
+                    "{material_label},{brush_size:.2},{curve_label},{},{},{height_label},{active},{mean:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{}",
+                    pressure_profile.label(),
+                    case.pose_count,
+                    bundle_percentile(&angles, 0.50),
+                    bundle_percentile(&angles, 0.75),
+                    bundle_percentile(&angles, 0.90),
+                    bundle_percentile(&angles, 0.95),
+                    bundle_percentile(&angles, 0.99),
+                    angles.last().copied().unwrap_or(0.0),
+                    exceed(1.0),
+                    exceed(2.0),
+                    exceed(4.0),
+                    exceed(8.0),
+                    exceed(12.0),
+                    exceed(16.0),
+                    exceed(24.0)
+                )?;
+                row_count += 1;
+            }
+        }
+        println!("  {material_label:18} completed; fidelity strokes={stroke_count}");
+    }
+    writer.flush()?;
+    println!(
+        "  completed strokes={stroke_count}; distributions={row_count}; elapsed={:.2}s; CSV={}",
+        started.elapsed().as_secs_f64(),
+        output_path.display()
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum BundleGradientBlendMode {
+    Fixed(f64),
+    Adaptive {
+        low_angle_deg: f64,
+        high_angle_deg: f64,
+    },
+}
+
+impl BundleGradientBlendMode {
+    const ALL: [Self; 8] = [
+        Self::Fixed(0.0),
+        Self::Fixed(0.25),
+        Self::Fixed(0.50),
+        Self::Fixed(0.75),
+        Self::Adaptive {
+            low_angle_deg: 1.0,
+            high_angle_deg: 4.0,
+        },
+        Self::Adaptive {
+            low_angle_deg: 2.0,
+            high_angle_deg: 8.0,
+        },
+        Self::Adaptive {
+            low_angle_deg: 4.0,
+            high_angle_deg: 8.0,
+        },
+        Self::Fixed(1.0),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fixed(0.0) => "central",
+            Self::Fixed(0.25) => "fixed_025",
+            Self::Fixed(0.50) => "fixed_050",
+            Self::Fixed(0.75) => "fixed_075",
+            Self::Fixed(1.0) => "sobel",
+            Self::Adaptive {
+                low_angle_deg: 1.0,
+                high_angle_deg: 4.0,
+            } => "adaptive_1_4deg",
+            Self::Adaptive {
+                low_angle_deg: 2.0,
+                high_angle_deg: 8.0,
+            } => "adaptive_2_8deg",
+            Self::Adaptive {
+                low_angle_deg: 4.0,
+                high_angle_deg: 8.0,
+            } => "adaptive_4_8deg",
+            _ => "unknown_blend",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BundleGradientBlendStats {
+    active_pixels: usize,
+    mean_sobel_weight: f64,
+    pixels_weighted_over_025: usize,
+    pixels_weighted_over_075: usize,
+}
+
+fn bundle_smoothstep(low: f64, high: f64, value: f64) -> f64 {
+    let t = ((value - low) / (high - low).max(1e-9)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn bundle_fast_acos_degrees(cosine: f64) -> f64 {
+    let x = ((1.0 - cosine.clamp(-1.0, 1.0)) * 0.5).sqrt();
+    let x2 = x * x;
+    let asin_x = x
+        * (1.0
+            + x2 * (1.0 / 6.0
+                + x2 * (3.0 / 40.0
+                    + x2 * (5.0 / 112.0
+                        + x2 * (35.0 / 1152.0
+                            + x2 * (63.0 / 2816.0
+                                + x2 * (231.0 / 13312.0 + x2 * (143.0 / 10240.0))))))));
+    2.0 * asin_x * (180.0 / std::f64::consts::PI)
+}
+
+fn bundle_gradient_adaptive_thresholds(mode: BundleGradientBlendMode) -> Option<(f64, f64)> {
+    match mode {
+        BundleGradientBlendMode::Fixed(_) => None,
+        BundleGradientBlendMode::Adaptive {
+            low_angle_deg,
+            high_angle_deg,
+        } => {
+            let low_cosine = low_angle_deg.to_radians().cos();
+            let high_cosine = high_angle_deg.to_radians().cos();
+            Some((low_cosine * low_cosine, high_cosine * high_cosine))
+        }
+    }
+}
+
+fn bundle_gradient_sobel_weight(
+    mode: BundleGradientBlendMode,
+    central_x: f64,
+    central_y: f64,
+    sobel_x: f64,
+    sobel_y: f64,
+    adaptive_thresholds: Option<(f64, f64)>,
+) -> f64 {
+    match mode {
+        BundleGradientBlendMode::Fixed(weight) => weight.clamp(0.0, 1.0),
+        BundleGradientBlendMode::Adaptive {
+            low_angle_deg,
+            high_angle_deg,
+        } => {
+            let dot = central_x * sobel_x + central_y * sobel_y + 1.0;
+            if dot <= 0.0 {
+                return 1.0;
+            }
+            let central_norm_sq = central_x * central_x + central_y * central_y + 1.0;
+            let sobel_norm_sq = sobel_x * sobel_x + sobel_y * sobel_y + 1.0;
+            let norm_product_sq = central_norm_sq * sobel_norm_sq;
+            let dot_sq = dot * dot;
+            let (low_cosine_sq, high_cosine_sq) =
+                adaptive_thresholds.expect("adaptive gradient blend requires prepared thresholds");
+
+            // For positive dot products, squaring preserves the angular comparison.
+            // Most pixels clamp directly to an endpoint without a square root or inverse cosine.
+            if dot_sq >= low_cosine_sq * norm_product_sq {
+                return 0.0;
+            }
+            if dot_sq <= high_cosine_sq * norm_product_sq {
+                return 1.0;
+            }
+
+            let cosine = (dot / norm_product_sq.sqrt()).clamp(-1.0, 1.0);
+            let disagreement_deg = bundle_fast_acos_degrees(cosine);
+            bundle_smoothstep(low_angle_deg, high_angle_deg, disagreement_deg)
+        }
+    }
+}
+
+fn run_bundle_gradient_blend_weight_equivalence_audit() {
+    let thresholds = [(1.0, 4.0), (2.0, 8.0), (4.0, 8.0)];
+    let mut comparisons = 0usize;
+    let mut max_weight_error = 0.0f64;
+    let mut max_angle_error = 0.0f64;
+    for (low, high) in thresholds {
+        let mode = BundleGradientBlendMode::Adaptive {
+            low_angle_deg: low,
+            high_angle_deg: high,
+        };
+        let cosines = bundle_gradient_adaptive_thresholds(mode);
+        for step in 0..=4000 {
+            let angle_deg = step as f64 * 0.01;
+            let slope = angle_deg.to_radians().tan();
+            let optimized = bundle_gradient_sobel_weight(mode, 0.0, 0.0, slope, 0.0, cosines);
+            let reference = bundle_smoothstep(low, high, angle_deg);
+            max_weight_error = max_weight_error.max((optimized - reference).abs());
+            let cosine = angle_deg.to_radians().cos();
+            max_angle_error =
+                max_angle_error.max((bundle_fast_acos_degrees(cosine) - angle_deg).abs());
+            comparisons += 1;
+        }
+    }
+    println!(
+        "  cosine-gated polynomial acos audit: {comparisons} angular samples; weight MAX={max_weight_error:.12}; angle MAX={max_angle_error:.12}deg"
+    );
+    assert!(
+        max_weight_error < 1e-9 && max_angle_error < 1e-7,
+        "fast angular blend approximation exceeded tolerance: weight={max_weight_error}, angle={max_angle_error}"
+    );
+}
+
+fn apply_bundle_gradient_blend(
+    surface: &mut BundleSurfaceCandidate,
+    central_x: &[f32],
+    central_y: &[f32],
+    sobel_x: &[f32],
+    sobel_y: &[f32],
+    mode: BundleGradientBlendMode,
+    specular: f64,
+) -> BundleGradientBlendStats {
+    let length = surface.height.len();
+    assert_eq!(length, central_x.len());
+    assert_eq!(length, central_y.len());
+    assert_eq!(length, sobel_x.len());
+    assert_eq!(length, sobel_y.len());
+    let mut stats = BundleGradientBlendStats::default();
+    let mut weight_sum = 0.0f64;
+    let adaptive_cosines = bundle_gradient_adaptive_thresholds(mode);
+
+    for index in 0..length {
+        if surface.height[index] <= 0.002 {
+            surface.normal_x[index] = 0.0;
+            surface.normal_y[index] = 0.0;
+            surface.normal_z[index] = 1.0;
+            surface.shade[index] = 0.0;
+            continue;
+        }
+        let cx = central_x[index] as f64;
+        let cy = central_y[index] as f64;
+        let sx = sobel_x[index] as f64;
+        let sy = sobel_y[index] as f64;
+        let sobel_weight = bundle_gradient_sobel_weight(mode, cx, cy, sx, sy, adaptive_cosines);
+        let slope_x = cx + (sx - cx) * sobel_weight;
+        let slope_y = cy + (sy - cy) * sobel_weight;
+        let inverse_length = (slope_x * slope_x + slope_y * slope_y + 1.0).sqrt().recip();
+        let nx = slope_x * inverse_length;
+        let ny = slope_y * inverse_length;
+        let nz = inverse_length;
+        surface.normal_x[index] = nx as f32;
+        surface.normal_y[index] = ny as f32;
+        surface.normal_z[index] = nz as f32;
+        surface.shade[index] = bundle_shade_from_normal(nx, ny, nz, specular);
+
+        stats.active_pixels += 1;
+        weight_sum += sobel_weight;
+        stats.pixels_weighted_over_025 += usize::from(sobel_weight > 0.25);
+        stats.pixels_weighted_over_075 += usize::from(sobel_weight > 0.75);
+    }
+
+    stats.mean_sobel_weight = weight_sum / stats.active_pixels.max(1) as f64;
+    stats
+}
+
+fn bundle_gradient_blended_fields(
+    height: &[f32],
+    width: usize,
+    rows: usize,
+    step_px: f64,
+    mode: BundleGradientBlendMode,
+) -> (Vec<f32>, Vec<f32>, BundleGradientBlendStats) {
+    assert_eq!(height.len(), width * rows);
+    assert!(step_px.is_finite() && step_px > 0.0);
+    let mut gradient_x = vec![0.0f32; height.len()];
+    let mut gradient_y = vec![0.0f32; height.len()];
+    let mut stats = BundleGradientBlendStats::default();
+    let mut weight_sum = 0.0f64;
+    let adaptive_cosines = bundle_gradient_adaptive_thresholds(mode);
+
+    for y in 0..rows {
+        for x in 0..width {
+            let index = y * width + x;
+            if height[index] <= 0.002 {
+                continue;
+            }
+            let xi = x as isize;
+            let yi = y as isize;
+
+            // Read one 3x3 stencil and reuse its center row/column for the central estimate.
+            let h00 = bundle_grid_height_sample(height, width, rows, xi - 1, yi - 1);
+            let h10 = bundle_grid_height_sample(height, width, rows, xi, yi - 1);
+            let h20 = bundle_grid_height_sample(height, width, rows, xi + 1, yi - 1);
+            let h01 = bundle_grid_height_sample(height, width, rows, xi - 1, yi);
+            let h21 = bundle_grid_height_sample(height, width, rows, xi + 1, yi);
+            let h02 = bundle_grid_height_sample(height, width, rows, xi - 1, yi + 1);
+            let h12 = bundle_grid_height_sample(height, width, rows, xi, yi + 1);
+            let h22 = bundle_grid_height_sample(height, width, rows, xi + 1, yi + 1);
+
+            let central_x = ((h21 - h01) / (2.0 * step_px)) as f32 as f64;
+            let central_y = ((h12 - h10) / (2.0 * step_px)) as f32 as f64;
+
+            let sobel_left = h00 + 2.0 * h01 + h02;
+            let sobel_right = h20 + 2.0 * h21 + h22;
+            let sobel_top = h00 + 2.0 * h10 + h20;
+            let sobel_bottom = h02 + 2.0 * h12 + h22;
+            let sobel_x = ((sobel_right - sobel_left) / (8.0 * step_px)) as f32 as f64;
+            let sobel_y = ((sobel_bottom - sobel_top) / (8.0 * step_px)) as f32 as f64;
+
+            let weight = bundle_gradient_sobel_weight(
+                mode,
+                central_x,
+                central_y,
+                sobel_x,
+                sobel_y,
+                adaptive_cosines,
+            );
+            gradient_x[index] = (central_x + (sobel_x - central_x) * weight) as f32;
+            gradient_y[index] = (central_y + (sobel_y - central_y) * weight) as f32;
+            stats.active_pixels += 1;
+            weight_sum += weight;
+            stats.pixels_weighted_over_025 += usize::from(weight > 0.25);
+            stats.pixels_weighted_over_075 += usize::from(weight > 0.75);
+        }
+    }
+
+    stats.mean_sobel_weight = weight_sum / stats.active_pixels.max(1) as f64;
+    (gradient_x, gradient_y, stats)
 }
 
 fn recompute_bundle_surface_with_estimator(
@@ -6592,11 +7149,11 @@ fn benchmark_bundle_gradient_estimator(
         scratch_bytes =
             scratch_bytes.max((gradient_x.capacity() + gradient_y.capacity()) * size_of::<f32>());
         apply_bundle_gradient_fields(surface, &gradient_x, &gradient_y, specular);
-        black_box((
-            surface.normal_x[CANVAS * 3 + 3],
-            surface.normal_y[CANVAS * 3 + 3],
-            surface.shade[CANVAS * 3 + 3],
-        ));
+        // Expose every output plane so Release optimization cannot discard unobserved pixels.
+        black_box(surface.normal_x.as_slice());
+        black_box(surface.normal_y.as_slice());
+        black_box(surface.normal_z.as_slice());
+        black_box(surface.shade.as_slice());
         drop(gradient_x);
         drop(gradient_y);
         if iteration >= 3 {
@@ -6604,6 +7161,865 @@ fn benchmark_bundle_gradient_estimator(
         }
     }
     (timings, scratch_bytes)
+}
+
+fn run_bundle_gradient_blend_matrix(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    run_bundle_gradient_blend_weight_equivalence_audit();
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_gradient_blend_selection.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "material_case,brush_size_px,curve,pressure_profile,poses,height_variant,method,active_pixels,mean_sobel_weight,pixels_weighted_over_025_pct,pixels_weighted_over_075_pct,coverage_mae_vs_engine,coverage_max_vs_engine,coverage_support_mismatch,rgb_mae_vs_engine,rgb_max_channel_error,rgb_mae_vs_central,normal_mean_delta_vs_central_deg,normal_max_delta_vs_central_deg,shade_mae_vs_central,neighbor_mean_angle_deg,neighbor_p95_angle_deg,neighbor_max_angle_deg"
+    )?;
+
+    let base = BundleResearchMaterialConfig::baseline();
+    let mut scenarios: Vec<(&'static str, BundleResearchMaterialConfig)> = Vec::new();
+    scenarios.push(("baseline_round", base));
+    let mut rough_bristle = base;
+    rough_bristle.tip_shape_id = "rough-bristle";
+    scenarios.push(("rough_bristle", rough_bristle));
+    let mut high_grooves = base;
+    high_grooves.grooves = 1.0;
+    scenarios.push(("high_grooves", high_grooves));
+    let mut high_viscosity = base;
+    high_viscosity.viscosity = 1.0;
+    scenarios.push(("high_viscosity", high_viscosity));
+    let mut high_impasto = base;
+    high_impasto.impasto = 1.0;
+    scenarios.push(("high_impasto", high_impasto));
+    let mut chisel = base;
+    chisel.tip_shape_id = "chisel";
+    scenarios.push(("chisel_tip", chisel));
+    let mut canvas_texture = base;
+    canvas_texture.texture_id = "canvas-weave";
+    canvas_texture.texture_strength = 0.65;
+    scenarios.push(("canvas_texture", canvas_texture));
+    let mut depletion = base;
+    depletion.depletion = 0.50;
+    scenarios.push(("depletion_050", depletion));
+
+    let strokes = [
+        (
+            12.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            36.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            36.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyHigh,
+        ),
+        (
+            72.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyHigh,
+        ),
+    ];
+
+    let base_grid = make_prepainted_base();
+    let specular = bundle_gradient_specular(presets);
+    let started = Instant::now();
+    let mut stroke_count = 0usize;
+    let mut row_count = 0usize;
+    let mut visual_rows: Vec<Vec<Vec<[u8; 4]>>> = Vec::with_capacity(4);
+    println!("FULL-STROKE FIXED AND LOCALLY ADAPTIVE CENTRAL/SOBEL BLENDS");
+    println!("  eight material configurations x four complete strokes x two final fields x eight blend modes");
+
+    for (material_label, material) in scenarios {
+        for (brush_size, curve, curve_label, pressure_profile) in strokes {
+            let case = render_bundle_fullstroke_case_with_config(
+                presets,
+                brush_size,
+                curve,
+                pressure_profile,
+                0.08,
+                material,
+            );
+            let control_height = bundle_map_metrics(&case.baseline, &case.candidates[0].height);
+            assert!(
+                control_height.mae <= 0.00002
+                    && control_height.max_abs <= 0.001
+                    && control_height.support_mismatch == 0,
+                "blend matrix production height control failed: material={material_label}, size={brush_size}, curve={curve_label}"
+            );
+            assert_eq!(
+                case.baseline_image,
+                case.candidate_images[0],
+                "blend matrix production RGB control failed: material={material_label}, size={brush_size}, curve={curve_label}"
+            );
+            stroke_count += 1;
+
+            for (height_index, height_label) in [(1usize, "rounded"), (3usize, "crossfade")] {
+                let source = &case.candidates[height_index];
+                let (central_x, central_y) = bundle_gradient_fields(
+                    &source.height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Central,
+                );
+                let (sobel_x, sobel_y) = bundle_gradient_fields(
+                    &source.height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Sobel3,
+                );
+
+                let mut central_surface = source.clone();
+                apply_bundle_gradient_blend(
+                    &mut central_surface,
+                    &central_x,
+                    &central_y,
+                    &sobel_x,
+                    &sobel_y,
+                    BundleGradientBlendMode::Fixed(0.0),
+                    specular,
+                );
+                let central_image = render_bundle_surface_image(&central_surface, &base_grid);
+
+                if (brush_size == 12.0 || brush_size == 36.0)
+                    && curve_label == "tight_compound"
+                    && height_label == "rounded"
+                    && matches!(pressure_profile, BundlePressureProfile::CompoundPulse)
+                    && (material_label == "baseline_round" || material_label == "rough_bristle")
+                {
+                    let mut sobel_surface = source.clone();
+                    apply_bundle_gradient_fields(&mut sobel_surface, &sobel_x, &sobel_y, specular);
+                    let sobel_image = render_bundle_surface_image(&sobel_surface, &base_grid);
+
+                    let mut adaptive_surface = source.clone();
+                    let (adaptive_x, adaptive_y, _) = bundle_gradient_blended_fields(
+                        &source.height,
+                        CANVAS,
+                        CANVAS,
+                        1.0,
+                        BundleGradientBlendMode::Adaptive {
+                            low_angle_deg: 2.0,
+                            high_angle_deg: 8.0,
+                        },
+                    );
+                    apply_bundle_gradient_fields(
+                        &mut adaptive_surface,
+                        &adaptive_x,
+                        &adaptive_y,
+                        specular,
+                    );
+                    let adaptive_image = render_bundle_surface_image(&adaptive_surface, &base_grid);
+                    let hybrid_error = verify_fused_blend_equivalence(
+                        source,
+                        BundleGradientBlendMode::Adaptive {
+                            low_angle_deg: 2.0,
+                            high_angle_deg: 8.0,
+                        },
+                        specular,
+                    );
+                    assert!(hybrid_error <= 1e-6);
+
+                    visual_rows.push(vec![
+                        case.baseline_image.clone(),
+                        central_image.clone(),
+                        adaptive_image,
+                        sobel_image,
+                    ]);
+                }
+
+                for mode in BundleGradientBlendMode::ALL {
+                    let mut candidate = source.clone();
+                    let blend_stats = apply_bundle_gradient_blend(
+                        &mut candidate,
+                        &central_x,
+                        &central_y,
+                        &sobel_x,
+                        &sobel_y,
+                        mode,
+                        specular,
+                    );
+                    if matches!(mode, BundleGradientBlendMode::Fixed(0.0)) {
+                        assert_eq!(candidate.normal_x, central_surface.normal_x);
+                        assert_eq!(candidate.normal_y, central_surface.normal_y);
+                        assert_eq!(candidate.shade, central_surface.shade);
+                    }
+                    let image = render_bundle_surface_image(&candidate, &base_grid);
+                    let metrics = bundle_render_metrics(
+                        &case.baseline_image,
+                        &case.baseline,
+                        &image,
+                        &central_image,
+                        &candidate,
+                        &central_surface,
+                    );
+                    let coverage = bundle_map_metrics(&case.baseline, &candidate.height);
+                    let roughness = bundle_normal_roughness(&candidate);
+                    let over_025_pct = blend_stats.pixels_weighted_over_025 as f64
+                        / blend_stats.active_pixels.max(1) as f64
+                        * 100.0;
+                    let over_075_pct = blend_stats.pixels_weighted_over_075 as f64
+                        / blend_stats.active_pixels.max(1) as f64
+                        * 100.0;
+
+                    writeln!(
+                        writer,
+                        "{material_label},{brush_size:.2},{curve_label},{},{},{height_label},{},{},{:.6},{:.4},{:.4},{:.9},{:.9},{},{:.6},{},{:.6},{:.6},{:.6},{:.9},{:.6},{:.6},{:.6}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        mode.label(),
+                        blend_stats.active_pixels,
+                        blend_stats.mean_sobel_weight,
+                        over_025_pct,
+                        over_075_pct,
+                        coverage.mae,
+                        coverage.max_abs,
+                        coverage.support_mismatch,
+                        metrics.mae_rgb,
+                        metrics.max_channel_error,
+                        metrics.mae_rgb_vs_rounded_final_field,
+                        metrics.normal_mean_angle_deg,
+                        metrics.normal_max_angle_deg,
+                        metrics.shade_mae,
+                        roughness.mean_angle_deg,
+                        roughness.p95_angle_deg,
+                        roughness.max_angle_deg
+                    )?;
+                    row_count += 1;
+                }
+            }
+        }
+        println!("  {material_label:18} completed; fidelity strokes={stroke_count}");
+    }
+    writer.flush()?;
+    if visual_rows.len() == 4 {
+        let atlas_width = CANVAS * 4;
+        let atlas_height = CANVAS * 4;
+        let mut atlas = vec![[24, 24, 24, 255]; atlas_width * atlas_height];
+        for row in 0..4 {
+            for column in 0..4 {
+                let image = &visual_rows[row][column];
+                assert_eq!(image.len(), CANVAS * CANVAS);
+                for y in 0..CANVAS {
+                    for x in 0..CANVAS {
+                        atlas[(row * CANVAS + y) * atlas_width + column * CANVAS + x] =
+                            image[y * CANVAS + x];
+                    }
+                }
+            }
+        }
+        let atlas_path = output_dir.join("oil_bristle_gradient_blend_visual_atlas_36px.bmp");
+        write_bundle_bmp(&atlas_path, atlas_width, atlas_height, &atlas)?;
+        println!(
+            "  visual atlas: {} (rows baseline_round 12px / baseline_round 36px / rough_bristle 12px / rough_bristle 36px; columns engine / central / adaptive_2_8 / Sobel)",
+            atlas_path.display()
+        );
+    } else {
+        return Err(std::io::Error::other(format!(
+            "expected 4 full-stroke visual rows, found {}",
+            visual_rows.len()
+        )));
+    }
+    println!(
+        "  completed strokes={stroke_count}; rows={row_count}; elapsed={:.2}s; CSV={}",
+        started.elapsed().as_secs_f64(),
+        output_path.display()
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum BundleGradientPipeline {
+    Central,
+    Sobel,
+    Fixed025,
+    Adaptive14,
+    Adaptive28,
+    TipGatedAdaptive28,
+}
+
+impl BundleGradientPipeline {
+    const ALL: [Self; 6] = [
+        Self::Central,
+        Self::Fixed025,
+        Self::Adaptive14,
+        Self::Adaptive28,
+        Self::TipGatedAdaptive28,
+        Self::Sobel,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Central => "central",
+            Self::Sobel => "sobel",
+            Self::Fixed025 => "fixed_025",
+            Self::Adaptive14 => "adaptive_1_4deg",
+            Self::Adaptive28 => "adaptive_2_8deg",
+            Self::TipGatedAdaptive28 => "tip_gated_adaptive_2_8deg",
+        }
+    }
+}
+
+fn bundle_gradient_pipeline_surface(
+    surface: &mut BundleSurfaceCandidate,
+    pipeline: BundleGradientPipeline,
+    tip_shape_id: &str,
+    specular: f64,
+) -> usize {
+    match pipeline {
+        BundleGradientPipeline::Central => {
+            let (dx, dy) = bundle_gradient_fields_active(
+                &surface.height,
+                CANVAS,
+                CANVAS,
+                1.0,
+                BundleGradientEstimator::Central,
+            );
+            let bytes = (dx.capacity() + dy.capacity()) * size_of::<f32>();
+            apply_bundle_gradient_fields(surface, &dx, &dy, specular);
+            bytes
+        }
+        BundleGradientPipeline::Sobel => {
+            let (dx, dy) = bundle_gradient_fields_active(
+                &surface.height,
+                CANVAS,
+                CANVAS,
+                1.0,
+                BundleGradientEstimator::Sobel3,
+            );
+            let bytes = (dx.capacity() + dy.capacity()) * size_of::<f32>();
+            apply_bundle_gradient_fields(surface, &dx, &dy, specular);
+            bytes
+        }
+        BundleGradientPipeline::TipGatedAdaptive28 if tip_shape_id != "rough-bristle" => {
+            let (dx, dy) = bundle_gradient_fields_active(
+                &surface.height,
+                CANVAS,
+                CANVAS,
+                1.0,
+                BundleGradientEstimator::Central,
+            );
+            let bytes = (dx.capacity() + dy.capacity()) * size_of::<f32>();
+            apply_bundle_gradient_fields(surface, &dx, &dy, specular);
+            bytes
+        }
+        other => {
+            let mode = match other {
+                BundleGradientPipeline::Fixed025 => BundleGradientBlendMode::Fixed(0.25),
+                BundleGradientPipeline::Adaptive14 => BundleGradientBlendMode::Adaptive {
+                    low_angle_deg: 1.0,
+                    high_angle_deg: 4.0,
+                },
+                BundleGradientPipeline::Adaptive28 | BundleGradientPipeline::TipGatedAdaptive28 => {
+                    BundleGradientBlendMode::Adaptive {
+                        low_angle_deg: 2.0,
+                        high_angle_deg: 8.0,
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let (dx, dy, _) =
+                bundle_gradient_blended_fields(&surface.height, CANVAS, CANVAS, 1.0, mode);
+            let bytes = (dx.capacity() + dy.capacity()) * size_of::<f32>();
+            apply_bundle_gradient_fields(surface, &dx, &dy, specular);
+            bytes
+        }
+    }
+}
+
+fn benchmark_bundle_gradient_pipeline(
+    surface: &mut BundleSurfaceCandidate,
+    pipeline: BundleGradientPipeline,
+    tip_shape_id: &str,
+    specular: f64,
+    repetitions: usize,
+) -> (Vec<f64>, usize) {
+    let mut timings = Vec::with_capacity(repetitions);
+    let mut scratch_bytes = 0usize;
+    for iteration in 0..(repetitions + 3) {
+        let started = Instant::now();
+        let bytes = bundle_gradient_pipeline_surface(surface, pipeline, tip_shape_id, specular);
+        scratch_bytes = scratch_bytes.max(bytes);
+        // Expose every output plane so Release optimization cannot discard unobserved pixels.
+        black_box(surface.normal_x.as_slice());
+        black_box(surface.normal_y.as_slice());
+        black_box(surface.normal_z.as_slice());
+        black_box(surface.shade.as_slice());
+        if iteration >= 3 {
+            timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    (timings, scratch_bytes)
+}
+
+fn verify_fused_blend_equivalence(
+    source: &BundleSurfaceCandidate,
+    mode: BundleGradientBlendMode,
+    specular: f64,
+) -> f64 {
+    let (central_x, central_y) = bundle_gradient_fields(
+        &source.height,
+        CANVAS,
+        CANVAS,
+        1.0,
+        BundleGradientEstimator::Central,
+    );
+    let (sobel_x, sobel_y) = bundle_gradient_fields(
+        &source.height,
+        CANVAS,
+        CANVAS,
+        1.0,
+        BundleGradientEstimator::Sobel3,
+    );
+    let mut dual = source.clone();
+    apply_bundle_gradient_blend(
+        &mut dual, &central_x, &central_y, &sobel_x, &sobel_y, mode, specular,
+    );
+    let (fused_x, fused_y, _) =
+        bundle_gradient_blended_fields(&source.height, CANVAS, CANVAS, 1.0, mode);
+    let mut fused = source.clone();
+    apply_bundle_gradient_fields(&mut fused, &fused_x, &fused_y, specular);
+
+    let mut max_error = 0.0f64;
+    for index in 0..source.height.len() {
+        max_error = max_error
+            .max((dual.normal_x[index] - fused.normal_x[index]).abs() as f64)
+            .max((dual.normal_y[index] - fused.normal_y[index]).abs() as f64)
+            .max((dual.normal_z[index] - fused.normal_z[index]).abs() as f64)
+            .max((dual.shade[index] - fused.shade[index]).abs() as f64);
+    }
+    assert!(
+        max_error <= 1e-6,
+        "fused and dual-buffer hybrid output differ: max_error={max_error}"
+    );
+    max_error
+}
+
+fn run_bundle_gradient_blend_cost_matrix(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    run_bundle_gradient_blend_weight_equivalence_audit();
+    const REPETITIONS: usize = 21;
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_gradient_blend_cost.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "material_case,brush_size_px,curve,pressure_profile,poses,height_variant,method,measured_samples,median_ms,p95_ms,mean_ms,gradient_scratch_bytes,gradient_scratch_mib,fused_vs_dual_max_normal_shade_error"
+    )?;
+
+    let base = BundleResearchMaterialConfig::baseline();
+    let mut scenarios: Vec<(&'static str, BundleResearchMaterialConfig)> = Vec::new();
+    scenarios.push(("baseline_round", base));
+    let mut rough_bristle = base;
+    rough_bristle.tip_shape_id = "rough-bristle";
+    scenarios.push(("rough_bristle", rough_bristle));
+    let mut high_grooves = base;
+    high_grooves.grooves = 1.0;
+    scenarios.push(("high_grooves", high_grooves));
+    let mut high_impasto = base;
+    high_impasto.impasto = 1.0;
+    scenarios.push(("high_impasto", high_impasto));
+    let mut canvas_texture = base;
+    canvas_texture.texture_id = "canvas-weave";
+    canvas_texture.texture_strength = 0.65;
+    scenarios.push(("canvas_texture", canvas_texture));
+    let mut depletion = base;
+    depletion.depletion = 0.50;
+    scenarios.push(("depletion_050", depletion));
+
+    let strokes = [
+        (
+            12.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            36.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::CompoundPulse,
+        ),
+        (
+            72.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyHigh,
+        ),
+    ];
+
+    let specular = bundle_gradient_specular(presets);
+    let mut total_ms = [0.0f64; 6];
+    let mut case_counts = [0usize; 6];
+    let started = Instant::now();
+
+    println!("FUSED GRADIENT PIPELINE COST");
+    println!("  same 512x512 final field; 12 warmups + 21 timed samples per method/case; all output planes black-boxed; fused path stores only two f32 gradient planes");
+    for (material_label, material) in scenarios {
+        for (brush_size, curve, curve_label, pressure_profile) in strokes {
+            let case = render_bundle_fullstroke_case_with_config(
+                presets,
+                brush_size,
+                curve,
+                pressure_profile,
+                0.08,
+                material,
+            );
+            let control = bundle_map_metrics(&case.baseline, &case.candidates[0].height);
+            verify_active_gradient_equivalence(&case.candidates[1]);
+            verify_active_gradient_equivalence(&case.candidates[3]);
+            assert!(
+                control.mae <= 0.00002
+                    && control.max_abs <= 0.001
+                    && control.support_mismatch == 0,
+                "blend cost production height control failed: material={material_label}, size={brush_size}"
+            );
+            assert_eq!(
+                case.baseline_image,
+                case.candidate_images[0],
+                "blend cost production RGB control failed: material={material_label}, size={brush_size}"
+            );
+
+            for (height_index, height_label) in [(1usize, "rounded"), (3usize, "crossfade")] {
+                let source = &case.candidates[height_index];
+                let equivalence_error = verify_fused_blend_equivalence(
+                    source,
+                    BundleGradientBlendMode::Adaptive {
+                        low_angle_deg: 2.0,
+                        high_angle_deg: 8.0,
+                    },
+                    specular,
+                );
+                let mut samples_by_method: [Vec<f64>; 6] =
+                    std::array::from_fn(|_| Vec::with_capacity(REPETITIONS));
+                let mut scratch_by_method = [0usize; 6];
+                for block in 0..4 {
+                    for offset in 0..BundleGradientPipeline::ALL.len() {
+                        let method_index = (offset + block) % BundleGradientPipeline::ALL.len();
+                        let pipeline = BundleGradientPipeline::ALL[method_index];
+                        let repetitions = REPETITIONS / 4 + usize::from(block < REPETITIONS % 4);
+                        let mut surface = source.clone();
+                        let (mut times, bytes) = benchmark_bundle_gradient_pipeline(
+                            &mut surface,
+                            pipeline,
+                            &material.tip_shape_id,
+                            specular,
+                            repetitions,
+                        );
+                        samples_by_method[method_index].append(&mut times);
+                        scratch_by_method[method_index] =
+                            scratch_by_method[method_index].max(bytes);
+                    }
+                }
+                for (method_index, pipeline) in BundleGradientPipeline::ALL.into_iter().enumerate()
+                {
+                    let mut all_times = std::mem::take(&mut samples_by_method[method_index]);
+                    let scratch_bytes = scratch_by_method[method_index];
+                    assert_eq!(all_times.len(), REPETITIONS);
+                    let expected_scratch = 2 * CANVAS * CANVAS * size_of::<f32>();
+                    assert_eq!(
+                        scratch_bytes, expected_scratch,
+                        "gradient pipeline scratch accounting changed"
+                    );
+                    let (median, p95, mean) = gradient_cost_summary(&mut all_times);
+                    writeln!(
+                        writer,
+                        "{material_label},{brush_size:.2},{curve_label},{},{},{height_label},{},{REPETITIONS},{median:.6},{p95:.6},{mean:.6},{scratch_bytes},{:.6},{equivalence_error:.9}",
+                        pressure_profile.label(), case.pose_count, pipeline.label(),
+                        scratch_bytes as f64 / (1024.0 * 1024.0)
+                    )?;
+                    total_ms[method_index] += median;
+                    case_counts[method_index] += 1;
+                }
+            }
+        }
+        println!("  {material_label:18} completed");
+    }
+    writer.flush()?;
+    println!(
+        "  cases per method={}; total rows={}",
+        case_counts[0],
+        case_counts.iter().sum::<usize>()
+    );
+    for (index, method) in BundleGradientPipeline::ALL.into_iter().enumerate() {
+        let count = case_counts[index].max(1) as f64;
+        println!(
+            "  {:16} mean case median={:.4}ms",
+            method.label(),
+            total_ms[index] / count
+        );
+    }
+    println!(
+        "  scratch per case=2,097,152 bytes for every path; max fused/dual error<=1e-6; elapsed={:.2}s; CSV={}",
+        started.elapsed().as_secs_f64(),
+        output_path.display()
+    );
+    Ok(())
+}
+
+fn run_bundle_gradient_blend_holdout_matrix(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_gradient_blend_holdout.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "material_case,brush_size_px,curve,pressure_profile,poses,height_variant,method,active_pixels,mean_sobel_weight,candidate_height_mae_vs_engine,candidate_height_max_vs_engine,candidate_height_support_mismatch,control_height_mae_vs_engine,control_height_max_vs_engine,control_height_support_mismatch,production_rgb_changed_pixels,production_rgb_max_channel_error,rgb_mae_vs_engine,rgb_max_channel_error,rgb_mae_vs_central,normal_mean_delta_vs_central_deg,normal_max_delta_vs_central_deg,shade_mae_vs_central,neighbor_mean_angle_deg,neighbor_p95_angle_deg,neighbor_max_angle_deg"
+    )?;
+
+    let base = BundleResearchMaterialConfig::baseline();
+    let mut scenarios: Vec<(&'static str, BundleResearchMaterialConfig)> = Vec::new();
+    scenarios.push(("baseline_round", base));
+    let mut rough_bristle = base;
+    rough_bristle.tip_shape_id = "rough-bristle";
+    scenarios.push(("rough_bristle", rough_bristle));
+    let mut high_grooves = base;
+    high_grooves.grooves = 1.0;
+    scenarios.push(("high_grooves", high_grooves));
+    let mut rough_high_grooves = rough_bristle;
+    rough_high_grooves.grooves = 1.0;
+    scenarios.push(("rough_bristle_high_grooves", rough_high_grooves));
+    let mut rough_low_viscosity = rough_bristle;
+    rough_low_viscosity.viscosity = 0.35;
+    scenarios.push(("rough_bristle_low_viscosity", rough_low_viscosity));
+    let mut rough_low_roundness = rough_bristle;
+    rough_low_roundness.roundness = 0.20;
+    scenarios.push(("rough_bristle_roundness_020", rough_low_roundness));
+    let mut rough_high_roundness = rough_bristle;
+    rough_high_roundness.roundness = 0.90;
+    scenarios.push(("rough_bristle_roundness_090", rough_high_roundness));
+    let mut rough_texture = rough_bristle;
+    rough_texture.texture_id = "canvas-weave";
+    rough_texture.texture_strength = 0.65;
+    scenarios.push(("rough_bristle_canvas_texture", rough_texture));
+    let mut rough_depletion = rough_bristle;
+    rough_depletion.depletion = 0.50;
+    scenarios.push(("rough_bristle_depletion_050", rough_depletion));
+    let mut high_impasto = base;
+    high_impasto.impasto = 1.0;
+    scenarios.push(("high_impasto", high_impasto));
+    let mut chisel = base;
+    chisel.tip_shape_id = "chisel";
+    scenarios.push(("chisel_tip", chisel));
+    let mut canvas_texture = base;
+    canvas_texture.texture_id = "canvas-weave";
+    canvas_texture.texture_strength = 0.65;
+    scenarios.push(("canvas_texture", canvas_texture));
+    let mut depletion = base;
+    depletion.depletion = 0.50;
+    scenarios.push(("depletion_050", depletion));
+
+    // These size/pressure pairings were held out of the threshold-discovery matrix.
+    let strokes = [
+        (
+            12.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::SteadyLow,
+        ),
+        (
+            24.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::SteadyLow,
+        ),
+        (
+            48.0,
+            StressCurve::TightCompoundInflections,
+            "tight_compound",
+            BundlePressureProfile::SteadyHigh,
+        ),
+        (
+            72.0,
+            StressCurve::FigureEightCrossing,
+            "figure_eight",
+            BundlePressureProfile::CompoundPulse,
+        ),
+    ];
+
+    let base_grid = make_prepainted_base();
+    let specular = bundle_gradient_specular(presets);
+    let started = Instant::now();
+    let mut stroke_count = 0usize;
+    let mut row_count = 0usize;
+
+    println!("HELD-OUT FULL-STROKE CENTRAL / ADAPTIVE 2-8 / SOBEL MATRIX");
+    println!("  thirteen material configurations x four held-out stroke pairings x two final fields x four pipelines");
+    for (material_label, material) in scenarios {
+        let methods = [
+            ("central", BundleGradientBlendMode::Fixed(0.0)),
+            (
+                "adaptive_2_8deg",
+                BundleGradientBlendMode::Adaptive {
+                    low_angle_deg: 2.0,
+                    high_angle_deg: 8.0,
+                },
+            ),
+            ("sobel", BundleGradientBlendMode::Fixed(1.0)),
+            (
+                "tip_gated_adaptive_2_8deg",
+                if material.tip_shape_id == "rough-bristle" {
+                    BundleGradientBlendMode::Adaptive {
+                        low_angle_deg: 2.0,
+                        high_angle_deg: 8.0,
+                    }
+                } else {
+                    BundleGradientBlendMode::Fixed(0.0)
+                },
+            ),
+        ];
+        for (brush_size, curve, curve_label, pressure_profile) in strokes {
+            let case = render_bundle_fullstroke_case_with_config(
+                presets,
+                brush_size,
+                curve,
+                pressure_profile,
+                0.08,
+                material,
+            );
+            let control_height = bundle_map_metrics(&case.baseline, &case.candidates[0].height);
+            assert!(
+                control_height.mae <= 0.00002
+                    && control_height.max_abs <= 0.001
+                    && control_height.support_mismatch == 0,
+                "held-out production height control failed: material={material_label}, size={brush_size}, curve={curve_label}, pressure={}",
+                pressure_profile.label()
+            );
+            let control_rgb_changed_pixels = case
+                .baseline_image
+                .iter()
+                .zip(&case.candidate_images[0])
+                .filter(|(left, right)| left != right)
+                .count();
+            assert_eq!(
+                control_rgb_changed_pixels,
+                0,
+                "held-out production RGB control failed: material={material_label}, size={brush_size}, curve={curve_label}, pressure={}",
+                pressure_profile.label()
+            );
+            stroke_count += 1;
+
+            for (height_index, height_label) in [(1usize, "rounded"), (3usize, "crossfade")] {
+                let source = &case.candidates[height_index];
+                let (central_x, central_y) = bundle_gradient_fields(
+                    &source.height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Central,
+                );
+                let (sobel_x, sobel_y) = bundle_gradient_fields(
+                    &source.height,
+                    CANVAS,
+                    CANVAS,
+                    1.0,
+                    BundleGradientEstimator::Sobel3,
+                );
+                let mut central_surface = source.clone();
+                let central_stats = apply_bundle_gradient_blend(
+                    &mut central_surface,
+                    &central_x,
+                    &central_y,
+                    &sobel_x,
+                    &sobel_y,
+                    BundleGradientBlendMode::Fixed(0.0),
+                    specular,
+                );
+                let central_image = render_bundle_surface_image(&central_surface, &base_grid);
+
+                for (method_label, mode) in methods {
+                    let mut candidate = source.clone();
+                    let blend_stats = apply_bundle_gradient_blend(
+                        &mut candidate,
+                        &central_x,
+                        &central_y,
+                        &sobel_x,
+                        &sobel_y,
+                        mode,
+                        specular,
+                    );
+                    if method_label == "central"
+                        || (method_label == "tip_gated_adaptive_2_8deg"
+                            && material.tip_shape_id != "rough-bristle")
+                    {
+                        assert_eq!(candidate.normal_x, central_surface.normal_x);
+                        assert_eq!(candidate.normal_y, central_surface.normal_y);
+                        assert_eq!(candidate.shade, central_surface.shade);
+                    }
+                    if method_label == "adaptive_2_8deg"
+                        || (method_label == "tip_gated_adaptive_2_8deg"
+                            && material.tip_shape_id == "rough-bristle")
+                    {
+                        let fused_error = verify_fused_blend_equivalence(source, mode, specular);
+                        assert!(
+                            fused_error <= 1e-6,
+                            "held-out fused adaptive mismatch: {fused_error}"
+                        );
+                    }
+                    let image = render_bundle_surface_image(&candidate, &base_grid);
+                    let metrics = bundle_render_metrics(
+                        &case.baseline_image,
+                        &case.baseline,
+                        &image,
+                        &central_image,
+                        &candidate,
+                        &central_surface,
+                    );
+                    let coverage = bundle_map_metrics(&case.baseline, &candidate.height);
+                    let roughness = bundle_normal_roughness(&candidate);
+                    writeln!(
+                        writer,
+                        "{material_label},{brush_size:.2},{curve_label},{},{},{height_label},{},{},{:.6},{:.9},{:.9},{},{:.9},{:.9},{},{},{},{:.6},{},{:.6},{:.6},{:.6},{:.9},{:.6},{:.6},{:.6}",
+                        pressure_profile.label(),
+                        case.pose_count,
+                        method_label,
+                        blend_stats.active_pixels,
+                        blend_stats.mean_sobel_weight,
+                        coverage.mae,
+                        coverage.max_abs,
+                        coverage.support_mismatch,
+                        control_height.mae,
+                        control_height.max_abs,
+                        control_height.support_mismatch,
+                        control_rgb_changed_pixels,
+                        0,
+                        metrics.mae_rgb,
+                        metrics.max_channel_error,
+                        metrics.mae_rgb_vs_rounded_final_field,
+                        metrics.normal_mean_angle_deg,
+                        metrics.normal_max_angle_deg,
+                        metrics.shade_mae,
+                        roughness.mean_angle_deg,
+                        roughness.p95_angle_deg,
+                        roughness.max_angle_deg
+                    )?;
+                    row_count += 1;
+                }
+                let _ = central_stats;
+            }
+        }
+        println!("  {material_label:28} completed; held-out strokes={stroke_count}");
+    }
+    writer.flush()?;
+    println!(
+        "  completed held-out strokes={stroke_count}; rows={row_count}; elapsed={:.2}s; CSV={}",
+        started.elapsed().as_secs_f64(),
+        output_path.display()
+    );
+    Ok(())
 }
 
 fn run_bundle_gradient_cost_matrix(presets: &BrushPresetEngine) -> std::io::Result<()> {
