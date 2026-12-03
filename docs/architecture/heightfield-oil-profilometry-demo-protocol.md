@@ -330,9 +330,73 @@ A pressao cresce ao longo da trajetoria e tambem altera o raio; por isso os valo
 - A matriz comprova que as entradas variaveis, textura, wet pickup e deplecao exercitam caminhos reais do renderer. Ainda assim, o sinal medido e StrokeInkLedger.coverage, uma grandeza normalizada e transitoria, nao altura fisica em um Heightfield persistente.
 - O wet pickup depende de uma camada-base imutavel e so afeta cor neste renderer. Um futuro Heightfield persistente precisara definir explicitamente se e como a mistura de pigmento e a redistribuicao de volume se relacionam; o benchmark nao deve inventar essa relacao.
 - **Tilt e uma lacuna observada:** o preset flat-oil-impasto envia a informacao de tilt ate BrushEngine::build_dabs_for_sample, mas nao a converte em geometria porque pencil_params esta ausente. Nao ativar PencilParams artificialmente para fazer o teste passar; isso seria uma nova definicao de produto e exigiria benchmark separado.
-- A proxima matriz precisa incluir trajetorias com curvas mais apertadas, inversoes de curvatura, pressao nao monotona, variacao de tilt como requisito pendente, e repeticoes com diferentes cadencias de eventos. Tambem faltam referencia 16x/32x global, compositor, serializacao, snapshots e documentos esparsos em escala.
+- A Secao 3.10 acrescenta uma curva composta de maior curvatura, pressao nao monotona e tres cadencias de eventos. Permanecem pendentes uma serie de refinamento de cadencia mais densa (0.5x/0.25x/0.125x), mais familias de geometria e tamanhos, referencia 8x/16x/32x na propria curva de estresse, variacao de tilt como requisito de produto, compositor, gradientes, serializacao, snapshots/restore e documentos esparsos em escala.
 
 **Conclusao provisoria:** a evidencia reforca 2x f16 como candidato de pesquisa para curvas e pressao variavel; nao aprova uma grade de producao. A referencia 4x permanece uma comparacao digital, a altura ainda nao tem unidades fisicas e o comportamento de tilt do preset precisa de uma decisao explicita antes de ser considerado funcional.
+
+### 3.10 Curvatura composta, pressao nao monotona e sensibilidade a cadencia
+
+A terceira rodada estressa a geometria e a sequencia de eventos sem alterar o renderer. O mesmo **OilSweptStrokeRenderer**, **BrushEngine::build_dabs_for_sample** e **StrokeInkLedger** permanecem no caminho. A matriz separa dois fenomenos: sensibilidade da pincelada ao espacamento dos eventos de entrada e erro espacial de 1x/2x frente a referencia direta 4x.
+
+#### Geometria e funcao de pressao
+
+- Trajetoria parametrica de t=0..1:
+  - X = 64 + 384t + 12 sin(4 pi t)
+  - Y = 256 + 54 sin(2.5 pi t) + 18 sin(6 pi t)
+- A componente X permanece crescente; a trajetoria alterna inflexoes e curvas de raio curto sem inverter o sentido global de avancar no documento.
+- Tabela de arco com 16384 intervalos: comprimento medido **515.91 px**. Curvatura maxima aproximada **0.04997 px^-1**, calculada pela variacao da tangente por distancia na tabela discretizada; nao e uma medicao fisica.
+- Pressao nao monotona: P(t) = 0.28 + 0.67 sin^2(2 pi t), com dois picos e dois vales ao longo do percurso. Envelope teorico 0.28..0.95.
+- A ponta acompanha a tangente da trajetoria. O tamanho do dab continua dependente da pressao no preset flat-oil-impasto. Tilt e enviado nos eventos, mas segue sem mapeamento geometrico no preset.
+
+#### Matriz de cadencia
+
+A distancia nominal entre eventos e derivada de OilSweptStrokeRenderer::recommended_pose_spacing_px usando o menor tamanho efetivo do envelope de pressao. Cada variante multiplica esse espacamento: **0.5x** significa metade da distancia e aproximadamente o dobro de eventos; **2.0x** significa o dobro da distancia e aproximadamente metade dos eventos. O caminho parametrico e a funcao de pressao permanecem os mesmos; somente os pontos amostrados mudam.
+
+| Cadencia | Poses | Pressao minima amostrada | Pressao maxima amostrada | Perda do pico teorico |
+|---|---:|---:|---:|---:|
+| 0.5x (densa) | 262 | 0.2800 | 0.9500 | 0.00000 |
+| 1.0x (nominal) | 132 | 0.2800 | 0.9500 | 0.00000 |
+| 2.0x (esparsa) | 67 | 0.2800 | 0.9491 | 0.00087 |
+
+O pico teorico de 0.95 nao precisa coincidir com um evento discreto. A perda de 0.00087 na cadencia esparsa e observacao real da amostragem; nao deve ser removida com uma assercao que exija capturar o maximo analitico. Os raios observados foram 8.928..17.370 px nas cadencias densa e nominal e 8.928..17.359 px na esparsa.
+
+#### Diferenca de resultado entre cadencias
+
+As comparacoes abaixo usam a renderizacao nativa 1x, mesma curva e mesma funcao de pressao. A referencia e a cadencia nominal 1.0x, nao uma verdade continua.
+
+| Variante vs 1.0x | Pixels coverage alterados | Coverage MAE | Coverage MAX | Pixels RGB alterados | RGB MAE | Soma RGB absoluta |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.5x (densa) | 4637 | 0.0000737 | 0.1636711 | 640 | 0.0128 | 2196 |
+| 2.0x (esparsa) | 6435 | 0.0002666 | 0.1792191 | 1680 | 0.0608 | 10453 |
+
+A cadencia esparsa desviou mais da nominal em coverage e cor. A cadencia densa tambem nao e identica: 4637 pixels mudaram, embora o MAE agregado tenha sido menor. O MAX local continua alto em ambas, indicando que uma media global baixa nao elimina diferencas pontuais. RGB MAE e a media absoluta por canal na ROI completa, em unidades inteiras de 8 bits, incluindo pixels sem alteracao.
+
+Esta matriz prova dependencia observavel do resultado em relacao a cadencia de eventos para esta combinacao de curva, pressao, preset e tamanho. Nao prova invariancia temporal nem estabelece qual espacamento e correto. Para isso ainda sera necessaria uma sequencia de refinamento de cadencia (por exemplo 0.5x, 0.25x e 0.125x), com comparacao de mudanca entre refinamentos e controle do tempo/velocidade.
+
+#### Erro espacial em alta curvatura
+
+Cada resolucao foi gerada de fases subpixel diretas do renderer, mantendo a cadencia nominal. A referencia e 4x f32, com 16 fases; nao e uma superficie analitica nem uma amostra fisica.
+
+| Candidato | Value RMSE | Value MAE | Value MAX | Gradient RMSE | Gradient MAX |
+|---|---:|---:|---:|---:|---:|
+| 1x f32 | 0.0190386 | 0.0125898 | 0.2847511 | 0.0521342 | 0.7426941 |
+| 2x f16 | 0.0094379 | 0.0041729 | 0.1842256 | 0.0263748 | 0.3751493 |
+| 2x f32 | 0.0094377 | 0.0041723 | 0.1841423 | 0.0263751 | 0.3750274 |
+| 4x f16 | 0.0001029 | 0.0000795 | 0.0002441 | 0.0004119 | 0.0013183 |
+
+Neste caso de maior curvatura, **2x f16 reduziu o value RMSE em 50.43% frente a 1x f32**. A diferenca absoluta de RMSE entre 2x f16 e 2x f32 foi 0.000000180. O gradient RMSE de 2x f16 ficou 0.0000003 acima de 2x f32; portanto, a proximidade de precisao nao deve ser descrita como superioridade universal do f16. A referencia 4x continuou muito mais proxima dela propria, por construcao.
+
+O payload bruto por oito tiles permanece: 1x f32 = 512 KiB; 2x f16 = 1024 KiB; 2x f32 = 2048 KiB; 4x f16 = 4096 KiB. O tempo observado para gerar as fases deste cenario foi 8.11 ms em 1x, 31.25 ms em 2x e 111.84 ms em 4x. Sao tempos do harness neste computador, nao uma previsao de desempenho de uma futura grade persistente em producao.
+
+#### Limites, leitura e proxima prova
+
+- O estresse de curvatura e uma unica geometria composta, com um preset e um tamanho de pincel. Nao cobre todas as curvas, reversoes de movimento, velocidades, tamanhos ou materiais.
+- A diferenca entre cadencias usa 1x e a cadencia nominal como comparacao. Falta a serie de refinamento mais denso para verificar tendencia de convergencia da sequencia de eventos.
+- A matriz de resolucao usa 4x como referencia direta, mas nao verifica 8x/16x/32x nesta trajetoria. A comparacao anterior 8x vs 16x pertence a uma linha reta e nao pode ser transferida automaticamente para a curva de maior curvatura.
+- Todos os erros sao calculados sobre StrokeInkLedger.coverage normalizado. Nao sao alturas, volumes fisicos, micrometros ou calibracao de tinta real.
+- O preset flat-oil-impasto ainda nao mapeia tilt. Nenhum comportamento de tilt foi aprovado nesta rodada.
+
+**Conclusao provisoria:** a resolucao 2x reduz o erro frente a 1x nesta curva composta, e f16 continua numericamente proximo de f32 no erro de valor. A cadencia dos eventos tambem afeta coverage e cor, portanto nao pode ser tratada como detalhe indiferente do dispositivo de entrada. Nenhuma resolucao, precisao ou cadencia foi aprovada para a arquitetura de producao. A proxima prova deve refinar a cadencia ate observar estabilizacao e comparar referencia espacial 8x/16x/32x na propria geometria de alta curvatura.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -505,7 +569,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. Os testes 4x/8x e 8x/16x sugeriram reducao progressiva do erro, mas ainda nao estabeleceram convergencia (16x nao foi comparado com 32x). O preset flat-oil-impasto tambem nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. A Secao 3.10 estressou uma curva composta com pressao nao monotona e cadencias 0.5x/1x/2x (262/132/67 poses): a cadencia esparsa perdeu 0.00087 do pico teorico de pressao e mudou mais coverage que a nominal; no mesmo cenario, 2x f16 reduziu o value RMSE em 50.43% frente a 1x f32 e ficou praticamente empatado com 2x f32. Esse resultado usa referencia direta 4x e nao prova convergencia da sequencia de eventos. Os testes 4x/8x e 8x/16x da linha reta sugeriram reducao progressiva do erro, mas nao estabeleceram convergencia (16x nao foi comparado com 32x); a curva composta ainda nao foi comparada em 8x/16x/32x. O preset flat-oil-impasto tambem nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 

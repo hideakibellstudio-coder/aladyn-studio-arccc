@@ -782,7 +782,8 @@ fn run() {
     run_reference_convergence(36.0, 0.30, &presets);
     run_critical_reference_16(&presets);
     run_curved_variable_input_matrix(&presets);
-    println!("\nCompleted native resolution, reference-convergence and curved/variable-input matrices; no physical units or calibration are implied.");
+    run_stress_curve_cadence_and_resolution(&presets);
+    println!("\nCompleted native resolution, reference-convergence, curved/variable-input and high-curvature cadence matrices; no physical units or calibration are implied.");
 }
 
 fn main() {
@@ -1336,4 +1337,327 @@ fn run_curved_variable_input_matrix(presets: &BrushPresetEngine) {
             mean_coverage_x_band(&depletion, x0, x1)
         );
     }
+}
+
+#[derive(Clone, Copy)]
+enum StressCurve {
+    TightCompoundInflections,
+}
+
+fn stress_path_point(t: f64, shift_x: f64, shift_y: f64) -> (f64, f64) {
+    let tau = std::f64::consts::TAU;
+    (
+        PATH_START_X + (PATH_END_X - PATH_START_X) * t + 12.0 * (tau * 2.0 * t).sin() + shift_x,
+        PATH_CENTER_Y + 54.0 * (tau * 1.25 * t).sin() + 18.0 * (tau * 3.0 * t).sin() + shift_y,
+    )
+}
+
+fn stress_path_table(curve: StressCurve) -> Vec<(f64, f64)> {
+    const STEPS: usize = 16384;
+    let mut table = Vec::with_capacity(STEPS + 1);
+    let mut previous = match curve {
+        StressCurve::TightCompoundInflections => stress_path_point(0.0, 0.0, 0.0),
+    };
+    let mut distance = 0.0;
+    table.push((0.0, 0.0));
+    for index in 1..=STEPS {
+        let t = index as f64 / STEPS as f64;
+        let current = match curve {
+            StressCurve::TightCompoundInflections => stress_path_point(t, 0.0, 0.0),
+        };
+        distance += (current.0 - previous.0).hypot(current.1 - previous.1);
+        table.push((t, distance));
+        previous = current;
+    }
+    table
+}
+
+fn stress_path_tangent(t: f64, curve: StressCurve) -> f64 {
+    let epsilon = 1e-5;
+    let before = match curve {
+        StressCurve::TightCompoundInflections => {
+            stress_path_point((t - epsilon).max(0.0), 0.0, 0.0)
+        }
+    };
+    let after = match curve {
+        StressCurve::TightCompoundInflections => {
+            stress_path_point((t + epsilon).min(1.0), 0.0, 0.0)
+        }
+    };
+    (after.1 - before.1).atan2(after.0 - before.0)
+}
+
+fn stress_pressure(t: f64) -> f64 {
+    let pulse = (std::f64::consts::TAU * t).sin().powi(2);
+    0.28 + 0.67 * pulse
+}
+
+fn stress_curve_max_curvature(table: &[(f64, f64)], curve: StressCurve) -> f64 {
+    let mut maximum = 0.0f64;
+    for pair in table.windows(2) {
+        let (t0, d0) = pair[0];
+        let (t1, d1) = pair[1];
+        let distance = d1 - d0;
+        if distance <= 1e-9 {
+            continue;
+        }
+        let angle0 = stress_path_tangent(t0, curve);
+        let angle1 = stress_path_tangent(t1, curve);
+        let delta = (angle1 - angle0 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI;
+        maximum = maximum.max(delta.abs() / distance);
+    }
+    maximum
+}
+
+fn render_stress_phase(
+    scale: usize,
+    phase_x: usize,
+    phase_y: usize,
+    cadence_factor: f64,
+    curve: StressCurve,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> VariableRender {
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = 36.0;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = "none".to_string();
+    preset.texture_strength = 0.0;
+    preset.wet_mix = 0.0;
+    let oil = preset
+        .oil_params
+        .as_mut()
+        .expect("flat oil preset parameters");
+    oil.paint_depletion = 0.0;
+    oil.viscosity = 0.75;
+
+    let shift_x = 0.5 - (phase_x as f64 + 0.5) / scale as f64;
+    let shift_y = 0.5 - (phase_y as f64 + 0.5) / scale as f64;
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("stress path length").1;
+    let minimum_pressure = 0.28;
+    let minimum_size = preset.size_px * (0.30 + 0.70 * minimum_pressure);
+    let recommended_spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let event_spacing = recommended_spacing * cadence_factor;
+    let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+
+    let mut grid = SparseTileGrid::new(PixelFormat::RGBA8);
+    let mut ledger = StrokeInkLedger::new();
+    let mut renderer = OilSweptStrokeRenderer::new();
+    let mut min_pressure = f64::INFINITY;
+    let mut max_pressure = f64::NEG_INFINITY;
+    let mut min_radius = f64::INFINITY;
+    let mut max_radius = f64::NEG_INFINITY;
+
+    for pose_index in 0..=intervals {
+        let distance = if pose_index == intervals {
+            path_length
+        } else {
+            (pose_index as f64 * event_spacing).min(path_length)
+        };
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, shift_x, shift_y);
+        let pressure = stress_pressure(t);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure,
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(
+            dabs.len(),
+            1,
+            "flat oil preset must produce one dab per stress pose"
+        );
+        let dab = &dabs[0];
+        min_pressure = min_pressure.min(pressure);
+        max_pressure = max_pressure.max(pressure);
+        min_radius = min_radius.min(dab.radius);
+        max_radius = max_radius.max(dab.radius);
+
+        let mut context = MaterialRenderContext {
+            grid: &mut grid,
+            canvas_width: CANVAS as f64,
+            canvas_height: CANVAS as f64,
+            alpha_lock: false,
+            selection: None,
+            ledger: Some(&mut ledger),
+            scratch_grid: None,
+            base_grid: Some(base_grid),
+            paper_color: None,
+            stroke_distance_px: distance,
+        };
+        if pose_index == 0 {
+            let _ = renderer.begin(dab, distance, &preset, &mut context);
+        } else {
+            let _ = renderer.extend(dab, distance, &preset, &mut context);
+        }
+    }
+
+    let mut finish_context = MaterialRenderContext {
+        grid: &mut grid,
+        canvas_width: CANVAS as f64,
+        canvas_height: CANVAS as f64,
+        alpha_lock: false,
+        selection: None,
+        ledger: Some(&mut ledger),
+        scratch_grid: None,
+        base_grid: Some(base_grid),
+        paper_color: None,
+        stroke_distance_px: path_length,
+    };
+    let _ = renderer.finish_last(&preset, &mut finish_context);
+
+    VariableRender {
+        grid,
+        ledger,
+        path_length,
+        pose_count: intervals + 1,
+        min_pressure,
+        max_pressure,
+        min_radius,
+        max_radius,
+    }
+}
+
+fn build_stress_candidate<T: Sample>(
+    scale: usize,
+    cadence_factor: f64,
+    curve: StressCurve,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> Candidate<T> {
+    assert!(scale == 1 || scale == 2 || scale == 4);
+    let started = Instant::now();
+    let tile_side = TILE_SIZE * scale;
+    let (min_tx, max_tx, min_ty, max_ty) = region_tile_bounds();
+    let mut tiles = HashMap::new();
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            let key = SparseTileGrid::tile_key(tx as i32, ty as i32);
+            tiles.insert(key, vec![T::default(); tile_side * tile_side]);
+        }
+    }
+
+    for phase_y in 0..scale {
+        for phase_x in 0..scale {
+            let rendered = render_stress_phase(
+                scale,
+                phase_x,
+                phase_y,
+                cadence_factor,
+                curve,
+                base_grid,
+                presets,
+            );
+            for ty in min_ty..=max_ty {
+                for tx in min_tx..=max_tx {
+                    let plane = match rendered.ledger.get_plane(tx as i32, ty as i32) {
+                        Some(plane) => plane,
+                        None => continue,
+                    };
+                    let key = SparseTileGrid::tile_key(tx as i32, ty as i32);
+                    let target = tiles.get_mut(&key).unwrap();
+                    let x0 = REGION_X0.max(tx * TILE_SIZE);
+                    let x1 = REGION_X1.min((tx + 1) * TILE_SIZE);
+                    let y0 = REGION_Y0.max(ty * TILE_SIZE);
+                    let y1 = REGION_Y1.min((ty + 1) * TILE_SIZE);
+                    for py in y0..y1 {
+                        let local_y = py % TILE_SIZE;
+                        let out_y = local_y * scale + phase_y;
+                        for px in x0..x1 {
+                            let local_x = px % TILE_SIZE;
+                            let out_x = local_x * scale + phase_x;
+                            let source = local_y * TILE_SIZE + local_x;
+                            target[out_y * tile_side + out_x] = T::encode(plane.coverage[source]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Candidate {
+        scale,
+        tiles,
+        render_ms: started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+fn run_stress_curve_cadence_and_resolution(presets: &BrushPresetEngine) {
+    let curve = StressCurve::TightCompoundInflections;
+    let base_grid = make_prepainted_base();
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("stress path distance").1;
+    let max_curvature = stress_curve_max_curvature(&table, curve);
+
+    println!("\nHIGH-CURVATURE STRESS: compound inflections + non-monotonic pressure");
+    println!(
+        "  geometry: path_length={path_length:.2}px max_abs_curvature={max_curvature:.5} px^-1; pressure=0.28..0.95 with two pulses"
+    );
+
+    let fine = render_stress_phase(1, 0, 0, 0.5, curve, &base_grid, presets);
+    let nominal = render_stress_phase(1, 0, 0, 1.0, curve, &base_grid, presets);
+    let coarse = render_stress_phase(1, 0, 0, 2.0, curve, &base_grid, presets);
+    println!(
+        "  cadence envelope: 0.5x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px; 1.0x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px; 2.0x poses={} pressure={:.4}..{:.4} peak_loss={:.5} radius={:.3}..{:.3}px",
+        fine.pose_count, fine.min_pressure, fine.max_pressure, 0.95 - fine.max_pressure, fine.min_radius, fine.max_radius,
+        nominal.pose_count, nominal.min_pressure, nominal.max_pressure, 0.95 - nominal.max_pressure, nominal.min_radius, nominal.max_radius,
+        coarse.pose_count, coarse.min_pressure, coarse.max_pressure, 0.95 - coarse.max_pressure, coarse.min_radius, coarse.max_radius
+    );
+    assert!(fine.pose_count > nominal.pose_count);
+    assert!(nominal.pose_count > coarse.pose_count);
+    assert!((fine.path_length - nominal.path_length).abs() < 1e-6);
+    assert!((coarse.path_length - nominal.path_length).abs() < 1e-6);
+    for rendered in [&fine, &nominal, &coarse] {
+        assert!((rendered.min_pressure - 0.28).abs() < 1e-6);
+        assert!(rendered.max_pressure <= 0.95 + 1e-6);
+        assert!(rendered.max_pressure > rendered.min_pressure);
+    }
+
+    for (label, candidate) in [("0.5x", &fine), ("2.0x", &coarse)] {
+        let (changed, mae, max) = coverage_difference(&nominal, candidate);
+        let (color_changed, color_mae, color_sum) = color_difference(&nominal, candidate);
+        println!(
+            "  cadence delta {label} vs 1.0x: coverage_changed_pixels={changed} coverage_MAE={mae:.7} coverage_MAX={max:.7}; rgba_changed_pixels={color_changed} rgb_MAE={color_mae:.4} rgb_abs_sum={color_sum}"
+        );
+    }
+
+    println!("\nHIGH-CURVATURE RESOLUTION MATRIX (1x/2x against direct 4x phases; nominal event cadence)");
+    let native: Candidate<f32> = build_stress_candidate(1, 1.0, curve, &base_grid, presets);
+    let double: Candidate<f32> = build_stress_candidate(2, 1.0, curve, &base_grid, presets);
+    let reference: Candidate<f32> = build_stress_candidate(4, 1.0, curve, &base_grid, presets);
+    let double_f16: Candidate<u16> = convert_candidate(&double);
+    let reference_f16: Candidate<u16> = convert_candidate(&reference);
+    let native_error = report_candidate("stress 1x f32", &native, &reference, false).0;
+    let double_error = report_candidate("stress 2x f16", &double_f16, &reference, false).0;
+    let double_f32_error = report_candidate("stress 2x f32", &double, &reference, false).0;
+    let fine_error = report_candidate("stress 4x f16", &reference_f16, &reference, false).0;
+    assert!(native_error.rmse().is_finite());
+    assert!(double_error.rmse().is_finite());
+    assert!(double_f32_error.rmse().is_finite());
+    assert!(fine_error.rmse().is_finite());
+    println!(
+        "  2x precision delta f16-f32 RMSE={:.9}; 2x f16 improvement vs 1x f32={:.2}%",
+        double_error.rmse() - double_f32_error.rmse(),
+        if native_error.rmse() > 0.0 {
+            (1.0 - double_error.rmse() / native_error.rmse()) * 100.0
+        } else {
+            0.0
+        }
+    );
 }
