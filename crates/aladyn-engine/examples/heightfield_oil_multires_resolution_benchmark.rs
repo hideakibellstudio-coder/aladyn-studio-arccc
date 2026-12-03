@@ -781,7 +781,8 @@ fn run() {
     run_reference_convergence(12.0, 0.95, &presets);
     run_reference_convergence(36.0, 0.30, &presets);
     run_critical_reference_16(&presets);
-    println!("\nCompleted six resolution scenes plus three convergence scenes; no physical units or calibration are implied.");
+    run_curved_variable_input_matrix(&presets);
+    println!("\nCompleted native resolution, reference-convergence and curved/variable-input matrices; no physical units or calibration are implied.");
 }
 
 fn main() {
@@ -792,4 +793,547 @@ fn main() {
         .expect("failed to start multi-resolution benchmark")
         .join()
         .expect("multi-resolution benchmark panicked");
+}
+#[derive(Clone, Copy)]
+struct VariableEffects {
+    label: &'static str,
+    texture_strength: f64,
+    wet_mix: f64,
+    depletion: f64,
+}
+
+struct VariableRender {
+    grid: SparseTileGrid,
+    ledger: StrokeInkLedger,
+    path_length: f64,
+    pose_count: usize,
+    min_pressure: f64,
+    max_pressure: f64,
+    min_radius: f64,
+    max_radius: f64,
+}
+
+fn curved_path_point(t: f64, shift_x: f64, shift_y: f64) -> (f64, f64) {
+    let phase = std::f64::consts::TAU * 0.75 * t;
+    let secondary = std::f64::consts::TAU * 1.5 * t;
+    (
+        PATH_START_X + (PATH_END_X - PATH_START_X) * t + shift_x,
+        PATH_CENTER_Y + 34.0 * phase.sin() + 8.0 * secondary.sin() + shift_y,
+    )
+}
+
+fn curved_path_table() -> Vec<(f64, f64)> {
+    const STEPS: usize = 8192;
+    let mut table = Vec::with_capacity(STEPS + 1);
+    let mut previous = curved_path_point(0.0, 0.0, 0.0);
+    let mut distance = 0.0;
+    table.push((0.0, 0.0));
+    for index in 1..=STEPS {
+        let t = index as f64 / STEPS as f64;
+        let current = curved_path_point(t, 0.0, 0.0);
+        distance += (current.0 - previous.0).hypot(current.1 - previous.1);
+        table.push((t, distance));
+        previous = current;
+    }
+    table
+}
+
+fn curved_parameter_at_distance(table: &[(f64, f64)], target: f64) -> f64 {
+    let mut low = 0usize;
+    let mut high = table.len() - 1;
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if table[middle].1 < target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (t0, d0) = table[low];
+    let (t1, d1) = table[high];
+    let fraction = if d1 > d0 {
+        (target - d0) / (d1 - d0)
+    } else {
+        0.0
+    };
+    t0 + (t1 - t0) * fraction.clamp(0.0, 1.0)
+}
+
+fn curved_path_tangent(t: f64) -> f64 {
+    let phase = std::f64::consts::TAU * 0.75 * t;
+    let secondary = std::f64::consts::TAU * 1.5 * t;
+    let dx = PATH_END_X - PATH_START_X;
+    let dy = 34.0 * std::f64::consts::TAU * 0.75 * phase.cos()
+        + 8.0 * std::f64::consts::TAU * 1.5 * secondary.cos();
+    dy.atan2(dx)
+}
+
+fn make_prepainted_base() -> SparseTileGrid {
+    let mut base = SparseTileGrid::new(PixelFormat::RGBA8);
+    let colors = [
+        ColorRGBA::new(32, 68, 132, 255),
+        ColorRGBA::new(178, 72, 42, 255),
+        ColorRGBA::new(46, 126, 96, 255),
+        ColorRGBA::new(194, 156, 62, 255),
+    ];
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let band = (x / 64) % colors.len();
+            let mut color = colors[band];
+            let shade = ((y / 32) % 2) as u8 * 12;
+            color.r = color.r.saturating_add(shade);
+            color.g = color.g.saturating_add(shade);
+            color.b = color.b.saturating_add(shade);
+            base.write_pixel(x as f64, y as f64, color);
+        }
+    }
+    base
+}
+fn render_curved_variable_phase(
+    scale: usize,
+    phase_x: usize,
+    phase_y: usize,
+    effects: VariableEffects,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> VariableRender {
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = 36.0;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = if effects.texture_strength > 0.001 {
+        "canvas-weave".to_string()
+    } else {
+        "none".to_string()
+    };
+    preset.texture_strength = effects.texture_strength;
+    preset.wet_mix = effects.wet_mix;
+    let oil = preset
+        .oil_params
+        .as_mut()
+        .expect("flat oil preset parameters");
+    oil.paint_depletion = effects.depletion;
+    oil.viscosity = 0.75;
+
+    let shift_x = 0.5 - (phase_x as f64 + 0.5) / scale as f64;
+    let shift_y = 0.5 - (phase_y as f64 + 0.5) / scale as f64;
+    let table = curved_path_table();
+    let path_length = table.last().expect("curved path length").1;
+    let minimum_pressure = 0.28;
+    let minimum_size = preset.size_px * (0.30 + 0.70 * minimum_pressure);
+    let spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let intervals = (path_length / spacing).ceil().max(1.0) as usize;
+
+    let mut grid = SparseTileGrid::new(PixelFormat::RGBA8);
+    let mut ledger = StrokeInkLedger::new();
+    let mut renderer = OilSweptStrokeRenderer::new();
+    let mut min_pressure = f64::INFINITY;
+    let mut max_pressure = f64::NEG_INFINITY;
+    let mut min_radius = f64::INFINITY;
+    let mut max_radius = f64::NEG_INFINITY;
+
+    for pose_index in 0..=intervals {
+        let distance = if pose_index == intervals {
+            path_length
+        } else {
+            (pose_index as f64 * spacing).min(path_length)
+        };
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = curved_path_point(t, shift_x, shift_y);
+        let pressure = minimum_pressure + 0.67 * t;
+        let sample = PointerSample {
+            x,
+            y,
+            pressure,
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            curved_path_tangent(t),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(
+            dabs.len(),
+            1,
+            "flat oil preset must produce one dab per pose"
+        );
+        let dab = &dabs[0];
+        min_pressure = min_pressure.min(pressure);
+        max_pressure = max_pressure.max(pressure);
+        min_radius = min_radius.min(dab.radius);
+        max_radius = max_radius.max(dab.radius);
+
+        let mut context = MaterialRenderContext {
+            grid: &mut grid,
+            canvas_width: CANVAS as f64,
+            canvas_height: CANVAS as f64,
+            alpha_lock: false,
+            selection: None,
+            ledger: Some(&mut ledger),
+            scratch_grid: None,
+            base_grid: Some(base_grid),
+            paper_color: None,
+            stroke_distance_px: distance,
+        };
+        if pose_index == 0 {
+            let _ = renderer.begin(dab, distance, &preset, &mut context);
+        } else {
+            let _ = renderer.extend(dab, distance, &preset, &mut context);
+        }
+    }
+
+    let mut finish_context = MaterialRenderContext {
+        grid: &mut grid,
+        canvas_width: CANVAS as f64,
+        canvas_height: CANVAS as f64,
+        alpha_lock: false,
+        selection: None,
+        ledger: Some(&mut ledger),
+        scratch_grid: None,
+        base_grid: Some(base_grid),
+        paper_color: None,
+        stroke_distance_px: path_length,
+    };
+    let _ = renderer.finish_last(&preset, &mut finish_context);
+
+    VariableRender {
+        grid,
+        ledger,
+        path_length,
+        pose_count: intervals + 1,
+        min_pressure,
+        max_pressure,
+        min_radius,
+        max_radius,
+    }
+}
+fn build_curved_candidate<T: Sample>(
+    scale: usize,
+    effects: VariableEffects,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) -> Candidate<T> {
+    assert!(scale == 1 || scale == 2 || scale == 4);
+    let started = Instant::now();
+    let tile_side = TILE_SIZE * scale;
+    let (min_tx, max_tx, min_ty, max_ty) = region_tile_bounds();
+    let mut tiles = HashMap::new();
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            let key = SparseTileGrid::tile_key(tx as i32, ty as i32);
+            tiles.insert(key, vec![T::default(); tile_side * tile_side]);
+        }
+    }
+
+    for phase_y in 0..scale {
+        for phase_x in 0..scale {
+            let rendered =
+                render_curved_variable_phase(scale, phase_x, phase_y, effects, base_grid, presets);
+            for ty in min_ty..=max_ty {
+                for tx in min_tx..=max_tx {
+                    let plane = match rendered.ledger.get_plane(tx as i32, ty as i32) {
+                        Some(plane) => plane,
+                        None => continue,
+                    };
+                    let key = SparseTileGrid::tile_key(tx as i32, ty as i32);
+                    let target = tiles.get_mut(&key).unwrap();
+                    let x0 = REGION_X0.max(tx * TILE_SIZE);
+                    let x1 = REGION_X1.min((tx + 1) * TILE_SIZE);
+                    let y0 = REGION_Y0.max(ty * TILE_SIZE);
+                    let y1 = REGION_Y1.min((ty + 1) * TILE_SIZE);
+                    for py in y0..y1 {
+                        let local_y = py % TILE_SIZE;
+                        let out_y = local_y * scale + phase_y;
+                        for px in x0..x1 {
+                            let local_x = px % TILE_SIZE;
+                            let out_x = local_x * scale + phase_x;
+                            let source = local_y * TILE_SIZE + local_x;
+                            target[out_y * tile_side + out_x] = T::encode(plane.coverage[source]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Candidate {
+        scale,
+        tiles,
+        render_ms: started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+fn coverage_at(ledger: &StrokeInkLedger, x: usize, y: usize) -> f32 {
+    let tx = (x / TILE_SIZE) as i32;
+    let ty = (y / TILE_SIZE) as i32;
+    ledger
+        .get_plane(tx, ty)
+        .map(|plane| plane.coverage[(y % TILE_SIZE) * TILE_SIZE + (x % TILE_SIZE)])
+        .unwrap_or(0.0)
+}
+
+fn coverage_difference(
+    reference: &VariableRender,
+    candidate: &VariableRender,
+) -> (usize, f64, f64) {
+    let mut changed = 0usize;
+    let mut sum_abs = 0.0f64;
+    let mut max_abs = 0.0f64;
+    let mut samples = 0usize;
+    for y in REGION_Y0..REGION_Y1 {
+        for x in REGION_X0..REGION_X1 {
+            let delta = (coverage_at(&reference.ledger, x, y)
+                - coverage_at(&candidate.ledger, x, y))
+            .abs() as f64;
+            if delta > 1e-6 {
+                changed += 1;
+            }
+            sum_abs += delta;
+            max_abs = max_abs.max(delta);
+            samples += 1;
+        }
+    }
+    (changed, sum_abs / samples.max(1) as f64, max_abs)
+}
+
+fn color_difference(reference: &VariableRender, candidate: &VariableRender) -> (usize, f64, u64) {
+    let mut changed = 0usize;
+    let mut sum_abs = 0u64;
+    let mut samples = 0usize;
+    for y in REGION_Y0..REGION_Y1 {
+        for x in REGION_X0..REGION_X1 {
+            let a = reference.grid.read_pixel(x as f64, y as f64);
+            let b = candidate.grid.read_pixel(x as f64, y as f64);
+            let delta = (a.r.abs_diff(b.r) as u64)
+                + (a.g.abs_diff(b.g) as u64)
+                + (a.b.abs_diff(b.b) as u64);
+            if delta > 0 {
+                changed += 1;
+            }
+            sum_abs += delta;
+            samples += 3;
+        }
+    }
+    (changed, sum_abs as f64 / samples.max(1) as f64, sum_abs)
+}
+
+fn mean_coverage_x_band(rendered: &VariableRender, x0: usize, x1: usize) -> f64 {
+    let mut sum = 0.0f64;
+    let mut samples = 0usize;
+    for y in REGION_Y0..REGION_Y1 {
+        for x in x0..x1 {
+            sum += coverage_at(&rendered.ledger, x, y) as f64;
+            samples += 1;
+        }
+    }
+    sum / samples.max(1) as f64
+}
+fn audit_oil_tilt_input(presets: &BrushPresetEngine) {
+    let preset = presets.get_preset("flat-oil-impasto");
+    let t = 0.5;
+    let (x, y) = curved_path_point(t, 0.0, 0.0);
+    let no_tilt = PointerSample {
+        x,
+        y,
+        pressure: 0.60,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 100.0,
+    };
+    let mut with_tilt = no_tilt.clone();
+    with_tilt.tilt_x = 48.0;
+    with_tilt.tilt_y = -35.0;
+    let trajectory = curved_path_tangent(t);
+    let no_tilt_dabs = BrushEngine::build_dabs_for_sample(
+        &no_tilt,
+        trajectory,
+        &preset,
+        ColorRGBA::new(212, 112, 42, 255),
+        CANVAS as f64,
+        CANVAS as f64,
+        SymmetryMode::None,
+        None,
+    );
+    let with_tilt_dabs = BrushEngine::build_dabs_for_sample(
+        &with_tilt,
+        trajectory,
+        &preset,
+        ColorRGBA::new(212, 112, 42, 255),
+        CANVAS as f64,
+        CANVAS as f64,
+        SymmetryMode::None,
+        None,
+    );
+    assert_eq!(no_tilt_dabs.len(), 1);
+    assert_eq!(with_tilt_dabs.len(), 1);
+    let a = &no_tilt_dabs[0];
+    let b = &with_tilt_dabs[0];
+    let geometry_delta = (a.radius - b.radius).abs()
+        + (a.roundness - b.roundness).abs()
+        + (a.angle_rad - b.angle_rad).abs();
+    println!(
+        "  stylus tilt audit: pencil_params_present={} tilt=(48,-35) dab_geometry_delta={geometry_delta:.9} status={}",
+        preset.pencil_params.is_some(),
+        if geometry_delta <= 1e-9 { "NO_EFFECT_IN_FLAT_OIL_PRESET" } else { "MAPPED" }
+    );
+    assert!(
+        geometry_delta <= 1e-9,
+        "the current flat-oil preset is expected not to map stylus tilt"
+    );
+}
+
+fn report_curved_effect_delta(baseline: &VariableRender, candidate: &VariableRender, label: &str) {
+    let (height_changed, height_mae, height_max) = coverage_difference(baseline, candidate);
+    let (color_changed, color_mae, color_sum) = color_difference(baseline, candidate);
+    println!(
+        "  effect delta {label}: coverage_changed_pixels={height_changed} coverage_MAE={height_mae:.7} coverage_MAX={height_max:.7}; rgba_changed_pixels={color_changed} rgb_MAE={color_mae:.4} rgb_abs_sum={color_sum}"
+    );
+    match label {
+        "canvas-weave" => {
+            assert!(
+                height_changed > 0 && color_changed > 0,
+                "canvas-weave must modulate both height coverage and rendered color"
+            );
+        }
+        "wet-pickup" => {
+            assert_eq!(
+                height_changed, 0,
+                "wet pickup must not alter the impasto coverage field"
+            );
+            assert!(
+                color_changed > 0,
+                "wet pickup must change color when the immutable base layer contains pigment"
+            );
+        }
+        "paint-depletion" => {
+            assert!(
+                height_changed > 0 && color_changed > 0,
+                "paint depletion must reduce both relief coverage and rendered color"
+            );
+        }
+        _ => panic!("unrecognized effect isolation label: {label}"),
+    }
+}
+
+fn run_curved_variable_scene(
+    effects: VariableEffects,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+) {
+    println!(
+        "\nCURVED VARIABLE-PRESSURE SCENE effects={} texture={:.2} wet={:.2} depletion={:.2}",
+        effects.label, effects.texture_strength, effects.wet_mix, effects.depletion
+    );
+    let native: Candidate<f32> = build_curved_candidate(1, effects, base_grid, presets);
+    let double: Candidate<f32> = build_curved_candidate(2, effects, base_grid, presets);
+    let reference: Candidate<f32> = build_curved_candidate(4, effects, base_grid, presets);
+    let double_f16: Candidate<u16> = convert_candidate(&double);
+    let reference_f16: Candidate<u16> = convert_candidate(&reference);
+    let native_error = report_candidate("curved 1x f32", &native, &reference, false).0;
+    let double_f16_error = report_candidate("curved 2x f16", &double_f16, &reference, false).0;
+    let double_f32_error = report_candidate("curved 2x f32", &double, &reference, false).0;
+    let fine_f16_error = report_candidate("curved 4x f16", &reference_f16, &reference, false).0;
+    assert!(
+        double_f16_error.rmse() < native_error.rmse(),
+        "curved 2x f16 must improve value reconstruction over 1x f32"
+    );
+    assert!(
+        (double_f16_error.rmse() - double_f32_error.rmse()).abs() < 1e-5,
+        "curved 2x f16 and 2x f32 should remain numerically close"
+    );
+    assert!(
+        fine_f16_error.rmse() < double_f16_error.rmse(),
+        "curved 4x f16 must improve value reconstruction over 2x f16"
+    );
+    println!(
+        "  payload per 8 document tiles: 1x f32={:.1} KiB; 2x f16={:.1} KiB; 4x f16={:.1} KiB",
+        payload_bytes(&native.tiles) as f64 / 1024.0,
+        payload_bytes(&double_f16.tiles) as f64 / 1024.0,
+        payload_bytes(&reference_f16.tiles) as f64 / 1024.0
+    );
+}
+
+fn run_curved_variable_input_matrix(presets: &BrushPresetEngine) {
+    let base_grid = make_prepainted_base();
+    let baseline_effects = VariableEffects {
+        label: "curved-pressure-control",
+        texture_strength: 0.0,
+        wet_mix: 0.0,
+        depletion: 0.0,
+    };
+    let texture_effects = VariableEffects {
+        label: "canvas-weave",
+        texture_strength: 0.65,
+        wet_mix: 0.0,
+        depletion: 0.0,
+    };
+    let wet_effects = VariableEffects {
+        label: "wet-pickup",
+        texture_strength: 0.0,
+        wet_mix: 0.80,
+        depletion: 0.0,
+    };
+    let depletion_effects = VariableEffects {
+        label: "full-depletion",
+        texture_strength: 0.0,
+        wet_mix: 0.0,
+        depletion: 1.0,
+    };
+    let combined_effects = VariableEffects {
+        label: "preset-default-effects",
+        texture_strength: 0.65,
+        wet_mix: 0.35,
+        depletion: 0.15,
+    };
+
+    audit_oil_tilt_input(presets);
+    for effects in [
+        baseline_effects,
+        texture_effects,
+        wet_effects,
+        depletion_effects,
+        combined_effects,
+    ] {
+        run_curved_variable_scene(effects, &base_grid, presets);
+    }
+
+    println!("\nEFFECT ISOLATION (same curved path, same variable pressure, native 1x phase)");
+    let baseline = render_curved_variable_phase(1, 0, 0, baseline_effects, &base_grid, presets);
+    let texture = render_curved_variable_phase(1, 0, 0, texture_effects, &base_grid, presets);
+    let wet = render_curved_variable_phase(1, 0, 0, wet_effects, &base_grid, presets);
+    let depletion = render_curved_variable_phase(1, 0, 0, depletion_effects, &base_grid, presets);
+    println!(
+        "  input envelope: path_length={:.2}px poses={} pressure={:.3}..{:.3} dab_radius={:.3}..{:.3}px",
+        baseline.path_length,
+        baseline.pose_count,
+        baseline.min_pressure,
+        baseline.max_pressure,
+        baseline.min_radius,
+        baseline.max_radius
+    );
+    assert!(baseline.pose_count > 2);
+    assert!(baseline.max_pressure > baseline.min_pressure);
+    assert!(
+        baseline.max_radius > baseline.min_radius,
+        "variable pressure must change the actual dab radius in the oil preset"
+    );
+    report_curved_effect_delta(&baseline, &texture, "canvas-weave");
+    report_curved_effect_delta(&baseline, &wet, "wet-pickup");
+    report_curved_effect_delta(&baseline, &depletion, "paint-depletion");
+
+    println!("  mean coverage by document-X band (all pixels, including untouched):");
+    for (x0, x1) in [(64, 160), (160, 256), (256, 352), (352, 448)] {
+        println!(
+            "    x={x0}..{x1}: no-depletion={:.6}; full-depletion={:.6}",
+            mean_coverage_x_band(&baseline, x0, x1),
+            mean_coverage_x_band(&depletion, x0, x1)
+        );
+    }
 }

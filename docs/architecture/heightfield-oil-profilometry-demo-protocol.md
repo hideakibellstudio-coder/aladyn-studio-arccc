@@ -256,7 +256,83 @@ A promocao foi sensivel ao tamanho/pressao e ao limiar. No menor pincel, thresho
 
 A evidencia atual favorece manter **2x f16 como candidato de custo/qualidade** para a proxima rodada, nao como decisao arquitetural. 2x f32 nao mostrou ganho material neste sinal, enquanto 4x f16 reduz mais o erro, com oito vezes o payload de 1x f32. Uma estrategia seletiva pode ser interessante, mas a regra de promocao ainda nao esta definida.
 
-Antes de qualquer promocao, falta demonstrar convergencia espacial alem dos testes 4x/8x e do teste local 8x/16x (ainda sem comparacao 16x/32x), ampliar as familias de pinceladas curvas e variacao de pressao/tilt, e ligar textura canvas-weave, wet pickup e deplecao. Tambem faltam compositor, leitura de gradiente, snapshots/restauracao, serializacao, documentos esparsos em escala e comparacao com amostragem real de um instrumento. Nenhum resultado desta secao representa tinta fisica, calibracao ou uma decisao de compra.
+A matriz de pincelada curva e pressao variavel, com canvas-weave, wet pickup e deplecao isolados, esta registrada na Secao 3.9. As evidencias indicam que 2x f16 continua competitivo frente a 2x f32 nestas condicoes. Antes de qualquer promocao, ainda faltam curvas mais apertadas e inversoes de curvatura, pressao nao monotona, diferentes cadencias de eventos, convergencia global 16x/32x, compositor, leitura de gradiente, snapshots/restauracao, serializacao, documentos esparsos em escala e comparacao com amostragem real de um instrumento. O tilt nao alterou a geometria do preset flat-oil-impasto; trata-se de uma lacuna explicita, nao de uma capacidade demonstrada. Nenhum resultado representa tinta fisica, calibracao ou decisao de compra.
+
+### 3.9 Matriz de pincelada curva, pressao variavel e efeitos do oleo
+
+A segunda rodada do mesmo harness acrescentou uma familia de entrada mais proxima de uma pincelada: trajetoria curva, pressao variando ao longo do arco, orientacao acompanhando a tangente, textura, wet pickup e deplecao. O caminho continua usando **OilSweptStrokeRenderer**, **BrushEngine::build_dabs_for_sample** e **StrokeInkLedger** reais. Nenhuma formula de Heightfield de producao foi introduzida.
+
+#### Definicao da entrada
+
+- Trajetoria parametrica de X=64 a X=448 px, com duas componentes senoidais em Y; comprimento de arco medido pela tabela com 8192 intervalos: **401.49 px**.
+- As poses sao reamostradas por distancia de arco, com cadencia derivada do menor diametro efetivo no envelope de pressao. O ensaio produziu **103 poses**.
+- Pressao varia linearmente de **0.28 a 0.95**. O preset flat-oil-impasto mantem pressure_size=true; os raios observados variaram de **8.928 a 17.370 px**.
+- O preset segue a trajetoria (follow_trajectory=true), portanto a orientacao da ponta acompanha a tangente da curva.
+- O teste envia tilt X/Y variavel junto com cada pose. A auditoria pareada tambem comparou uma amostra com tilt (0,0) contra (48,-35): **pencil_params_present=false** e diferenca da geometria do dab igual a zero. O preset oficial de oleo nao mapeia tilt para raio, roundness ou angulo, porque nao possui PencilParams com tilt_shading_enabled. A trajetoria curva muda a orientacao; isso nao deve ser confundido com resposta ao tilt da caneta.
+- A camada base imutavel e um campo RGBA opaco com quatro faixas de cores. Assim, o wet pickup tem pigmento pre-existente para amostrar; o benchmark nao depende de pixels previamente depositados pela propria pincelada.
+
+#### Matriz de parametros
+
+| Cena | Texture ID / strength | Wet mix | Paint depletion |
+|---|---|---:|---:|
+| Curva + pressao (controle) | none / 0.00 | 0.00 | 0.00 |
+| Canvas weave | canvas-weave / 0.65 | 0.00 | 0.00 |
+| Wet pickup | none / 0.00 | 0.80 | 0.00 |
+| Deplecao total | none / 0.00 | 0.00 | 1.00 |
+| Combinacao do preset | canvas-weave / 0.65 | 0.35 | 0.15 |
+
+Cada cena foi renderizada diretamente em 1x, 2x e 4x por fases subpixel, com 1, 4 e 16 fases, respectivamente. A referencia de erro continua sendo a amostragem 4x do mesmo renderer; ela nao e verdade continua, nao esta provada como convergida e nao e medicao fisica. A camada-base de cor e fixa entre cenas. O wet pickup altera a cor, nao o campo coverage, portanto seu RMSE de altura deve permanecer igual ao controle.
+
+#### Erro por resolucao na trajetoria curva e pressao variavel
+
+| Cena | 1x f32 RMSE | 2x f16 RMSE | 2x f32 RMSE | 4x f16 RMSE | 1x f32 grad RMSE | 2x f16 grad RMSE | 4x f16 grad RMSE |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Controle | 0.0149527 | 0.0049227 | 0.0049217 | 0.0001017 | 0.0342412 | 0.0132172 | 0.0004074 |
+| Canvas weave | 0.0145669 | 0.0048697 | 0.0048695 | 0.0000975 | 0.0335908 | 0.0131550 | 0.0003897 |
+| Wet pickup | 0.0149527 | 0.0049227 | 0.0049217 | 0.0001017 | 0.0342412 | 0.0132172 | 0.0004074 |
+| Deplecao total | 0.0094349 | 0.0031189 | 0.0031184 | 0.0000589 | 0.0226741 | 0.0086714 | 0.0002352 |
+| Combinacao do preset | 0.0139409 | 0.0046588 | 0.0046577 | 0.0000930 | 0.0322100 | 0.0125904 | 0.0003720 |
+
+Em todas as cenas, 2x f16 e 2x f32 permaneceram praticamente empatados, enquanto 2x f16 reduziu o erro contra 1x f32. A cena de wet pickup confirma que a altura nao muda quando apenas a mistura de cor muda. A deplecao reduz a regiao com deposito ativo; por isso seu RMSE contra a referencia tambem muda, e nao deve ser comparada isoladamente como se fosse um ganho de resolucao. Os erros MAX de gradiente podem ser dominados por pontos esparsos de transicao; manter RMSE, MAX e a mascara de amostras no relatorio.
+
+O payload bruto por oito tiles permaneceu o mesmo da rodada anterior: 512 KiB em 1x f32, 1024 KiB em 2x f16, 2048 KiB em 2x f32 e 4096 KiB em 4x f16. O custo de render observado para o controle foi 4.58 ms (1 fase), 17.17 ms (4 fases) e 69.10 ms (16 fases). Esses tempos sao do harness de pesquisa, incluem geracao de todas as fases e nao representam custo de uma futura implementacao 2x persistente em tempo real.
+
+#### Provas de que os efeitos realmente atuam
+
+Os efeitos foram comparados um por vez contra a mesma curva, pressao, geometria e camada-base, em rasterizacao 1x:
+
+| Efeito | Pixels com coverage alterado | Coverage MAE | Coverage MAX | Pixels RGB alterados | RGB MAE |
+|---|---:|---:|---:|---:|---:|
+| Canvas weave | 8092 | 0.0018970 | 0.0426503 | 8043 | 1.2287 |
+| Wet pickup | 0 | 0.0000000 | 0.0000000 | 8080 | 1.0213 |
+| Paint depletion | 8020 | 0.0425735 | 0.7256059 | 7652 | 8.2329 |
+
+Pixels com coverage alterado contam diferencas absolutas maiores que 1e-6. Pixels RGB alterados contam qualquer diferenca em R, G ou B. RGB MAE e a media absoluta por canal na ROI completa, expressa em unidades inteiras de 8 bits (0-255), incluindo pixels sem alteracao.
+
+Isto confirma tres comportamentos diferentes no renderer atual:
+- **Canvas weave** modula o relevo e a cor depositada; por isso altera coverage e RGB.
+- **Wet pickup** mistura cor com a camada pre-stroke; altera RGB mas preserva coverage, conforme esperado.
+- **Paint depletion** reduz o filme visivel e o relevo durante a progressao da pincelada.
+
+A verificacao por faixa X, mantendo a mesma pressao variavel e geometria, mostrou a progressao da deplecao total:
+
+| Faixa X | Sem deplecao | Deplecao 1.00 |
+|---|---:|---:|
+| 64-160 | 0.053403 | 0.047374 |
+| 160-256 | 0.061518 | 0.027342 |
+| 256-352 | 0.072190 | 0.004403 |
+| 352-448 | 0.083702 | 0.000000 |
+
+A pressao cresce ao longo da trajetoria e tambem altera o raio; por isso os valores absolutos entre faixas nao descrevem apenas deplecao. A leitura correta e a comparacao pareada entre as duas colunas em cada faixa: com geometria e pressao iguais, o efeito de depletion reduz progressivamente o deposito ate zero no ultimo trecho.
+
+#### Limites e consequencias para arquitetura
+
+- A matriz comprova que as entradas variaveis, textura, wet pickup e deplecao exercitam caminhos reais do renderer. Ainda assim, o sinal medido e StrokeInkLedger.coverage, uma grandeza normalizada e transitoria, nao altura fisica em um Heightfield persistente.
+- O wet pickup depende de uma camada-base imutavel e so afeta cor neste renderer. Um futuro Heightfield persistente precisara definir explicitamente se e como a mistura de pigmento e a redistribuicao de volume se relacionam; o benchmark nao deve inventar essa relacao.
+- **Tilt e uma lacuna observada:** o preset flat-oil-impasto envia a informacao de tilt ate BrushEngine::build_dabs_for_sample, mas nao a converte em geometria porque pencil_params esta ausente. Nao ativar PencilParams artificialmente para fazer o teste passar; isso seria uma nova definicao de produto e exigiria benchmark separado.
+- A proxima matriz precisa incluir trajetorias com curvas mais apertadas, inversoes de curvatura, pressao nao monotona, variacao de tilt como requisito pendente, e repeticoes com diferentes cadencias de eventos. Tambem faltam referencia 16x/32x global, compositor, serializacao, snapshots e documentos esparsos em escala.
+
+**Conclusao provisoria:** a evidencia reforca 2x f16 como candidato de pesquisa para curvas e pressao variavel; nao aprova uma grade de producao. A referencia 4x permanece uma comparacao digital, a altura ainda nao tem unidades fisicas e o comportamento de tilt do preset precisa de uma decisao explicita antes de ser considerado funcional.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -429,7 +505,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark comparativo da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com amostragem 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. Os testes 4x/8x e 8x/16x sugeriram reducao progressiva do erro, mas ainda nao estabeleceram convergencia (16x nao foi comparado com 32x). Tudo isso ainda usa coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 e uma candidata para a proxima rodada, nao uma decisao aprovada.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. Os testes 4x/8x e 8x/16x sugeriram reducao progressiva do erro, mas ainda nao estabeleceram convergencia (16x nao foi comparado com 32x). O preset flat-oil-impasto tambem nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 
