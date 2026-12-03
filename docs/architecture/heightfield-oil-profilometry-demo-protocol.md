@@ -550,7 +550,109 @@ A concentracao dos maximos em praticamente a mesma coordenada nas escalas 32x e 
 - Os maximos de gradiente sao medidas do gradiente de coverage normalizado por pixel documental. Nao sao inclinacao, altura, micrometros ou volume de tinta.
 - Uma ROI, mesmo escolhida por um outlier observado, nao prova convergencia global nem valida um nivel espacial para o documento inteiro.
 
-**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura. Antes de comprar memoria com mais resolucao, a proxima etapa deve produzir perfis 1D/2D dos outliers, separar bordas reais do traco de descontinuidades introduzidas pelo rasterizador e verificar se o erro persiste em uma terceira geometria independente.
+**Conclusao provisoria:** as escalas maiores aproximam melhor o sinal de referencia nesta curva e nestas regioes, mas a sequencia continua sem demonstrar convergencia. A Secao 3.13 identifica uma descontinuidade estrutural no perfil de cerdas causada pela quantizacao de `radius / 3`; portanto, parte do residuo atribuido inicialmente a resolucao espacial nasce na propria funcao de rasterizacao. Nao se aprova 2x f16, 32x, 64x ou 128x como arquitetura. Antes de comprar memoria com mais resolucao, deve-se comparar alternativas de contagem de feixes em tracos completos, sob diferentes tamanhos e pressoes, e depois repetir os ensaios espaciais com o kernel candidato escolhido por evidencia.
+
+### 3.13 Causa da descontinuidade: quantizacao do numero de feixes de cerdas
+
+A inspeção dos perfis exportados na Secao 3.12 encontrou uma transicao abrupta de coverage junto ao maior outlier de gradiente. Esta rodada seguiu o caminho de calculo ate o kernel do renderer e identificou a origem: o numero de feixes e quantizado por pixel a partir do raio interpolado.
+
+#### Evidencia espacial e ciclo de vida do segmento
+
+Os arquivos de diagnostico foram gerados em `crates/aladyn-engine/target/heightfield-diagnostics/` e permanecem artefatos locais ignorados pelo Git:
+
+- `oil_compound_tile_1_2_coverage_map_16x.csv`: 65.536 celulas, com coverage 16x/32x/64x/128x, residuo, gradientes, mascara e distancia ao eixo do caminho.
+- `oil_compound_tile_1_2_profiles_128x.csv`: 2.048 amostras horizontais e 2.048 verticais, com perfis de coverage e gradiente atraves do outlier.
+- `oil_bristle_bundle_quantization_profile.csv`: perfil vertical de 128 fases com ledger real e candidatos de fase de cerdas.
+- `oil_bristle_bundle_threshold_matrix.csv`: comparacao isolada dos limiares de contagem de 3.5 a 13.5 feixes.
+
+O mapa confirma que a diferenca 64x/128x se concentra numa transicao muito estreita. No perfil vertical de 128x, coverage cai de **0.36068144** em y=274.058594 px para **0.16321546** em y=274.066406 px. A coordenada fica na vizinhanca do maior erro de gradiente identificado na tile (1,2).
+
+A auditoria da projecao Hermite comparou quatro iteracoes de Newton com uma busca densa de 8.192 parametros no segmento. A diferenca maxima de parametro foi **0.0000606** e nao houve erro adicional de distancia observavel. A projecao do ponto mais proximo, portanto, nao explica essa transicao no segmento investigado.
+
+O trace do ledger mostra que os pixels analisados permanecem em zero ate o segmento entre os eventos 36 e 37; o segmento 36->37 introduz a coverage final, e os eventos seguintes nao alteram esses valores. A diferenca nao e uma soma lenta de dezenas de segmentos anteriores.
+
+#### Causa no kernel
+
+No renderer `crates/aladyn-engine/src/brush/materials/swept_oil.rs`, o kernel deriva a contagem com:
+
+```rust
+num_bundles = clamp((radius / 3.0).round() as i32, 3, 14)
+```
+
+O valor inteiro e usado na coordenada transversal e na fase:
+
+```rust
+filament_coordinate = across_norm * bundle_count
+phase = across_norm * bundle_count * PI + phase_offset
+```
+
+Isso transforma uma mudanca continua de raio em uma mudanca discreta de fase. No pixel que atravessa o limiar:
+
+| Grandeza | Amostra inferior | Amostra superior |
+|---|---:|---:|
+| Raio | 16.49996779 px | 16.50003839 px |
+| Raio / 3 | 5.49998926 | 5.50001280 |
+| Feixes arredondados | 5 | 6 |
+| across_norm | -0.75048828 | -0.75000000 |
+| seno da fase das cerdas | +0.81164391 | -0.99973257 |
+| Relevo das cerdas | +0.14733216 | -0.17318346 |
+| Coverage final do ledger | 0.36068144 | 0.16321546 |
+
+O raio muda somente **0.00007060 px**, mas a contagem passa de cinco para seis e a fase desloca-se aproximadamente 2.54 radianos. A combinacao de fase e relevo das cerdas explica a queda abrupta. A mascara Round do preset nao introduz outra mascara procedural de ponta; a descontinuidade observada nasce no perfil das cerdas.
+
+A formula do kernel foi reproduzida no harness com as duas retencoes separadas: `groove_retention = 0.55 + 0.45 * viscosity` e `relief_retention = 0.80 + 0.20 * viscosity`. Contra os 128 valores de ledger preservados da renderizacao completa, a reproducao do metodo atual teve **MAE 0.000009808, RMSE 0.000069761 e MAX 0.000673624**. Esse erro pequeno fecha o caminho entre a equacao reproduzida e o sinal observado no ledger.
+
+#### Comparacao dos candidatos no perfil real de 128 fases
+
+O perfil real atravessa o limiar 5->6 feixes em oito das 128 fases; nas outras 120 fases a contagem atual ja e seis. O maior salto adjacente do metodo atual foi **0.197465980**.
+
+| Candidato de pesquisa | Maior salto adjacente | MAE contra o metodo atual | RMSE contra o metodo atual | Maior diferenca contra o metodo atual |
+|---|---:|---:|---:|---:|
+| Contagem inteira atual | 0.197465980 | 0 | 0 | 0 |
+| Contagem continua radius/3 | 0.002195477 | 0.112458134 | 0.113332454 | 0.129061460 |
+| Transicao cruzada entre feixes vizinhos | 0.001219332 | 0.089617290 | 0.090890615 | 0.103717208 |
+| Seis feixes constantes, derivados do tamanho nominal de 36 px | 0.002280980 | 0.012189147 | 0.048758865 | 0.197858498 |
+
+A contagem continua e a transicao cruzada suavizam a borda local, mas mudam o relevo ao longo de grande parte do perfil. O candidato de seis feixes constantes preserva os 120 pontos em que o metodo atual ja escolhe seis, mas altera os oito pontos inferiores; seu maior desvio ocorre na fase 7 (**-0.19785850**), justamente no lado de cinco feixes. Por isso tem MAE menor, mas MAX alto. Nenhum candidato pode ser escolhido apenas pelo menor salto: a distribuicao e identidade dos feixes, a fidelidade do volume normalizado e a aparencia visual precisam ser comparadas no traco completo.
+
+#### Matriz de limiares independentes
+
+Uma segunda prova isolou a formula da fase das cerdas em onze limiares, de 3.5 a 13.5 feixes. Foram usados sete valores de coordenada transversal normalizada e cinco fases de distancia, totalizando **385 comparacoes pareadas**. A geometria local variou com o raio; a contagem constante por stroke foi derivada do raio nominal `size_px / 2`, convertido em feixes de 3 px.
+
+| Estrategia | Media do salto absoluto | Maior salto observado |
+|---|---:|---:|
+| Arredondamento atual | 0.080649877 | 0.198142961 |
+| Contagem continua | 0.000000086 | 0.000000417 |
+| Transicao cruzada | 0.000000092 | 0.000000536 |
+| Contagem nominal constante por stroke | 0.000000202 | 0.000001013 |
+
+O pior limiar atual foi 5.5 feixes. A matriz demonstra que a quantizacao cria descontinuidades em toda a faixa de contagem, nao apenas no caso de raio 16.5 px. Como esta matriz e uma avaliacao isolada da equacao, os seus valores nao substituem a comparacao no renderer real.
+
+#### Compatibilidade da contagem fixa com a pressao real do stroke
+
+Para testar se uma contagem calculada uma vez pelo tamanho nominal seria um substituto neutro, o harness percorreu a curva composta com cinco tamanhos de pincel e extraiu os raios reais produzidos por `BrushEngine::build_dabs_for_sample`. A pressao continuou a mesma funcao nao monotona. A comparacao foi entre a contagem atual `round(dab.radius / 3)` em cada pose e a hipotese fixa `round(size_px / 6)`.
+
+| Tamanho nominal | Poses | Contagem atual ao longo do stroke | Trocas da contagem atual | Contagem fixa nominal | Poses com contagem diferente |
+|---|---:|---:|---:|---:|---:|
+| 12 px | 208 | 3..3 | 0 | 3 | 0/208 (0.0%) |
+| 24 px | 197 | 3..4 | 4 | 4 | 155/197 (78.7%) |
+| 36 px | 132 | 3..6 | 12 | 6 | 112/132 (84.8%) |
+| 48 px | 99 | 4..8 | 16 | 8 | 89/99 (89.9%) |
+| 72 px | 67 | 6..12 | 24 | 12 | 63/67 (94.0%) |
+
+A contagem nominal fixa remove a troca por pose e mantem o numero de feixes constante, mas nos pincéis de 24 a 72 px diverge da resposta atual em 78.7-94.0% das poses. Portanto, nao e uma substituicao neutra para o comportamento de pressao existente. Isso nao prova que a contagem fisica de cerdas deva variar: o valor atual representa uma aproximacao de feixes em contato e nao um inventario de fibras fisicas. A escolha do estado material correto exige especificar se o documento deve preservar fibras, feixes ativos em contato ou o perfil efetivo do deposito.
+
+O CSV `oil_stroke_bundle_count_audit.csv` registra cada pose, raio, pressao, contagem atual e divergencia em relacao ao candidato fixo. Essa prova usa dabs construidos pelo engine real; ela mede a entrada do rasterizador, nao um stroke completo renderizado sob os quatro kernels candidatos.
+
+#### Decisao e proxima prova
+
+- **Causa identificada:** o arredondamento de `radius / 3` e a multiplicacao dessa contagem inteira na fase das cerdas introduzem mudanca discreta no campo de coverage.
+- **Projecao Hermite descartada para o segmento analisado:** a busca densa e Newton concordaram dentro de 0.0000606 no parametro, sem erro de distancia observavel.
+- **Nenhum patch de producao foi aplicado.** As quatro estrategias ainda sao comparadores de pesquisa.
+- O proximo ensaio deve comparar tracos completos em multiplos tamanhos e pressoes, incluindo cruzamentos de limiares diferentes, e avaliar continuidade espacial/temporal, forma do relevo, preservacao do padrao de cerdas, custo e estado persistente.
+- A contagem fisica de cerdas e discreta; uma contagem continua nao deve ser adotada por conveniencia numerica sem justificar o significado material. Uma transicao cruzada pode ser numericamente suave, mas mistura dois padroes de filamentos. A contagem fixa por stroke preserva identidade, mas pode mudar o contato em baixas pressoes. As tres hipoteses requerem benchmark de traco completo e avaliacao visual controlada.
+
+**Conclusao provisoria:** o outlier de gradiente nao exige por si so aumentar a resolucao espacial. A evidencia localizou uma descontinuidade estrutural no kernel de cerdas. Antes de decidir resolucao, formato de armazenamento ou arquitetura Heightfield, devemos avaliar alternativas de contagem de feixes no ciclo de vida completo do stroke. Os resultados continuam sendo do `StrokeInkLedger.coverage` normalizado, nao altura fisica, volume em micrometros ou calibracao de tinta real.
 
 ## 4. Amostras, padroes e cadeia de rastreabilidade
 
@@ -723,7 +825,7 @@ Resolucao nominal, numero de casas decimais, repetibilidade isolada ou linearida
 
 **Status apos auditoria do engine: PARCIAL.** A escala XY documental esta quantificada: pitch de pixel de 21.1667 um a 1200 DPI e gate de amostragem do sensor de 10.5833 um em X/Y para cobrir todo o intervalo documental com oversampling 2x. Esse valor pode ser usado para screening de fornecedores, condicionado a confirmacao como requisito do produto.
 
-Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. A Secao 3.10 estressou uma curva composta com pressao nao monotona e cadencias 0.5x/1x/2x (262/132/67 poses): a cadencia esparsa perdeu 0.00087 do pico teorico de pressao e mudou mais coverage que a nominal; no mesmo cenario, 2x f16 reduziu o value RMSE em 50.43% frente a 1x f32 e ficou praticamente empatado com 2x f32. A Secao 3.11 refinou a cadencia ate 0.125x: o coverage MAE entre eventos sucessivos caiu de 0.0000737 para 0.0000179 e 0.0000065, mas o erro maximo local subiu no ultimo refinamento para 0.0848707. A Secao 3.12 repetiu a comparacao 8x/16x/32x em duas tiles selecionadas por criterios diferentes (maior soma de coverage e maior soma de gradiente nativo fora da primeira); em ambas, 16x reduziu Value RMSE em aproximadamente 29-32% e Gradient RMSE em 20-21% frente a 8x, sob mascara fixa da referencia 32x. A mesma secao testou uma janela local 16x16 em 16x/32x/64x/128x. Contra a referencia direta 128x, 64x ainda apresentou Value RMSE 0.00139180, Gradient RMSE 0.14753587 e Gradient MAX 13.69564629; o nivel 128x consumiu 90.91 s e 16 MiB de payload somente nessa ROI. Portanto, 64x nao foi demonstrado como estabilizado, e 128x nao pode ser tratado como verdade continua. Os testes 4x/8x e 8x/16x da linha reta tambem nao estabeleceram convergencia. O preset flat-oil-impasto nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. Portanto, 2x f16 continua candidata de pesquisa, nao uma decisao aprovada.
+Continuam bloqueados: delta_z_min_um, altura maxima fisica, U95 vertical admissivel, tempo maximo para o primeiro perfil/mapa, ROI/field of view para o envelope completo, envelope de inclinacao, tamanho maximo de lacuna e menor feicao fisica da tinta. O estudo do perfil realmente rasterizado confirmou que 12 px / pressao 0.30 tem quatro linhas nativas ativas na janela central e cerca de 1.71 amostras por ciclo; os outros cinco cenarios medidos ficaram entre 3.42 e 5.13. O benchmark da Secao 3.8 mostrou, em seis cenarios, reducao do RMSE de coverage e do erro de gradiente com 2x frente a 1x; 2x f16 e 2x f32 ficaram praticamente empatados. A Secao 3.9 repetiu essa tendencia em cinco cenas curvas com pressao variavel, incluindo canvas-weave, wet pickup e deplecao. A Secao 3.10 estressou uma curva composta com pressao nao monotona e cadencias 0.5x/1x/2x (262/132/67 poses): a cadencia esparsa perdeu 0.00087 do pico teorico de pressao e mudou mais coverage que a nominal; no mesmo cenario, 2x f16 reduziu o value RMSE em 50.43% frente a 1x f32 e ficou praticamente empatado com 2x f32. A Secao 3.11 refinou a cadencia ate 0.125x: o coverage MAE entre eventos sucessivos caiu de 0.0000737 para 0.0000179 e 0.0000065, mas o erro maximo local subiu no ultimo refinamento para 0.0848707. A Secao 3.12 repetiu a comparacao 8x/16x/32x em duas tiles selecionadas por criterios diferentes (maior soma de coverage e maior soma de gradiente nativo fora da primeira); em ambas, 16x reduziu Value RMSE em aproximadamente 29-32% e Gradient RMSE em 20-21% frente a 8x, sob mascara fixa da referencia 32x. A mesma secao testou uma janela local 16x16 em 16x/32x/64x/128x. Contra a referencia direta 128x, 64x ainda apresentou Value RMSE 0.00139180, Gradient RMSE 0.14753587 e Gradient MAX 13.69564629; o nivel 128x consumiu 90.91 s e 16 MiB de payload somente nessa ROI. Portanto, 64x nao foi demonstrado como estabilizado, e 128x nao pode ser tratado como verdade continua. Os testes 4x/8x e 8x/16x da linha reta tambem nao estabeleceram convergencia. O preset flat-oil-impasto nao mapeia tilt para geometria. Todos esses ensaios usam coverage normalizado do renderer, nao altura fisica. A Secao 3.13 localizou uma descontinuidade do kernel no arredondamento do numero de feixes de cerdas: no limiar radius=16.5 px, uma variacao de 0.00007060 px muda a contagem 5->6 e produz salto local de coverage 0.19747. Uma matriz de 385 pares confirmou saltos em todos os limiares de 3.5 a 13.5 feixes. Contagem continua, cruzada e fixa por stroke sao apenas candidatos matematicos; o traco completo e a avaliacao visual ainda estao pendentes. A auditoria dos dabs reais em cinco tamanhos de pincel mostrou que a contagem nominal fixa diverge da contagem atual em 78.7-94.0% das poses para tamanhos de 24-72 px, portanto nao e uma substituicao neutra da resposta de pressao. Portanto, 2x f16 e qualquer regra de contagem de feixes continuam candidatas de pesquisa, nao decisoes aprovadas.
 
 Pode-se executar uma demonstracao exploratoria para medir esses envelopes. Nao se pode declarar o instrumento adequado ao produto, selecionar compra ou congelar a arquitetura enquanto os requisitos verticais, temporais e de cobertura nao forem aprovados e as limitacoes de raster forem tratadas.
 

@@ -8,11 +8,14 @@ use aladyn_engine::brush::materials::{
 };
 use aladyn_engine::brush::{BrushEngine, BrushPresetEngine};
 use aladyn_engine::canvas::{SparseTileGrid, TILE_SIZE};
-use aladyn_engine::utils::{ColorRGBA, PixelFormat, PointerSample, SymmetryMode};
+use aladyn_engine::utils::{ColorRGBA, DabInstance, PixelFormat, PointerSample, SymmetryMode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
+use std::fs::{self, File};
 use std::hint::black_box;
+use std::io::{BufWriter, Write};
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -815,9 +818,14 @@ fn run() {
     validate_f16();
     let presets = BrushPresetEngine::new();
 
+    if std::env::args().any(|argument| argument == "--projection-audit-only") {
+        run_hermite_projection_audit(&presets);
+        return;
+    }
     if std::env::args().any(|argument| argument == "--high-curvature-only") {
         println!("High-curvature cadence and reference-only matrix");
         run_stress_curve_cadence_and_resolution(&presets);
+        run_hermite_projection_audit(&presets);
         println!(
             "Completed high-curvature-only matrix; no physical units or calibration are implied."
         );
@@ -1403,29 +1411,32 @@ fn run_curved_variable_input_matrix(presets: &BrushPresetEngine) {
 #[derive(Clone, Copy)]
 enum StressCurve {
     TightCompoundInflections,
+    FigureEightCrossing,
 }
 
-fn stress_path_point(t: f64, shift_x: f64, shift_y: f64) -> (f64, f64) {
+fn stress_path_point(t: f64, shift_x: f64, shift_y: f64, curve: StressCurve) -> (f64, f64) {
     let tau = std::f64::consts::TAU;
-    (
-        PATH_START_X + (PATH_END_X - PATH_START_X) * t + 12.0 * (tau * 2.0 * t).sin() + shift_x,
-        PATH_CENTER_Y + 54.0 * (tau * 1.25 * t).sin() + 18.0 * (tau * 3.0 * t).sin() + shift_y,
-    )
+    match curve {
+        StressCurve::TightCompoundInflections => (
+            PATH_START_X + (PATH_END_X - PATH_START_X) * t + 12.0 * (tau * 2.0 * t).sin() + shift_x,
+            PATH_CENTER_Y + 54.0 * (tau * 1.25 * t).sin() + 18.0 * (tau * 3.0 * t).sin() + shift_y,
+        ),
+        StressCurve::FigureEightCrossing => (
+            256.0 + 132.0 * (tau * t).sin() + shift_x,
+            256.0 + 105.0 * (tau * 2.0 * t).sin() + shift_y,
+        ),
+    }
 }
 
 fn stress_path_table(curve: StressCurve) -> Vec<(f64, f64)> {
     const STEPS: usize = 16384;
     let mut table = Vec::with_capacity(STEPS + 1);
-    let mut previous = match curve {
-        StressCurve::TightCompoundInflections => stress_path_point(0.0, 0.0, 0.0),
-    };
+    let mut previous = stress_path_point(0.0, 0.0, 0.0, curve);
     let mut distance = 0.0;
     table.push((0.0, 0.0));
     for index in 1..=STEPS {
         let t = index as f64 / STEPS as f64;
-        let current = match curve {
-            StressCurve::TightCompoundInflections => stress_path_point(t, 0.0, 0.0),
-        };
+        let current = stress_path_point(t, 0.0, 0.0, curve);
         distance += (current.0 - previous.0).hypot(current.1 - previous.1);
         table.push((t, distance));
         previous = current;
@@ -1435,16 +1446,8 @@ fn stress_path_table(curve: StressCurve) -> Vec<(f64, f64)> {
 
 fn stress_path_tangent(t: f64, curve: StressCurve) -> f64 {
     let epsilon = 1e-5;
-    let before = match curve {
-        StressCurve::TightCompoundInflections => {
-            stress_path_point((t - epsilon).max(0.0), 0.0, 0.0)
-        }
-    };
-    let after = match curve {
-        StressCurve::TightCompoundInflections => {
-            stress_path_point((t + epsilon).min(1.0), 0.0, 0.0)
-        }
-    };
+    let before = stress_path_point((t - epsilon).max(0.0), 0.0, 0.0, curve);
+    let after = stress_path_point((t + epsilon).min(1.0), 0.0, 0.0, curve);
     (after.1 - before.1).atan2(after.0 - before.0)
 }
 
@@ -1519,7 +1522,7 @@ fn render_stress_phase(
             (pose_index as f64 * event_spacing).min(path_length)
         };
         let t = curved_parameter_at_distance(&table, distance);
-        let (x, y) = stress_path_point(t, shift_x, shift_y);
+        let (x, y) = stress_path_point(t, shift_x, shift_y, curve);
         let pressure = stress_pressure(t);
         let sample = PointerSample {
             x,
@@ -1785,6 +1788,59 @@ fn run_stress_curve_cadence_and_resolution(presets: &BrushPresetEngine) {
     } else {
         println!("  no secondary gradient tile available outside the coverage-selected tile");
     }
+
+    run_independent_geometry_matrix(presets);
+}
+
+fn run_independent_geometry_matrix(presets: &BrushPresetEngine) {
+    let curve = StressCurve::FigureEightCrossing;
+    let base_grid = make_prepainted_base();
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("figure-eight path distance").1;
+    let max_curvature = stress_curve_max_curvature(&table, curve);
+    println!(
+        "\nINDEPENDENT GEOMETRY: figure-eight self-crossing path_length={path_length:.2}px max_abs_curvature={max_curvature:.5} px^-1"
+    );
+
+    let nominal = render_stress_phase(1, 0, 0, 1.0, curve, &base_grid, presets);
+    let half = render_stress_phase(1, 0, 0, 0.5, curve, &base_grid, presets);
+    let quarter = render_stress_phase(1, 0, 0, 0.25, curve, &base_grid, presets);
+    let (half_changed, half_mae, half_max) = coverage_difference(&nominal, &half);
+    let (quarter_changed, quarter_mae, quarter_max) = coverage_difference(&half, &quarter);
+    println!(
+        "  input: nominal_poses={} half_poses={} quarter_poses={} pressure={:.4}..{:.4}",
+        nominal.pose_count,
+        half.pose_count,
+        quarter.pose_count,
+        nominal.min_pressure,
+        nominal.max_pressure
+    );
+    println!(
+        "  cadence deltas: 1.0x vs 0.5x changed_pixels={half_changed} MAE={half_mae:.7} MAX={half_max:.7}; 0.5x vs 0.25x changed_pixels={quarter_changed} MAE={quarter_mae:.7} MAX={quarter_max:.7}"
+    );
+    assert!(half.pose_count > nominal.pose_count);
+    assert!(quarter.pose_count > half.pose_count);
+    assert!((nominal.path_length - path_length).abs() < 1e-6);
+    assert!((half.path_length - path_length).abs() < 1e-6);
+    assert!((quarter.path_length - path_length).abs() < 1e-6);
+
+    let Some((tile_tx, tile_ty, gradient_sum, max_gradient, active_pixels)) =
+        select_secondary_gradient_tile(&nominal.ledger, -1, -1)
+    else {
+        panic!("figure-eight path must allocate a tile with active gradients");
+    };
+    println!(
+        "  critical tile by native gradient: ({tile_tx},{tile_ty}) sum={gradient_sum:.6} max={max_gradient:.6} active_pixels={active_pixels}"
+    );
+    let _ = report_stress_tile_convergence(
+        curve,
+        &base_grid,
+        presets,
+        tile_tx,
+        tile_ty,
+        gradient_sum,
+        active_pixels,
+    );
 }
 
 fn select_critical_stress_tile(ledger: &StrokeInkLedger) -> (i32, i32, f64, usize) {
@@ -2486,4 +2542,1377 @@ fn run_local_hotspot_128_reference(
             "local 128x hotspot errors must be finite"
         );
     }
+
+    export_stress_roi_diagnostics(
+        "compound",
+        curve,
+        tile_tx,
+        tile_ty,
+        hotspot_x,
+        hotspot_y,
+        roi_x0,
+        roi_y0,
+        ROI_WIDTH,
+        ROI_HEIGHT,
+        &sixteen,
+        &thirty_two,
+        &sixty_four,
+        &one_twenty_eight,
+    )
+    .expect("write reproducible oil hotspot diagnostic profiles and map");
+}
+
+fn nearest_stress_path_sample(
+    table: &[(f64, f64)],
+    curve: StressCurve,
+    x: f64,
+    y: f64,
+) -> (f64, f64) {
+    let mut nearest = (f64::INFINITY, 0.0f64);
+    for (t, _) in table.iter().step_by(32) {
+        let (path_x, path_y) = stress_path_point(*t, 0.0, 0.0, curve);
+        let distance = (path_x - x).hypot(path_y - y);
+        if distance < nearest.0 {
+            nearest = (distance, *t);
+        }
+    }
+    nearest
+}
+
+fn map_gradient(values: &[f32], side: usize, x: usize, y: usize) -> f64 {
+    if x == 0 || y == 0 || x + 1 >= side || y + 1 >= side {
+        return 0.0;
+    }
+    let index = y * side + x;
+    let dx = (values[index + 1] - values[index - 1]) * 8.0;
+    let dy = (values[index + side] - values[index - side]) * 8.0;
+    (dx as f64).hypot(dy as f64)
+}
+
+fn export_stress_roi_diagnostics(
+    label: &str,
+    curve: StressCurve,
+    tile_tx: i32,
+    tile_ty: i32,
+    hotspot_x: f64,
+    hotspot_y: f64,
+    roi_x0: usize,
+    roi_y0: usize,
+    width_px: usize,
+    height_px: usize,
+    sixteen: &StressRoiCandidate<f32>,
+    thirty_two: &StressRoiCandidate<f32>,
+    sixty_four: &StressRoiCandidate<f32>,
+    reference: &StressRoiCandidate<f32>,
+) -> std::io::Result<()> {
+    const MAP_SCALE: usize = 16;
+    const REFERENCE_SCALE: usize = 128;
+    const BLOCK: usize = REFERENCE_SCALE / MAP_SCALE;
+
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+
+    let map_width = width_px * MAP_SCALE;
+    let map_height = height_px * MAP_SCALE;
+    let reference_width = width_px * REFERENCE_SCALE;
+    let reference_height = height_px * REFERENCE_SCALE;
+    let mut map_128 = vec![0.0f32; map_width * map_height];
+    let mut map_16 = vec![0.0f32; map_width * map_height];
+    let mut map_32 = vec![0.0f32; map_width * map_height];
+    let mut map_64 = vec![0.0f32; map_width * map_height];
+
+    for map_y in 0..map_height {
+        for map_x in 0..map_width {
+            let mut sum_128 = 0.0f64;
+            let mut sum_16 = 0.0f64;
+            let mut sum_32 = 0.0f64;
+            let mut sum_64 = 0.0f64;
+            for block_y in 0..BLOCK {
+                for block_x in 0..BLOCK {
+                    let source_x = map_x * BLOCK + block_x;
+                    let source_y = map_y * BLOCK + block_y;
+                    let source_index = source_y * reference_width + source_x;
+                    sum_128 += reference.values[source_index] as f64;
+                    sum_16 +=
+                        interpolate_stress_roi(sixteen, REFERENCE_SCALE, source_x, source_y) as f64;
+                    sum_32 +=
+                        interpolate_stress_roi(thirty_two, REFERENCE_SCALE, source_x, source_y)
+                            as f64;
+                    sum_64 +=
+                        interpolate_stress_roi(sixty_four, REFERENCE_SCALE, source_x, source_y)
+                            as f64;
+                }
+            }
+            let divisor = (BLOCK * BLOCK) as f64;
+            let index = map_y * map_width + map_x;
+            map_128[index] = (sum_128 / divisor) as f32;
+            map_16[index] = (sum_16 / divisor) as f32;
+            map_32[index] = (sum_32 / divisor) as f32;
+            map_64[index] = (sum_64 / divisor) as f32;
+        }
+    }
+
+    let map_path = output_dir.join(format!(
+        "oil_{label}_tile_{tile_tx}_{tile_ty}_coverage_map_16x.csv"
+    ));
+    let mut map_writer = BufWriter::new(File::create(&map_path)?);
+    writeln!(
+        map_writer,
+        "doc_x,doc_y,coverage_128,coverage_16,coverage_32,coverage_64,residual_64,gradient_128,gradient_64,gradient_error,reference_mask,path_distance_px,nearest_t,pressure"
+    )?;
+    let table = stress_path_table(curve);
+    for map_y in 0..map_height {
+        for map_x in 0..map_width {
+            let index = map_y * map_width + map_x;
+            let doc_x = roi_x0 as f64 + (map_x as f64 + 0.5) / MAP_SCALE as f64;
+            let doc_y = roi_y0 as f64 + (map_y as f64 + 0.5) / MAP_SCALE as f64;
+            let gradient_128 = map_gradient(&map_128, map_width, map_x, map_y);
+            let gradient_64 = map_gradient(&map_64, map_width, map_x, map_y);
+            let (path_distance, nearest_t) =
+                nearest_stress_path_sample(&table, curve, doc_x, doc_y);
+            writeln!(
+                map_writer,
+                "{doc_x:.6},{doc_y:.6},{:.8},{:.8},{:.8},{:.8},{:.8},{gradient_128:.8},{gradient_64:.8},{:.8},{},{path_distance:.6},{nearest_t:.8},{:.8}",
+                map_128[index],
+                map_16[index],
+                map_32[index],
+                map_64[index],
+                map_64[index] - map_128[index],
+                (gradient_64 - gradient_128).abs(),
+                u8::from(map_128[index] > 0.002),
+                stress_pressure(nearest_t)
+            )?;
+        }
+    }
+    map_writer.flush()?;
+
+    let hotspot_ix = ((hotspot_x - roi_x0 as f64) * REFERENCE_SCALE as f64)
+        .round()
+        .clamp(0.0, (reference_width - 1) as f64) as usize;
+    let hotspot_iy = ((hotspot_y - roi_y0 as f64) * REFERENCE_SCALE as f64)
+        .round()
+        .clamp(0.0, (reference_height - 1) as f64) as usize;
+
+    let profiles_path = output_dir.join(format!(
+        "oil_{label}_tile_{tile_tx}_{tile_ty}_profiles_128x.csv"
+    ));
+    let mut profiles_writer = BufWriter::new(File::create(&profiles_path)?);
+    writeln!(
+        profiles_writer,
+        "direction,sample_index,doc_x,doc_y,coverage_128,coverage_16,coverage_32,coverage_64,residual_64,gradient_128,gradient_64,gradient_error,reference_mask"
+    )?;
+
+    for (direction, fixed_index) in [("horizontal", hotspot_iy), ("vertical", hotspot_ix)] {
+        let length = if direction == "horizontal" {
+            reference_width
+        } else {
+            reference_height
+        };
+        for sample_index in 0..length {
+            let (sample_x, sample_y) = if direction == "horizontal" {
+                (sample_index, fixed_index)
+            } else {
+                (fixed_index, sample_index)
+            };
+            let reference_index = sample_y * reference_width + sample_x;
+            let value_128 = reference.values[reference_index];
+            let value_16 = interpolate_stress_roi(sixteen, REFERENCE_SCALE, sample_x, sample_y);
+            let value_32 = interpolate_stress_roi(thirty_two, REFERENCE_SCALE, sample_x, sample_y);
+            let value_64 = interpolate_stress_roi(sixty_four, REFERENCE_SCALE, sample_x, sample_y);
+            let (gradient_128, gradient_64) = if sample_index > 0 && sample_index + 1 < length {
+                let (before_x, before_y, after_x, after_y) = if direction == "horizontal" {
+                    (sample_x - 1, sample_y, sample_x + 1, sample_y)
+                } else {
+                    (sample_x, sample_y - 1, sample_x, sample_y + 1)
+                };
+                let before_index = before_y * reference_width + before_x;
+                let after_index = after_y * reference_width + after_x;
+                let gradient_ref = (reference.values[after_index] - reference.values[before_index])
+                    * (REFERENCE_SCALE as f32 * 0.5);
+                let gradient_candidate =
+                    (interpolate_stress_roi(sixty_four, REFERENCE_SCALE, after_x, after_y)
+                        - interpolate_stress_roi(sixty_four, REFERENCE_SCALE, before_x, before_y))
+                        * (REFERENCE_SCALE as f32 * 0.5);
+                (gradient_ref as f64, gradient_candidate as f64)
+            } else {
+                (0.0, 0.0)
+            };
+            let doc_x = roi_x0 as f64 + (sample_x as f64 + 0.5) / REFERENCE_SCALE as f64;
+            let doc_y = roi_y0 as f64 + (sample_y as f64 + 0.5) / REFERENCE_SCALE as f64;
+            writeln!(
+                profiles_writer,
+                "{direction},{sample_index},{doc_x:.6},{doc_y:.6},{value_128:.8},{value_16:.8},{value_32:.8},{value_64:.8},{:.8},{gradient_128:.8},{gradient_64:.8},{:.8},{}",
+                value_64 - value_128,
+                (gradient_64 - gradient_128).abs(),
+                u8::from(value_128 > 0.002)
+            )?;
+        }
+    }
+    profiles_writer.flush()?;
+
+    println!(
+        "  diagnostics exported: {} (map {}x{} at 16 samples/document-px; profiles through hotspot {:.3},{:.3})",
+        output_dir.display(),
+        map_width,
+        map_height,
+        hotspot_x,
+        hotspot_y
+    );
+    println!(
+        "  map CSV: {}; profile CSV: {}",
+        map_path.file_name().unwrap().to_string_lossy(),
+        profiles_path.file_name().unwrap().to_string_lossy()
+    );
+    Ok(())
+}
+
+fn research_hermite_position(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    m0: (f64, f64),
+    m1: (f64, f64),
+    t: f64,
+) -> (f64, f64) {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    (
+        h00 * p0.0 + h10 * m0.0 + h01 * p1.0 + h11 * m1.0,
+        h00 * p0.1 + h10 * m0.1 + h01 * p1.1 + h11 * m1.1,
+    )
+}
+
+fn research_hermite_derivatives(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    m0: (f64, f64),
+    m1: (f64, f64),
+    t: f64,
+) -> ((f64, f64), (f64, f64)) {
+    let t2 = t * t;
+    let first = (
+        (6.0 * t2 - 6.0 * t) * p0.0
+            + (3.0 * t2 - 4.0 * t + 1.0) * m0.0
+            + (-6.0 * t2 + 6.0 * t) * p1.0
+            + (3.0 * t2 - 2.0 * t) * m1.0,
+        (6.0 * t2 - 6.0 * t) * p0.1
+            + (3.0 * t2 - 4.0 * t + 1.0) * m0.1
+            + (-6.0 * t2 + 6.0 * t) * p1.1
+            + (3.0 * t2 - 2.0 * t) * m1.1,
+    );
+    let second = (
+        (12.0 * t - 6.0) * p0.0
+            + (6.0 * t - 4.0) * m0.0
+            + (-12.0 * t + 6.0) * p1.0
+            + (6.0 * t - 2.0) * m1.0,
+        (12.0 * t - 6.0) * p0.1
+            + (6.0 * t - 4.0) * m0.1
+            + (-12.0 * t + 6.0) * p1.1
+            + (6.0 * t - 2.0) * m1.1,
+    );
+    (first, second)
+}
+
+fn research_hermite_newton(
+    point: (f64, f64),
+    p0: (f64, f64),
+    p1: (f64, f64),
+    m0: (f64, f64),
+    m1: (f64, f64),
+    initial_t: f64,
+    iterations: usize,
+) -> f64 {
+    let mut t = initial_t.clamp(0.0, 1.0);
+    for _ in 0..iterations {
+        let position = research_hermite_position(p0, p1, m0, m1, t);
+        let (first, second) = research_hermite_derivatives(p0, p1, m0, m1, t);
+        let dx = position.0 - point.0;
+        let dy = position.1 - point.1;
+        let numerator = dx * first.0 + dy * first.1;
+        let denominator = first.0 * first.0 + first.1 * first.1 + dx * second.0 + dy * second.1;
+        if denominator.abs() <= 1e-9 {
+            break;
+        }
+        let next = (t - numerator / denominator).clamp(0.0, 1.0);
+        if (next - t).abs() < 1e-6 {
+            t = next;
+            break;
+        }
+        t = next;
+    }
+    t
+}
+
+fn research_hermite_dense_minimum(
+    point: (f64, f64),
+    p0: (f64, f64),
+    p1: (f64, f64),
+    m0: (f64, f64),
+    m1: (f64, f64),
+) -> (f64, f64) {
+    const STEPS: usize = 8192;
+    let mut best = (f64::INFINITY, 0.0f64);
+    for index in 0..=STEPS {
+        let t = index as f64 / STEPS as f64;
+        let position = research_hermite_position(p0, p1, m0, m1, t);
+        let distance_sq = (position.0 - point.0).powi(2) + (position.1 - point.1).powi(2);
+        if distance_sq < best.0 {
+            best = (distance_sq, t);
+        }
+    }
+    (best.1, best.0.sqrt())
+}
+
+fn stress_distance_at_parameter(table: &[(f64, f64)], t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let upper = table
+        .partition_point(|entry| entry.0 < t)
+        .min(table.len() - 1);
+    if upper == 0 {
+        return table[0].1;
+    }
+    let lower = upper - 1;
+    let (t0, d0) = table[lower];
+    let (t1, d1) = table[upper];
+    if t1 <= t0 {
+        d0
+    } else {
+        d0 + (d1 - d0) * ((t - t0) / (t1 - t0))
+    }
+}
+
+fn run_hermite_projection_audit(presets: &BrushPresetEngine) {
+    let curve = StressCurve::TightCompoundInflections;
+    let base_grid = make_prepainted_base();
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("projection audit path length").1;
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = 36.0;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = "none".to_string();
+    preset.texture_strength = 0.0;
+    preset.wet_mix = 0.0;
+    let oil = preset.oil_params.as_mut().expect("oil preset parameters");
+    oil.paint_depletion = 0.0;
+    oil.viscosity = 0.75;
+
+    let minimum_pressure = 0.28;
+    let minimum_size = preset.size_px * (0.30 + 0.70 * minimum_pressure);
+    let event_spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+    let nearest_t = 0.30078125;
+    let nearest_distance = stress_distance_at_parameter(&table, nearest_t);
+    let segment_index = ((nearest_distance / event_spacing).floor() as usize).min(intervals - 1);
+    let from_distance = segment_index as f64 * event_spacing;
+    let to_distance = ((segment_index + 1) as f64 * event_spacing).min(path_length);
+
+    let dab_at_distance = |distance: f64| {
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, 0.0, 0.0, curve);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure: stress_pressure(t),
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(dabs.len(), 1);
+        dabs.into_iter().next().expect("one stress dab")
+    };
+
+    let from = dab_at_distance(from_distance);
+    let to = dab_at_distance(to_distance);
+    let shifted_dab_at_distance = |distance: f64, shift_x: f64, shift_y: f64| {
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, shift_x, shift_y, curve);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure: stress_pressure(t),
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(dabs.len(), 1);
+        dabs.into_iter().next().expect("one shifted dab")
+    };
+    let p0 = (from.x, from.y);
+    let p1 = (to.x, to.y);
+    let segment_x = p1.0 - p0.0;
+    let segment_y = p1.1 - p0.1;
+    let segment_length = segment_x.hypot(segment_y);
+    let base_angle = preset.angle_deg.to_radians();
+    let angle0 = from.angle_rad - base_angle;
+    let angle1 = to.angle_rad - base_angle;
+    let m0 = (angle0.cos() * segment_length, angle0.sin() * segment_length);
+    let m1 = (angle1.cos() * segment_length, angle1.sin() * segment_length);
+
+    println!(
+        "\nHERMITE CLOSEST-PROJECTION AUDIT: compound segment={segment_index} event_distance={from_distance:.5}..{to_distance:.5}px; nearest_path_t={nearest_t:.8} distance={nearest_distance:.5}px"
+    );
+    println!(
+        "  endpoint chord=({:.4},{:.4})->({:.4},{:.4}); tangent_handles=({:.4},{:.4})/({:.4},{:.4})",
+        p0.0, p0.1, p1.0, p1.1, m0.0, m0.1, m1.0, m1.1
+    );
+
+    let mut max_t4_error = 0.0f64;
+    let mut max_t12_error = 0.0f64;
+    let mut max_position4_error = 0.0f64;
+    let mut max_position12_error = 0.0f64;
+    let mut max_step_t4 = 0.0f64;
+    let mut max_step_dense = 0.0f64;
+    let mut previous_t4: Option<f64> = None;
+    let mut previous_dense: Option<f64> = None;
+    let mut problematic_samples = 0usize;
+
+    for index in 1024..=1044 {
+        let y = 266.0 + (index as f64 + 0.5) / 128.0;
+        let point = (171.75390625, y);
+        let relative_x = point.0 - p0.0;
+        let relative_y = point.1 - p0.1;
+        let raw_t = ((relative_x * segment_x + relative_y * segment_y)
+            / (segment_length * segment_length))
+            .clamp(0.0, 1.0);
+        let t4 = research_hermite_newton(point, p0, p1, m0, m1, raw_t, 4);
+        let t12 = research_hermite_newton(point, p0, p1, m0, m1, raw_t, 12);
+        let (dense_t, dense_distance) = research_hermite_dense_minimum(point, p0, p1, m0, m1);
+        let pos4 = research_hermite_position(p0, p1, m0, m1, t4);
+        let pos12 = research_hermite_position(p0, p1, m0, m1, t12);
+        let pos4_error = (pos4.0 - point.0).hypot(pos4.1 - point.1);
+        let pos12_error = (pos12.0 - point.0).hypot(pos12.1 - point.1);
+        let t4_error = (t4 - dense_t).abs();
+        let t12_error = (t12 - dense_t).abs();
+        max_t4_error = max_t4_error.max(t4_error);
+        max_t12_error = max_t12_error.max(t12_error);
+        max_position4_error = max_position4_error.max(pos4_error - dense_distance);
+        max_position12_error = max_position12_error.max(pos12_error - dense_distance);
+        if let Some(previous) = previous_t4 {
+            max_step_t4 = max_step_t4.max((t4 - previous).abs());
+        }
+        if let Some(previous) = previous_dense {
+            max_step_dense = max_step_dense.max((dense_t - previous).abs());
+        }
+        previous_t4 = Some(t4);
+        previous_dense = Some(dense_t);
+        if t4_error > 0.002 || pos4_error - dense_distance > 0.01 {
+            problematic_samples += 1;
+        }
+        println!(
+            "  y={y:.6} raw_t={raw_t:.7} newton4_t={t4:.7} newton12_t={t12:.7} dense_t={dense_t:.7} delta_t4={t4_error:.7} closest_gap4={:.7} closest_gap12={:.7}",
+            pos4_error - dense_distance,
+            pos12_error - dense_distance
+        );
+    }
+
+    println!(
+        "  audit summary: problematic_samples={problematic_samples}/21 max_delta_t_4_vs_dense={max_t4_error:.7} max_delta_t_12_vs_dense={max_t12_error:.7} max_extra_distance_4={max_position4_error:.7}px max_extra_distance_12={max_position12_error:.7}px max_adjacent_delta_t_4={max_step_t4:.7} dense={max_step_dense:.7}"
+    );
+    assert!(max_t4_error.is_finite() && max_t12_error.is_finite());
+    assert!(max_position4_error.is_finite() && max_position12_error.is_finite());
+
+    println!("  per-segment contribution trace at logical pixel (171,274), subpixel phases x=96 and y=7/8:");
+    for phase_y in [7usize, 8usize] {
+        let trace =
+            trace_stress_pixel_phase(curve, &base_grid, presets, 128, 96, phase_y, 171, 274);
+        let final_coverage = trace.last().expect("trace final sample").2;
+        println!("  phase_y={phase_y} final_coverage={final_coverage:.8}; segment contributions:");
+        for (pose_index, distance, coverage) in trace
+            .iter()
+            .filter(|(index, _, _)| (32..=42).contains(index))
+        {
+            println!("    pose={pose_index:3} distance={distance:.5} coverage={coverage:.8}");
+        }
+        let shift_x = 0.5 - (96.5 / 128.0);
+        let shift_y = 0.5 - (phase_y as f64 + 0.5) / 128.0;
+        let from_shifted = shifted_dab_at_distance(from_distance, shift_x, shift_y);
+        let to_shifted = shifted_dab_at_distance(to_distance, shift_x, shift_y);
+        let terms = research_swept_pixel_terms(
+            &from_shifted,
+            &to_shifted,
+            from_distance,
+            to_distance,
+            (171.5, 274.5),
+            preset.angle_deg,
+        );
+        println!(
+            "    evaluated segment 36->37: t={:.8} radius={:.8} ratio={:.8} bundles={} across_norm={:.8} cross_radius={:.8} norm_dist={:.8} falloff={:.8} base_dome={:.8} bristle_phase={:.8} bristle_sin={:.8} fixed5_sin={:.8} fixed6_sin={:.8} continuous_sin={:.8} bristle_relief={:.8} legacy_height={:.8} continuous_height={:.8} crossfade_height={:.8}",
+            terms.0, terms.10, terms.15, terms.11 as i32, terms.1, terms.2, terms.3, terms.4,
+            terms.5, terms.12, terms.6, terms.13, terms.14, terms.16, terms.7, terms.9,
+            terms.17, terms.18
+        );
+    }
+    run_bundle_quantization_profile(presets)
+        .expect("bundle quantization profile must compare candidate bristle transitions");
+    run_bundle_threshold_matrix()
+        .expect("bundle threshold matrix must compare all discrete bristle transitions");
+    run_bundle_count_stroke_input_audit(presets)
+        .expect("stroke input audit must compare bundle counts across brush sizes");
+}
+
+fn trace_stress_pixel_phase(
+    curve: StressCurve,
+    base_grid: &SparseTileGrid,
+    presets: &BrushPresetEngine,
+    scale: usize,
+    phase_x: usize,
+    phase_y: usize,
+    pixel_x: usize,
+    pixel_y: usize,
+) -> Vec<(usize, f64, f32)> {
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = 36.0;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = "none".to_string();
+    preset.texture_strength = 0.0;
+    preset.wet_mix = 0.0;
+    let oil = preset
+        .oil_params
+        .as_mut()
+        .expect("flat oil preset parameters");
+    oil.paint_depletion = 0.0;
+    oil.viscosity = 0.75;
+
+    let shift_x = 0.5 - (phase_x as f64 + 0.5) / scale as f64;
+    let shift_y = 0.5 - (phase_y as f64 + 0.5) / scale as f64;
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("trace path length").1;
+    let minimum_size = preset.size_px * (0.30 + 0.70 * 0.28);
+    let event_spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+    let tile_tx = pixel_x / TILE_SIZE;
+    let tile_ty = pixel_y / TILE_SIZE;
+    let pixel_index = (pixel_y % TILE_SIZE) * TILE_SIZE + (pixel_x % TILE_SIZE);
+
+    let mut grid = SparseTileGrid::new(PixelFormat::RGBA8);
+    let mut ledger = StrokeInkLedger::new();
+    let mut renderer = OilSweptStrokeRenderer::new();
+    let mut trace = Vec::with_capacity(intervals + 2);
+
+    for pose_index in 0..=intervals {
+        let distance = if pose_index == intervals {
+            path_length
+        } else {
+            (pose_index as f64 * event_spacing).min(path_length)
+        };
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, shift_x, shift_y, curve);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure: stress_pressure(t),
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(dabs.len(), 1, "trace expects one dab per pose");
+        let mut context = MaterialRenderContext {
+            grid: &mut grid,
+            canvas_width: CANVAS as f64,
+            canvas_height: CANVAS as f64,
+            alpha_lock: false,
+            selection: None,
+            ledger: Some(&mut ledger),
+            scratch_grid: None,
+            base_grid: Some(base_grid),
+            paper_color: None,
+            stroke_distance_px: distance,
+        };
+        if pose_index == 0 {
+            let _ = renderer.begin(&dabs[0], distance, &preset, &mut context);
+        } else {
+            let _ = renderer.extend(&dabs[0], distance, &preset, &mut context);
+        }
+        let coverage = ledger
+            .get_plane(tile_tx as i32, tile_ty as i32)
+            .map(|plane| plane.coverage[pixel_index])
+            .unwrap_or(0.0);
+        trace.push((pose_index, distance, coverage));
+    }
+
+    let mut finish_context = MaterialRenderContext {
+        grid: &mut grid,
+        canvas_width: CANVAS as f64,
+        canvas_height: CANVAS as f64,
+        alpha_lock: false,
+        selection: None,
+        ledger: Some(&mut ledger),
+        scratch_grid: None,
+        base_grid: Some(base_grid),
+        paper_color: None,
+        stroke_distance_px: path_length,
+    };
+    let _ = renderer.finish_last(&preset, &mut finish_context);
+    let final_coverage = ledger
+        .get_plane(tile_tx as i32, tile_ty as i32)
+        .map(|plane| plane.coverage[pixel_index])
+        .unwrap_or(0.0);
+    trace.push((intervals + 1, path_length, final_coverage));
+    trace
+}
+
+fn research_lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+fn research_stable_subpixel(value: f64) -> f64 {
+    (value * 4096.0).round() / 4096.0
+}
+
+fn research_clamp_i32(value: i32, minimum: i32, maximum: i32) -> i32 {
+    value.max(minimum).min(maximum)
+}
+
+fn research_swept_pixel_terms(
+    from: &DabInstance,
+    to: &DabInstance,
+    from_distance: f64,
+    to_distance: f64,
+    sample: (f64, f64),
+    preset_angle_deg: f64,
+) -> (
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+) {
+    let p0 = (from.x, from.y);
+    let p1 = (to.x, to.y);
+    let segment_x = p1.0 - p0.0;
+    let segment_y = p1.1 - p0.1;
+    let segment_length_sq = segment_x * segment_x + segment_y * segment_y;
+    let segment_length = segment_length_sq.sqrt();
+    let base_angle = preset_angle_deg.to_radians();
+    let angle0 = from.angle_rad - base_angle;
+    let angle1 = to.angle_rad - base_angle;
+    let m0 = (angle0.cos() * segment_length, angle0.sin() * segment_length);
+    let m1 = (angle1.cos() * segment_length, angle1.sin() * segment_length);
+    let relative_x = sample.0 - p0.0;
+    let relative_y = sample.1 - p0.1;
+    let raw_t = if segment_length_sq > 1e-9 {
+        ((relative_x * segment_x + relative_y * segment_y) / segment_length_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = research_hermite_newton(sample, p0, p1, m0, m1, raw_t, 4);
+    let center = research_hermite_position(p0, p1, m0, m1, t);
+    let (path_vector, _) = research_hermite_derivatives(p0, p1, m0, m1, t);
+    let path_length = path_vector.0.hypot(path_vector.1);
+    let path_cosine = research_stable_subpixel(path_vector.0 / path_length);
+    let path_sine = research_stable_subpixel(path_vector.1 / path_length);
+    let mut brush_axis_x =
+        research_stable_subpixel(research_lerp(from.angle_rad.cos(), to.angle_rad.cos(), t));
+    let mut brush_axis_y =
+        research_stable_subpixel(research_lerp(from.angle_rad.sin(), to.angle_rad.sin(), t));
+    let brush_axis_length = brush_axis_x.hypot(brush_axis_y);
+    brush_axis_x /= brush_axis_length;
+    brush_axis_y /= brush_axis_length;
+    let offset_cosine = path_cosine * brush_axis_x + path_sine * brush_axis_y;
+    let offset_sine = path_cosine * brush_axis_y - path_sine * brush_axis_x;
+    let radius = research_lerp(from.radius, to.radius, t).max(0.5);
+    let roundness = research_lerp(from.roundness, to.roundness, t).clamp(0.15, 1.0);
+    let cross_radius = (radius
+        * (offset_sine * offset_sine + roundness * roundness * offset_cosine * offset_cosine)
+            .sqrt())
+    .max(0.5);
+    let dx = sample.0 - center.0;
+    let dy = sample.1 - center.1;
+    let across_px = -dx * path_sine + dy * path_cosine;
+    let across_norm = research_stable_subpixel(across_px / cross_radius);
+    let norm_d2 = across_norm * across_norm;
+    let norm_dist = norm_d2.sqrt();
+    let falloff = if norm_dist <= 0.85 {
+        1.0
+    } else if norm_dist >= 1.0 {
+        0.0
+    } else {
+        let edge_t = (norm_dist - 0.85) / 0.15;
+        1.0 - edge_t * edge_t * (3.0 - 2.0 * edge_t)
+    };
+    let distance_px = research_lerp(from_distance, to_distance, t).max(0.0);
+    let bundle_ratio = (radius / 3.0).clamp(3.0, 14.0);
+    let bundle_count = research_clamp_i32(bundle_ratio.round() as i32, 3, 14);
+    let filament_distance = research_stable_subpixel(distance_px);
+    let viscosity = 0.75;
+    let grooves = 0.55;
+    let groove_retention = 0.55 + 0.45 * viscosity;
+    let bristle_components = |count: f64| {
+        let filament_coordinate = across_norm.clamp(-1.0, 1.0) * count;
+        let long_wave = (filament_distance * 0.115 + filament_coordinate * 2.365).sin();
+        let fine_wave = (filament_distance * 0.043 + filament_coordinate * 1.0585 + 0.7).sin();
+        let cross_wave = (filament_distance * 0.019 + filament_coordinate * 3.9565).sin();
+        let phase_offset =
+            long_wave * (0.12 + (1.0 - viscosity) * 0.12) + fine_wave * 0.045 + cross_wave * 0.025;
+        let phase = across_norm * count * std::f64::consts::PI + phase_offset;
+        let gain: f64 = (0.88 + long_wave * 0.045 + fine_wave * 0.025).clamp(0.78, 0.98);
+        let relief = phase.sin() * grooves * groove_retention * gain * 0.40;
+        (phase, phase.sin(), gain, relief)
+    };
+    let (bristle_phase, natural_sin, _filament_gain, bristle_relief) =
+        bristle_components(bundle_count as f64);
+    let (_, fixed_5_sin, _, fixed_5_relief) = bristle_components(5.0);
+    let (_, fixed_6_sin, _, fixed_6_relief) = bristle_components(6.0);
+    let (_, continuous_sin, _, continuous_relief) = bristle_components(bundle_ratio);
+    let lower_bundle = bundle_ratio.floor().clamp(3.0, 13.0);
+    let upper_bundle = (lower_bundle + 1.0).min(14.0);
+    let blend = (bundle_ratio - lower_bundle).clamp(0.0, 1.0);
+    let (_, _, _, lower_relief) = bristle_components(lower_bundle);
+    let (_, _, _, upper_relief) = bristle_components(upper_bundle);
+    let crossfade_relief = research_lerp(lower_relief, upper_relief, blend);
+    let base_dome = 1.0 - norm_d2;
+    let height_from_relief = |relief: f64| {
+        ((base_dome + relief).max(0.0) * 0.65 * falloff * (0.80 + 0.20 * viscosity)) as f32 as f64
+    };
+    let raw_height =
+        (base_dome + bristle_relief).max(0.0) * 0.65 * falloff * (0.80 + 0.20 * viscosity);
+    let height = raw_height as f32 as f64;
+    let continuous_height = height_from_relief(continuous_relief);
+    let crossfade_height = height_from_relief(crossfade_relief);
+    let fixed_5_height = height_from_relief(fixed_5_relief);
+    let fixed_6_height = height_from_relief(fixed_6_relief);
+    (
+        t,
+        across_norm,
+        cross_radius,
+        norm_dist,
+        falloff,
+        base_dome,
+        natural_sin,
+        bristle_relief,
+        raw_height,
+        height,
+        radius,
+        bundle_count as f64,
+        bristle_phase,
+        fixed_5_sin,
+        fixed_6_sin,
+        bundle_ratio,
+        continuous_sin,
+        continuous_height,
+        crossfade_height,
+        fixed_5_height,
+        fixed_6_height,
+    )
+}
+
+fn run_bundle_quantization_profile(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    let curve = StressCurve::TightCompoundInflections;
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("bundle profile path length").1;
+    let mut preset = presets.get_preset("flat-oil-impasto");
+    preset.size_px = 36.0;
+    preset.spacing_ratio = 0.08;
+    preset.texture_id = "none".to_string();
+    preset.texture_strength = 0.0;
+    preset.wet_mix = 0.0;
+    let oil = preset
+        .oil_params
+        .as_mut()
+        .expect("oil bundle profile preset");
+    oil.paint_depletion = 0.0;
+    oil.viscosity = 0.75;
+
+    let minimum_size = preset.size_px * (0.30 + 0.70 * 0.28);
+    let event_spacing =
+        OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+    let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+    let hotspot_t = 0.30078125;
+    let hotspot_distance = stress_distance_at_parameter(&table, hotspot_t);
+    let segment_index = ((hotspot_distance / event_spacing).floor() as usize).min(intervals - 1);
+    let from_distance = segment_index as f64 * event_spacing;
+    let to_distance = ((segment_index + 1) as f64 * event_spacing).min(path_length);
+
+    let shifted_dab_at_distance = |distance: f64, shift_x: f64, shift_y: f64| {
+        let t = curved_parameter_at_distance(&table, distance);
+        let (x, y) = stress_path_point(t, shift_x, shift_y, curve);
+        let sample = PointerSample {
+            x,
+            y,
+            pressure: stress_pressure(t),
+            tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+            tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+            timestamp_ms: distance,
+        };
+        let dabs = BrushEngine::build_dabs_for_sample(
+            &sample,
+            stress_path_tangent(t, curve),
+            &preset,
+            ColorRGBA::new(212, 112, 42, 255),
+            CANVAS as f64,
+            CANVAS as f64,
+            SymmetryMode::None,
+            None,
+        );
+        assert_eq!(dabs.len(), 1);
+        dabs.into_iter().next().expect("single bundle profile dab")
+    };
+
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_bundle_quantization_profile.csv");
+    let full_stroke_reference_path =
+        output_dir.join("oil_bristle_bundle_quantization_profile_full_stroke.csv");
+    let full_stroke_reference = if full_stroke_reference_path.exists() {
+        let contents = fs::read_to_string(&full_stroke_reference_path)?;
+        let header = contents.lines().next().unwrap_or_default();
+        if !header.starts_with("phase_y,doc_x,doc_y,actual_ledger,") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "full-stroke profile reference header does not match the expected schema",
+            ));
+        }
+        let mut values = Vec::with_capacity(128);
+        for (expected_phase, line) in contents.lines().skip(1).enumerate() {
+            let fields = line.split(',').collect::<Vec<_>>();
+            if fields.len() < 4 || fields[0].parse::<usize>().ok() != Some(expected_phase) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "full-stroke profile reference is malformed",
+                ));
+            }
+            values.push(fields[3].parse::<f64>().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "full-stroke profile contains a non-numeric ledger value",
+                )
+            })?);
+        }
+        if values.len() != 128 || values.iter().any(|value| !value.is_finite()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "full-stroke profile reference must contain 128 finite phases",
+            ));
+        }
+        if (values[7] - 0.36068144).abs() > 1e-5 || (values[8] - 0.16321546).abs() > 1e-5 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "full-stroke profile reference does not match the validated radius 16.5px threshold case",
+            ));
+        }
+        Some(values)
+    } else {
+        None
+    };
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "phase_y,doc_x,doc_y,actual_ledger,legacy_reconstructed,radius,bundle_ratio,rounded_bundles,across_norm,legacy_sin,fixed5_sin,fixed6_sin,continuous_sin,legacy_height,continuous_height,crossfade_height,fixed6_stroke_height,legacy_residual,continuous_delta,crossfade_delta,fixed6_stroke_delta"
+    )?;
+
+    let mut legacy_sq = 0.0f64;
+    let mut continuous_sq = 0.0f64;
+    let mut crossfade_sq = 0.0f64;
+    let mut fixed6_sq = 0.0f64;
+    let mut legacy_abs = 0.0f64;
+    let mut continuous_abs = 0.0f64;
+    let mut crossfade_abs = 0.0f64;
+    let mut fixed6_abs = 0.0f64;
+    let mut legacy_max = 0.0f64;
+    let mut continuous_max = 0.0f64;
+    let mut crossfade_max = 0.0f64;
+    let mut fixed6_max = 0.0f64;
+    let mut max_actual_step = 0.0f64;
+    let mut max_continuous_step = 0.0f64;
+    let mut max_crossfade_step = 0.0f64;
+    let mut max_fixed6_step = 0.0f64;
+    let mut max_legacy_reconstruction = 0.0f64;
+    let base_grid = make_prepainted_base();
+    let mut previous_actual: Option<f64> = None;
+    let mut previous_continuous: Option<f64> = None;
+    let mut previous_crossfade: Option<f64> = None;
+    let mut previous_fixed6: Option<f64> = None;
+
+    for phase_y in 0..128usize {
+        let actual = if let Some(reference) = &full_stroke_reference {
+            reference[phase_y]
+        } else {
+            let trace =
+                trace_stress_pixel_phase(curve, &base_grid, presets, 128, 96, phase_y, 171, 274);
+            trace.last().expect("bundle profile final ledger sample").2 as f64
+        };
+        let shift_x = 0.5 - (96.5 / 128.0);
+        let shift_y = 0.5 - (phase_y as f64 + 0.5) / 128.0;
+        let from = shifted_dab_at_distance(from_distance, shift_x, shift_y);
+        let to = shifted_dab_at_distance(to_distance, shift_x, shift_y);
+        let terms = research_swept_pixel_terms(
+            &from,
+            &to,
+            from_distance,
+            to_distance,
+            (171.5, 274.5),
+            preset.angle_deg,
+        );
+        let legacy = terms.9;
+        let continuous = terms.17;
+        let crossfade = terms.18;
+        let fixed6 = terms.20;
+        let legacy_residual = actual - legacy;
+        let continuous_delta = continuous - legacy;
+        let crossfade_delta = crossfade - legacy;
+        let fixed6_delta = fixed6 - legacy;
+        legacy_sq += legacy_residual * legacy_residual;
+        legacy_abs += legacy_residual.abs();
+        legacy_max = legacy_max.max(legacy_residual.abs());
+        max_legacy_reconstruction = max_legacy_reconstruction.max(legacy_residual.abs());
+        continuous_sq += continuous_delta * continuous_delta;
+        continuous_abs += continuous_delta.abs();
+        continuous_max = continuous_max.max(continuous_delta.abs());
+        crossfade_sq += crossfade_delta * crossfade_delta;
+        crossfade_abs += crossfade_delta.abs();
+        crossfade_max = crossfade_max.max(crossfade_delta.abs());
+        fixed6_sq += fixed6_delta * fixed6_delta;
+        fixed6_abs += fixed6_delta.abs();
+        fixed6_max = fixed6_max.max(fixed6_delta.abs());
+        if let Some(previous) = previous_actual {
+            max_actual_step = max_actual_step.max((actual - previous).abs());
+        }
+        if let Some(previous) = previous_continuous {
+            max_continuous_step = max_continuous_step.max((continuous - previous).abs());
+        }
+        if let Some(previous) = previous_crossfade {
+            max_crossfade_step = max_crossfade_step.max((crossfade - previous).abs());
+        }
+        if let Some(previous) = previous_fixed6 {
+            max_fixed6_step = max_fixed6_step.max((fixed6 - previous).abs());
+        }
+        previous_actual = Some(actual);
+        previous_continuous = Some(continuous);
+        previous_crossfade = Some(crossfade);
+        previous_fixed6 = Some(fixed6);
+        let doc_x = 171.0 + (96.5 / 128.0);
+        let doc_y = 274.0 + (phase_y as f64 + 0.5) / 128.0;
+        writeln!(
+            writer,
+            "{phase_y},{doc_x:.8},{doc_y:.8},{actual:.8},{legacy:.8},{:.8},{:.8},{},{:.8},{:.8},{:.8},{:.8},{:.8},{:.8},{continuous:.8},{crossfade:.8},{fixed6:.8},{legacy_residual:.8},{continuous_delta:.8},{crossfade_delta:.8},{fixed6_delta:.8}",
+            terms.10,
+            terms.15,
+            terms.11 as i32,
+            terms.1,
+            terms.6,
+            terms.13,
+            terms.14,
+            terms.16,
+            terms.8
+        )?;
+    }
+    writer.flush()?;
+
+    let count = 128.0;
+    println!(
+        "\nBRISTLE BUNDLE QUANTIZATION PROFILE: 128 direct renderer phases across 1px; threshold radius=16.5px (5.5 bundles)"
+    );
+    println!(
+        "  legacy model reconstruction: MAE={:.9} RMSE={:.9} MAX={:.9}",
+        legacy_abs / count,
+        (legacy_sq / count).sqrt(),
+        legacy_max
+    );
+    println!(
+        "  legacy actual max adjacent step={max_actual_step:.9}; continuous-count candidate step={max_continuous_step:.9}; crossfade candidate step={max_crossfade_step:.9}; stroke-constant-6 candidate step={max_fixed6_step:.9}"
+    );
+    println!(
+        "  candidate-vs-legacy delta: continuous MAE={:.9} RMSE={:.9} MAX={:.9}; crossfade MAE={:.9} RMSE={:.9} MAX={:.9}; stroke-constant-6 MAE={:.9} RMSE={:.9} MAX={:.9}",
+        continuous_abs / count,
+        (continuous_sq / count).sqrt(),
+        continuous_max,
+        crossfade_abs / count,
+        (crossfade_sq / count).sqrt(),
+        crossfade_max,
+        fixed6_abs / count,
+        (fixed6_sq / count).sqrt(),
+        fixed6_max
+    );
+    println!(
+        "  actual-ledger source: {}",
+        if full_stroke_reference.is_some() {
+            "validated full-stroke CSV reference"
+        } else {
+            "fresh full-stroke renderer passes"
+        }
+    );
+    println!("  CSV: {}", output_path.display());
+    assert!(
+        max_legacy_reconstruction < 0.001,
+        "research model must reproduce renderer output within the sub-millithreshold tolerance"
+    );
+    assert!(max_continuous_step < max_actual_step);
+    assert!(max_crossfade_step < max_actual_step);
+    assert!(max_fixed6_step < max_actual_step);
+    Ok(())
+}
+
+fn research_bristle_relief(
+    across_norm: f64,
+    stroke_distance_px: f64,
+    bundle_count: f64,
+    viscosity: f64,
+    grooves: f64,
+) -> f64 {
+    let filament_coordinate = across_norm.clamp(-1.0, 1.0) * bundle_count;
+    let distance = research_stable_subpixel(stroke_distance_px.max(0.0));
+    let long_wave = (distance * 0.115 + filament_coordinate * 2.365).sin();
+    let fine_wave = (distance * 0.043 + filament_coordinate * 1.0585 + 0.7).sin();
+    let cross_wave = (distance * 0.019 + filament_coordinate * 3.9565).sin();
+    let phase_offset =
+        long_wave * (0.12 + (1.0 - viscosity) * 0.12) + fine_wave * 0.045 + cross_wave * 0.025;
+    let phase = across_norm * bundle_count * std::f64::consts::PI + phase_offset;
+    let amplitude = (0.88 + long_wave * 0.045 + fine_wave * 0.025).clamp(0.78, 0.98);
+    phase.sin() * grooves * (0.55 + 0.45 * viscosity) * amplitude * 0.40
+}
+
+fn research_bristle_height(across_norm: f64, relief: f64, viscosity: f64) -> f64 {
+    let base_dome = 1.0 - across_norm * across_norm;
+    ((base_dome + relief).max(0.0) * 0.65 * (0.80 + 0.20 * viscosity)) as f32 as f64
+}
+
+fn run_bundle_threshold_matrix() -> std::io::Result<()> {
+    const EPSILON: f64 = 1e-6;
+    const VISCOSITY: f64 = 0.75;
+    const GROOVES: f64 = 0.55;
+    const BRUSH_LANES: [f64; 7] = [-0.75, -0.50, -0.25, 0.0, 0.25, 0.50, 0.75];
+    const STROKE_DISTANCES: [f64; 5] = [0.0, 64.0, 144.0, 288.0, 512.0];
+
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_bristle_bundle_threshold_matrix.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "lower_bundles,threshold_ratio,nominal_brush_size_px,fixed_stroke_bundles,across_norm_at_threshold,stroke_distance_px,radius_below,radius_above,legacy_below,legacy_above,continuous_below,continuous_above,crossfade_below,crossfade_above,fixed_stroke_below,fixed_stroke_above,legacy_step,continuous_step,crossfade_step,fixed_stroke_step"
+    )?;
+
+    let mut sample_count = 0usize;
+    let mut legacy_step_sum = 0.0;
+    let mut continuous_step_sum = 0.0;
+    let mut crossfade_step_sum = 0.0;
+    let mut fixed_step_sum = 0.0;
+    let mut legacy_step_max = 0.0f64;
+    let mut continuous_step_max = 0.0f64;
+    let mut crossfade_step_max = 0.0f64;
+    let mut fixed_step_max = 0.0f64;
+    let mut max_threshold = 0;
+
+    for lower_bundles in 3..=13 {
+        let threshold_ratio = lower_bundles as f64 + 0.5;
+        let ratio_below = threshold_ratio - EPSILON;
+        let ratio_above = threshold_ratio + EPSILON;
+        let radius_below = ratio_below * 3.0;
+        let radius_above = ratio_above * 3.0;
+        let nominal_brush_size = (lower_bundles as f64 + 1.0) * 6.0;
+        let fixed_stroke_bundles = (nominal_brush_size / 6.0).round().clamp(3.0, 14.0);
+
+        assert_eq!(ratio_below.round() as i32, lower_bundles);
+        assert_eq!(ratio_above.round() as i32, lower_bundles + 1);
+
+        for across_at_threshold in BRUSH_LANES {
+            let across_below = across_at_threshold * threshold_ratio / ratio_below;
+            let across_above = across_at_threshold * threshold_ratio / ratio_above;
+            for stroke_distance in STROKE_DISTANCES {
+                let legacy_below = research_bristle_height(
+                    across_below,
+                    research_bristle_relief(
+                        across_below,
+                        stroke_distance,
+                        lower_bundles as f64,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+                let legacy_above = research_bristle_height(
+                    across_above,
+                    research_bristle_relief(
+                        across_above,
+                        stroke_distance,
+                        (lower_bundles + 1) as f64,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+                let continuous_below = research_bristle_height(
+                    across_below,
+                    research_bristle_relief(
+                        across_below,
+                        stroke_distance,
+                        ratio_below,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+                let continuous_above = research_bristle_height(
+                    across_above,
+                    research_bristle_relief(
+                        across_above,
+                        stroke_distance,
+                        ratio_above,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+
+                let lower_relief_below = research_bristle_relief(
+                    across_below,
+                    stroke_distance,
+                    lower_bundles as f64,
+                    VISCOSITY,
+                    GROOVES,
+                );
+                let upper_relief_below = research_bristle_relief(
+                    across_below,
+                    stroke_distance,
+                    (lower_bundles + 1) as f64,
+                    VISCOSITY,
+                    GROOVES,
+                );
+                let lower_relief_above = research_bristle_relief(
+                    across_above,
+                    stroke_distance,
+                    lower_bundles as f64,
+                    VISCOSITY,
+                    GROOVES,
+                );
+                let upper_relief_above = research_bristle_relief(
+                    across_above,
+                    stroke_distance,
+                    (lower_bundles + 1) as f64,
+                    VISCOSITY,
+                    GROOVES,
+                );
+                let blend_below = ratio_below - lower_bundles as f64;
+                let blend_above = ratio_above - lower_bundles as f64;
+                let crossfade_below = research_bristle_height(
+                    across_below,
+                    research_lerp(lower_relief_below, upper_relief_below, blend_below),
+                    VISCOSITY,
+                );
+                let crossfade_above = research_bristle_height(
+                    across_above,
+                    research_lerp(lower_relief_above, upper_relief_above, blend_above),
+                    VISCOSITY,
+                );
+                let fixed_stroke_below = research_bristle_height(
+                    across_below,
+                    research_bristle_relief(
+                        across_below,
+                        stroke_distance,
+                        fixed_stroke_bundles,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+                let fixed_stroke_above = research_bristle_height(
+                    across_above,
+                    research_bristle_relief(
+                        across_above,
+                        stroke_distance,
+                        fixed_stroke_bundles,
+                        VISCOSITY,
+                        GROOVES,
+                    ),
+                    VISCOSITY,
+                );
+
+                let legacy_step = (legacy_above - legacy_below).abs();
+                let continuous_step = (continuous_above - continuous_below).abs();
+                let crossfade_step = (crossfade_above - crossfade_below).abs();
+                let fixed_step = (fixed_stroke_above - fixed_stroke_below).abs();
+                sample_count += 1;
+                legacy_step_sum += legacy_step;
+                continuous_step_sum += continuous_step;
+                crossfade_step_sum += crossfade_step;
+                fixed_step_sum += fixed_step;
+                if legacy_step > legacy_step_max {
+                    legacy_step_max = legacy_step;
+                    max_threshold = lower_bundles;
+                }
+                continuous_step_max = continuous_step_max.max(continuous_step);
+                crossfade_step_max = crossfade_step_max.max(crossfade_step);
+                fixed_step_max = fixed_step_max.max(fixed_step);
+
+                writeln!(
+                    writer,
+                    "{lower_bundles},{threshold_ratio:.6},{nominal_brush_size:.4},{fixed_stroke_bundles:.1},{across_at_threshold:.4},{stroke_distance:.3},{radius_below:.8},{radius_above:.8},{legacy_below:.8},{legacy_above:.8},{continuous_below:.8},{continuous_above:.8},{crossfade_below:.8},{crossfade_above:.8},{fixed_stroke_below:.8},{fixed_stroke_above:.8},{legacy_step:.8},{continuous_step:.8},{crossfade_step:.8},{fixed_step:.8}"
+                )?;
+            }
+        }
+    }
+    writer.flush()?;
+
+    println!(
+        "\nBRISTLE BUNDLE THRESHOLD MATRIX: thresholds 3.5..13.5 bundles, lanes=7, distances=5, paired samples={sample_count}"
+    );
+    println!(
+        "  mean absolute adjacent step: legacy={:.9} continuous={:.9} crossfade={:.9} stroke-constant={:.9}",
+        legacy_step_sum / sample_count as f64,
+        continuous_step_sum / sample_count as f64,
+        crossfade_step_sum / sample_count as f64,
+        fixed_step_sum / sample_count as f64
+    );
+    println!(
+        "  maximum adjacent step: legacy={legacy_step_max:.9} at {max_threshold}.5 bundles; continuous={continuous_step_max:.9}; crossfade={crossfade_step_max:.9}; stroke-constant={fixed_step_max:.9}"
+    );
+    println!("  CSV: {}", output_path.display());
+    assert!(legacy_step_max > continuous_step_max);
+    assert!(legacy_step_max > crossfade_step_max);
+    assert!(legacy_step_max > fixed_step_max);
+    Ok(())
+}
+
+fn run_bundle_count_stroke_input_audit(presets: &BrushPresetEngine) -> std::io::Result<()> {
+    let curve = StressCurve::TightCompoundInflections;
+    let table = stress_path_table(curve);
+    let path_length = table.last().expect("bundle input audit path length").1;
+    let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("heightfield-diagnostics");
+    fs::create_dir_all(&output_dir)?;
+    let output_path = output_dir.join("oil_stroke_bundle_count_audit.csv");
+    let mut writer = BufWriter::new(File::create(&output_path)?);
+    writeln!(
+        writer,
+        "brush_size_px,fixed_stroke_bundles,pose_index,pose_count,path_distance_px,path_t,pressure,dab_radius_px,bundle_ratio,current_rounded_bundles,current_count_changed,fixed_count_mismatch"
+    )?;
+
+    println!(
+        "\nSTROKE INPUT BUNDLE AUDIT: real BrushEngine dab construction; pressure profile is compound/non-monotonic"
+    );
+    for brush_size in [12.0, 24.0, 36.0, 48.0, 72.0] {
+        let mut preset = presets.get_preset("flat-oil-impasto");
+        preset.size_px = brush_size;
+        preset.spacing_ratio = 0.08;
+        preset.texture_id = "none".to_string();
+        preset.texture_strength = 0.0;
+        preset.wet_mix = 0.0;
+        let minimum_size = preset.size_px * (0.30 + 0.70 * 0.28);
+        let event_spacing =
+            OilSweptStrokeRenderer::recommended_pose_spacing_px(minimum_size, preset.spacing_ratio);
+        let intervals = (path_length / event_spacing).ceil().max(1.0) as usize;
+        let pose_count = intervals + 1;
+        let fixed_stroke_bundles = ((preset.size_px / 6.0).round() as i32).clamp(3, 14);
+        let mut current_min = i32::MAX;
+        let mut current_max = i32::MIN;
+        let mut current_changes = 0usize;
+        let mut fixed_mismatches = 0usize;
+        let mut previous_count: Option<i32> = None;
+
+        for pose_index in 0..=intervals {
+            let distance = if pose_index == intervals {
+                path_length
+            } else {
+                pose_index as f64 * event_spacing
+            };
+            let t = curved_parameter_at_distance(&table, distance);
+            let (x, y) = stress_path_point(t, 0.0, 0.0, curve);
+            let pressure = stress_pressure(t);
+            let sample = PointerSample {
+                x,
+                y,
+                pressure,
+                tilt_x: 48.0 * (std::f64::consts::TAU * 0.80 * t).sin(),
+                tilt_y: 35.0 * (std::f64::consts::TAU * 0.60 * t).cos(),
+                timestamp_ms: distance,
+            };
+            let dabs = BrushEngine::build_dabs_for_sample(
+                &sample,
+                stress_path_tangent(t, curve),
+                &preset,
+                ColorRGBA::new(212, 112, 42, 255),
+                CANVAS as f64,
+                CANVAS as f64,
+                SymmetryMode::None,
+                None,
+            );
+            assert_eq!(dabs.len(), 1);
+            let radius = dabs[0].radius;
+            let ratio = radius / 3.0;
+            let count = (ratio.round() as i32).clamp(3, 14);
+            let changed = previous_count.is_some_and(|previous| previous != count);
+            let mismatch = count != fixed_stroke_bundles;
+            if changed {
+                current_changes += 1;
+            }
+            if mismatch {
+                fixed_mismatches += 1;
+            }
+            previous_count = Some(count);
+            current_min = current_min.min(count);
+            current_max = current_max.max(count);
+            writeln!(
+                writer,
+                "{brush_size:.2},{fixed_stroke_bundles},{pose_index},{pose_count},{distance:.8},{t:.9},{pressure:.6},{radius:.8},{ratio:.8},{count},{},{}",
+                u8::from(changed),
+                u8::from(mismatch)
+            )?;
+        }
+
+        println!(
+            "  brush={brush_size:.0}px poses={pose_count} pressure=.28..95 current_count={current_min}..{current_max} changes={current_changes}; fixed_stroke_count={fixed_stroke_bundles} mismatched_poses={fixed_mismatches}/{pose_count} ({:.1}%)",
+            fixed_mismatches as f64 * 100.0 / pose_count as f64
+        );
+    }
+    writer.flush()?;
+    println!("  CSV: {}", output_path.display());
+    Ok(())
 }
