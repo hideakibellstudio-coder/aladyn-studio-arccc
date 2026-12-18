@@ -5,6 +5,8 @@ node_modules/
 dist/
 build/
 server.js
+.vite/
+*.tsbuildinfo
 
 # Tauri / Rust native build artifacts
 target/
@@ -15,6 +17,23 @@ coverage/
 .playwright-cli/
 *.png
 !public/assets/**/*.png
+!src-tauri/icons/**/*.png
+
+# Generated reports and temporary media (hygiene lot, 2026-12-18)
+# Benchmark CSV summaries under artifacts/ stay versioned on purpose;
+# their nested .gitignore files control that.
+.aistudio/
+src/telemetry-benchmarking/reports/
+*.rgba
+
+# Archives and installers: never version a copy of the project itself
+*.zip
+*.7z
+*.rar
+*.exe
+*.msi
+*.dmg
+*.AppImage
 
 # Environment & OS files
 .DS_Store
